@@ -31,7 +31,8 @@
    other way. Take the fifteen terminal palettes that Herdr's Android app
    offers and the desk lacks, as a second step after the desk's five; the
    app colours come from one fixed rule; each licence is checked; one
-   sign-off sheet. Design, spec and tasks still to follow.) The original
+   sign-off sheet. Now in design D9 and D10, the appearance spec and task
+   group 6.) The original
    pick: *Not in this change.* With win98 out,
    the desk gives four dark themes (graphite, ink, moss, atom-one-dark) and
    one light (paper), so the light half has one choice for now. What this
@@ -46,6 +47,19 @@
    other option is to let the switch do nothing on the new themes.
 7. **Where it lives** (answered by Ezra, 2026-11-20: as picked). *A "Theme" row under "This phone" that opens its own
    screen.* The other option is three more rows on the Machines screen.
+8. **A palette colour under the contrast line** (open, new with
+   decision 5). The fixed rule (design D9) checks every derived colour.
+   By a preview on the fetched files, 12 of the 15 palettes have a
+   colour under its line, mostly "Needs you" red on a card (Gruvbox Dark
+   2.24:1 against 4.5:1). *My pick: raise that colour by the rule's own
+   step*, mixing it toward the theme's text colour 5% at a time until it
+   passes; graphite and paper need no step and stay exactly as signed
+   off, and the sheet shows every raised colour next to the palette's
+   own. The other option is to leave out every palette with a colour
+   under the line, which by the preview keeps 3 of the 15 (Catppuccin
+   Mocha, Tokyo Night, GitHub Light Default). Either way Solarized Light
+   stays out: its own terminal text measures 4.13:1 on its background, and
+   the rule never changes terminal colours.
 
 **Every text on screen** is listed in `design.md` ("Texts") word for word.
 Each one needs the owner's approval before it is built in.
@@ -59,6 +73,17 @@ Each one needs the owner's approval before it is built in.
 - Your appearance choice is remembered after reopening. An update starts
   with today's graphite/paper pair following the phone and keeps your other settings.
 - Three more themes: ink, moss and atom-one-dark, with the desk's colours.
+- Then, as a second step, well-known terminal themes: Ghostty Default,
+  Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord, Rose Pine,
+  Kanagawa Wave and Solarized Dark for dark mode; Catppuccin Latte, GitHub
+  Light Default, Rose Pine Dawn, Solarized Light, Tokyo Night Day and Atom
+  One Light for light mode. Their bars, lists and chat colours come from
+  their terminal colours by one fixed rule, so they look like the terminal
+  they are named after. A theme only appears once its licence is checked,
+  it passes the contrast checks and you have signed it off on one sheet
+  that shows all of them.
+- The Theme screen's lists get longer (up to 13 dark and 7 light); the
+  light list is below the dark one, so in light mode you scroll to it.
 - The terminal finally takes the theme. Today it is black with the engine's
   own colours in every mode, also under paper's light bars. After this, a
   terminal in paper is white with dark text, and graphite's terminal has
@@ -88,6 +113,11 @@ mode and no surprise when the phone switches in the evening.
   colours are recorded in `design-tokens.json`, and a test holds a port of
   the desk's derivation that must reproduce graphite and paper exactly.
 - Three themes are added: ink, moss, atom-one-dark.
+- Second step: fifteen well-known terminal palettes, read from their
+  Ghostty theme files, become themes through one fixed rule (the desk's
+  derivation plus a contrast step, design D9). Each palette's source and
+  licence are recorded before it ships; one generated sign-off sheet shows
+  every theme.
 - Phone-local stored choices: a theme per mode and a three-state Appearance.
   A platform adapter applies the effective mode; status and navigation icons
   are refreshed explicitly when the mode changes in place.
@@ -98,8 +128,8 @@ mode and no surprise when the phone switches in the evening.
   into this change, reworded; task M4.3 there keeps only the wide layout.
 
 Not in this change: the wide layout (the other half of #28, still specified
-in `android-client-v1`), win98, well-known terminal themes, custom theme
-files on the phone, a font choice, and a contrast adjustment for program
+in `android-client-v1`), win98, terminal themes beyond the fifteen named in
+decision 5, custom theme files on the phone, a font choice, and a contrast adjustment for program
 colours (the desk's `minimum_contrast`).
 
 ## Capabilities
@@ -120,14 +150,17 @@ colours (the desk's `minimum_contrast`).
 - Rust, `kudde-mobile`: bindings for the engine's colour options, a theme on
   `open_terminal`, a `set_theme` call on an open terminal. One new UniFFI
   record.
-- Android: `ui/theme` (five themes, two settings, the theme following
+- Android: `ui/theme` (five themes, then up to twenty, two settings, the theme following
   them), `ui/terminal` (session passes the theme, cache check), a new
   screen and one row in `ui/machines`, `MainActivity`.
 - `design-tokens.json`: palettes, three resolved themes, their state
-  colours and checked contrast figures. New renders and goldens, which need
-  sign-off.
+  colours and checked contrast figures; in the second step fifteen more
+  palettes with source and licence. The fifteen Ghostty files are kept
+  verbatim in `design/themes/`. New renders, goldens and the themes sheet,
+  which need sign-off. `THIRD_PARTY_NOTICES.md` names each palette.
 - Shares files with #30 (the "This phone" card) and with the wide layout
   (terminal route). No change to herdr-core calls, alerts or the chat's
   logic.
-- Estimate: 5 to 7 builder runs, plus two sign-off stops and one phone
-  check. Confidence: moderate.
+- Estimate: 5 to 7 builder runs for the first step, plus two sign-off stops
+  and one phone check; the second step adds 4 to 5 runs, one licence check
+  and the sheet's sign-off. Confidence: moderate.

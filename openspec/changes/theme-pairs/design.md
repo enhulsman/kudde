@@ -75,6 +75,9 @@ today. Overrides in a theme file replace derived values by name.
 `isDark` comes from the palette background's luminance, the desk's rule, and
 is recorded as `mode` in the tokens. The lists on the Theme screen are built
 from it, so a later theme lands in the right list without a code change.
+Order within a list is fixed: the desk's themes first in the desk's order
+(graphite, ink, moss, atom-one-dark; paper), then the second step's in the
+order the owner listed them (D9).
 
 Why not any theme in either half: `MainActivity` draws the system bars with
 `SystemBarStyle.auto`, which follows the mode, and the keyboard and system
@@ -124,7 +127,11 @@ key bar. Later updates retain valid values and default invalid fields only.
 
 `KuddeTheme` takes the theme setting next to the contrast setting.
 `ThemeName` gains the three themes; `kuddeColors` returns the muted colour
-as `dimText` for them under Higher text contrast.
+as `dimText` for them under Higher text contrast. In the second step
+`ThemeName` gains the signed-off terminal palettes. Their Kotlin colour
+values are not typed: a script in `scripts/` writes them from
+`design-tokens.json` into one generated, checked-in Kotlin file, and
+`ThemeTokensTest` fails when that file and the tokens differ.
 
 ## D6. The kept last screen
 
@@ -151,7 +158,27 @@ Nothing here is final until the owner has seen a render.
 - **The Theme row** on Machines: a plain row with a chevron, like "Phone
   key", placed after it.
 - **The Theme screen**: the sub-screen top bar and the card with rows that
-  Machines already uses. Three cards under caption headers.
+  Machines already uses. Three cards under caption headers, in one
+  scrolling column. Rows are 56 dp (the swatch is 32 dp high plus padding).
+  After the second step the dark card holds up to 13 rows and the light
+  card up to 7, so the screen is about two phone heights; checked for this
+  answer:
+  - *Order stays fixed* (Appearance, dark, light) rather than putting the
+    showing mode's list first: a screen that reorders when the phone
+    changes mode would move rows under the thumb and change the screen
+    reader's order. The cost is one scroll to reach the light list in light
+    mode. Herdr's own app has the same two lists in one column.
+  - *No collapsing and no sub-headers* inside a list; the line under the
+    lists says where the themes come from. A sub-header per origin would
+    add texts and split a list the person reads as one.
+  - The Machines row's detail can hold two long names ("Ghostty Default in
+    dark mode, GitHub Light Default in light mode"); it wraps to a second
+    line and is never cut. The swatch and name row hold at twice the font
+    size, the name wrapping under itself.
+  - Two themes can have near-identical backgrounds (several dark palettes
+    sit around `#1e1e2e` to `#282c34`); their swatches still differ in "Aa"
+    and dots, and the name is what tells them apart.
+  The render (task 4.2) shows the full height of the screen in both modes.
 - **The chosen mark**: a check at the row's end, in the text colour.
 - **The swatch**, the one new shape: a rounded rectangle about 56 x 32 dp,
   radius 8, thin border in the border colour, filled with that theme's
@@ -160,6 +187,130 @@ Nothing here is final until the owner has seen a render.
   needs-you and done colours. These are kudde's own state marks, which is
   what a theme changes across the app. It is drawn in the swatch's theme,
   not the showing one.
+
+## D9. A terminal palette becomes a theme by one fixed rule
+
+Decision 5 adds fifteen terminal palettes that Herdr's own Android app
+offers and the desk lacks. From the sixteen in that app's list, Atom One
+Dark is left out: the desk already has atom-one-dark, and the desk's file
+is the one the desk's people see. What remains:
+
+| Dark (9) | Light (6) |
+|---|---|
+| Ghostty Default, Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord, Rose Pine, Kanagawa Wave, Solarized Dark | Catppuccin Latte, GitHub Light Default, Rose Pine Dawn, Solarized Light, Tokyo Night Day, Atom One Light |
+
+**Source format.** Each palette is read from its Ghostty theme file, the
+format Ghostty's built-in themes use (the iTerm2-Color-Schemes collection,
+`ghostty/` folder). It fits what this change already parses: a Ghostty
+file is `key = value` lines, and its keys map one to one onto the desk's
+palette shape. `background` is the background, `foreground` the terminal
+text, `selection-background` the selection, `cursor-color` the optional
+cursor, `palette = N=#rrggbb` for N 0 to 15 the 16 ANSI colours.
+`cursor-text` and `selection-foreground` are read and not used (the desk
+shape has neither, and D1 leaves the cursor alone). A Ghostty file has no
+state colours and no overrides, so those take the desk's fallbacks. A
+file that lacks `background`, `foreground`, `selection-background` or any
+of palette entries 0 to 15, or that has a key outside the seven above, or
+a colour that is not `#rrggbb`, is refused, not repaired. The files are
+kept verbatim in `design/themes/<token name>` and the parser lives in the
+test sources next to the port, so the app parses nothing at run time.
+Ghostty Default is the file `Ghostty Default Style Dark`; Tokyo Night and
+Tokyo Night Day are `TokyoNight` and `TokyoNight Day`; Solarized Dark and
+Light are `iTerm2 Solarized Dark` and `iTerm2 Solarized Light`, the files
+that match Solarized's own published values (the builder checks this
+against the upstream project and records it). Token names are the
+display name lowercased with hyphens (`tokyo-night-day`); the display name
+is recorded as `label`.
+
+**The rule.** Every theme's app colours come from its palette in three
+steps, the same for all twenty, and nothing else sets a theme colour.
+
+1. *The desk's derivation*, as ported in task 2.1 (D2), unchanged. With
+   `bg` the palette background and `light` from D3:
+   - text = `#1b1b1e` (light) or `#eeeeef` (dark); terminal text = the
+     palette foreground;
+   - bars and surfaces: chrome = bg mixed 60% toward `#e8e8e2` (light) or
+     32% toward black (dark); canvas = 20% toward `#e8e8e2` or 16% toward
+     black; popover = bg (light) or 6% toward white; raised = 3.5% toward
+     black (light) or 9% toward white;
+   - lists and chat use these surfaces and greys: muted = bg mixed toward
+     text 66% (light) or 60% (dark); dim 46% or 38%; idle 38%; ring 70%;
+     solid = text; solid text = white (light) or bg 28% toward black (dark);
+     hover, selected, border and input are the fixed overlays of
+     graphite (dark) or paper (light);
+   - accent = ANSI 4; working, needs-you and done = the palette's state
+     colours, else ANSI 3, 1 and 4; connected = ANSI 2; the Changes view's
+     added and removed rows = ANSI 2 and 1 at 16%, as today.
+   Mixing is per channel, `x * (1 - t) + y * t` in 64-bit floats, halves
+   rounded up.
+2. *The contrast step* (awaiting the owner's answer to proposal decision
+   8). Contrast is WCAG 2.2's ratio on relative luminance (sRGB
+   linearised), not the weighted sum of D3. Each colour below is checked
+   against the surfaces named; when it is under its line on any of them, it
+   is mixed toward the theme's text colour at t = 0.05, 0.10, … and the
+   first t that meets the line on all of them is kept:
+
+   | Colour | Against | Line |
+   |---|---|---|
+   | muted | chrome, popover | 4.5:1 (text) |
+   | needs-you | popover | 4.5:1 (the pill's words) |
+   | accent, working, done, connected | chrome, popover | 3:1 (marks, WCAG 1.4.11) |
+
+   The step always ends: at t = 1 the colour is the text colour, which
+   step 3 has already required to pass. It changes nothing in graphite
+   and paper (checked for this change: their smallest margins are paper's
+   muted on chrome, 4.85:1 against 4.5:1, and paper's done on chrome,
+   4.11:1 against 3:1), so their signed-off values stay exact. A raised
+   colour is recorded with the palette's own value beside it.
+3. *Refusal.* Some colours are never changed, because they are the
+   palette's own reading colours. If any of these is under 4.5:1, the
+   palette is not offered and is listed for the owner: text on chrome,
+   canvas, popover and raised; terminal text on terminal background.
+   Dim text and the state colours as small section headers stay recorded,
+   not checked, as graphite's and paper's known exceptions already are.
+
+**Higher text contrast** (decision 6) on every theme other than graphite
+and paper draws dim text in the muted colour after step 2. That is the
+"higher-contrast muted colour"; it is never picked by hand.
+
+**Duplicates.** A palette is not added when its name or its background,
+terminal text and 16 ANSI colours equal a theme already on offer. Atom One
+Dark is the only one by name; the builder's test checks the rest.
+
+**Preview, not a record.** Run for this change on the Ghostty files at
+iTerm2-Color-Schemes commit `452b0ba`: step 2 raises at least one colour in
+12 of the 15 (needs-you in 10, the largest Gruvbox Dark's `#cc241d` to
+`#dd8986`); Catppuccin Mocha, Tokyo Night and GitHub Light Default need
+none. Step 3 refuses Solarized Light (terminal text `#657b83` on
+`#fdf6e3`, 4.13:1). These figures are for the owner's decision; the
+builder records the real ones after the licence check, from the commit it
+copies.
+
+## D10. Sources, licences and the sheet
+
+- **Licence first.** Before a palette's file is copied in, its licence is
+  checked and recorded in `colors.palettes.<name>.source`: the file's URL
+  at a fixed commit, the collection's licence, the upstream theme
+  project's URL and its licence. GitHub reports the collection's licence
+  as unrecognised, though its `LICENSE` starts as MIT, so each upstream
+  project is read too. A palette whose licence is missing, unclear or not
+  permissive (MIT, BSD, ISC, Apache-2.0, CC0 or similar) is not shipped and
+  is listed for the owner. `THIRD_PARTY_NOTICES.md` names every palette
+  with its source and licence; a licence that asks for its text in copies
+  gets it under `android/app/src/main/assets/licenses/`. Ghostty Default's
+  file is in the same collection; the builder also records Ghostty's own
+  repository and licence for it.
+- **One sign-off sheet**, `design/renders/themes.html`, built from
+  `design-tokens.json` by a script, so no colour is typed into it. One
+  panel per theme, all twenty, graphite and paper included for reference:
+  name, mode, source and licence; the swatch (D8); a slice of Machines
+  (bar, a card with a title, muted subtitle and dim time, the four state
+  marks and the Needs you pill); a chat exchange; a terminal block with
+  terminal text and all 16 ANSI colours on the terminal background; an
+  added and a removed Changes row; and the contrast figures, with any
+  colour raised by step 2 shown beside the palette's own. The owner signs
+  off per theme; an unsigned theme is not offered in a release. Graphite
+  and paper are already signed off and stay so.
 
 ## Texts
 
@@ -176,8 +327,10 @@ Every text below needs the owner's approval before it is built in.
 | Its rows | Follow the phone / Always dark / Always light |
 | Second header | In dark mode |
 | Third header | In light mode |
-| Theme names | graphite / ink / moss / atom-one-dark / paper (as the desk writes them) |
-| Line under the lists | These are the herdr desk app's themes. The terminal, the lists and the chat all take the theme. |
+| Theme names, first step | graphite / ink / moss / atom-one-dark / paper (as the desk writes them) |
+| Theme names, second step (new, awaiting approval) | Ghostty Default / Catppuccin Mocha / Tokyo Night / Dracula / Gruvbox Dark / Nord / Rose Pine / Kanagawa Wave / Solarized Dark / Catppuccin Latte / GitHub Light Default / Rose Pine Dawn / Solarized Light / Tokyo Night Day / Atom One Light (as their authors write them, without the accent Herdr's app puts on "Rosé") |
+| Line under the lists, first step | These are the herdr desk app's themes. The terminal, the lists and the chat all take the theme. |
+| Line under the lists, second step (new, awaiting approval; replaces the line above) | graphite, ink, moss, atom-one-dark and paper are the herdr desk app's themes; the others are well-known terminal themes. The terminal, the lists and the chat all take the theme. |
 
 A screen reader reads a row's text and the platform's own word for
 "selected"; no extra texts.
@@ -193,6 +346,16 @@ A screen reader reads a row's text and the platform's own word for
   call is covered by the phone check only.
 - **atom-one-dark's muted text on a card** measures about 4.8:1, the closest
   to the 4.5 line. The contrast test decides.
+- **Raised colours look different from the palette's own.** Gruvbox
+  Dark's needs-you red becomes a light coral by step 2. The sheet shows it
+  beside the original; the owner may sign off the theme, or not offer it.
+- **The licence of the collection.** GitHub does not recognise its
+  licence file; if an upstream theme's licence cannot be confirmed, that
+  palette waits. A smaller second step is the outcome, not a guessed
+  licence.
+- **Twenty swatch goldens and the sheet** make the screenshot suite
+  larger; the swatch test is one parameterised test, not twenty files of
+  code.
 - **Goldens.** Every existing golden is graphite or paper and must not
   change. A terminal golden in paper is new, since the fixture frames carry
   their own colours.

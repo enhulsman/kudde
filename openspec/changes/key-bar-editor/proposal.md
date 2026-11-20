@@ -26,7 +26,10 @@
 5. **How you rearrange** (answered by Ezra, 2026-11-20: the other way.
    A list with drag handles from a reorder library; the new dependency is
    approved. TalkBack users move keys through the list's accessibility
-   actions. Design, spec and tasks still to follow.) The original pick:
+   actions. Now in design D6, the key-bar spec and task group 5: the
+   library is Reorderable by Calvin-LL, Apache-2.0; each key row also has
+   a menu with the same moves, the single-tap way WCAG 2.5.7 asks for and
+   the only visible Remove.) The original pick:
    *The Keys screen shows an enlarged picture of the bar. You tap a
    key and move it with buttons.* That works without dragging, so it is the
    accessible way and the first one built. Dragging keys in that picture is
@@ -37,8 +40,9 @@
 7. **The arrows key** (answered by Ezra, 2026-11-20: both, mixed. A drag
    steps by distance; holding still after a drag, about 400 ms, repeats in
    that direction until you lift or move. One behaviour, no setting; the
-   delay is tuned at the phone check. Design, spec and tasks still to
-   follow.) The original pick: *It steps by distance*: every 24 dp you drag sends
+   delay is tuned at the phone check. Now in design D5, the key-bar spec
+   and tasks 4.3 and 6.2: 24 dp a step, 400 ms still to start, one arrow
+   per 100 ms, all first values.) The original pick: *It steps by distance*: every 24 dp you drag sends
    one arrow, and lifting stops. The other option is to repeat while held,
    as Termux does; next to Enter that can run past the option you wanted.
 
@@ -51,13 +55,18 @@ Each one needs the owner's approval before it is built in.
 
 **What changes for you:**
 
-- A new "Keys" row under "This phone" opens the Keys screen. It shows your
-  bar with the same rows and order, enlarged so every key has at least a
-  48 by 48 dp target; wide rows scroll sideways. Tap a key to move it left, right or to
-  another row, or to remove it. Below are the keys you can add.
+- A new "Keys" row under "This phone" opens the Keys screen. At the top is
+  a preview of your bar as the terminal shows it. Below it, your keys are a
+  list, grouped by row: drag a key by its handle to move it within its row
+  or into another row, or below the last row to start a new one. Each key
+  also has a menu (Move up, Move down, Move to row 2, Remove, ...) for
+  moving without dragging; with TalkBack the same moves are actions on the
+  key. Below are the keys you can add.
 - You can make text keys, for example a key labelled `clear` that types
   `/clear` and presses Enter, or `yes` without Enter.
-- You can swap the four arrow keys for one arrows key and drag on it.
+- You can swap the four arrow keys for one arrows key and drag on it:
+  every 24 dp of drag is one arrow, and holding still after a drag (about
+  0.4 s) keeps going in that direction until you lift or move.
 - The bar can be one row, for more terminal, or three, for more keys.
 - "Reset to the standard keys" brings back today's bar. Your text keys are
   kept.
@@ -83,15 +92,17 @@ Termux, Termius, Prompt, Secure ShellFish and Moshi all have one too
 - New keys: home, end, page up, page down, delete, f1 to f12, ctrl + any
   letter, an arrows key, and text keys. The first three kinds need the
   key encoder to learn them (Rust).
-- A Keys screen: the bar as a picture, buttons for the selected key, lists
-  of keys to add, text key and ctrl + letter dialogs, reset.
+- A Keys screen: a preview of the bar, the bar as a list with drag handles
+  from a reorder library (a new, approved dependency), a menu per key and
+  the same moves as screen reader actions, lists of keys to add, text key
+  and ctrl + letter dialogs, reset.
 - The arrangement and the text keys are stored on the phone only.
 - The phone's terminal size follows the number of rows.
 - The requirement "A keys row for keys the phone keyboard lacks" in the open
   `android-client-v1` delta gets one reworded sentence (task 1.1).
 
-Not in this change: pages; a lock for ctrl and alt; keys that repeat while
-held; a paste key; a different bar per agent or per terminal; exporting the
+Not in this change: pages; a lock for ctrl and alt; other keys that repeat
+while held (only the arrows key repeats, after a drag); a paste key; a different bar per agent or per terminal; exporting the
 bar with the machine list; shortcuts in the chat (see `compose-shortcuts`).
 
 ## Capabilities
@@ -112,7 +123,9 @@ bar with the machine list; shortcuts in the chat (see `compose-shortcuts`).
   types a text without modifiers.
 - Android: `ui/terminal/TerminalScreen.kt` (the bar is drawn from a model,
   the grid's reserved height), a new `ui/keys` package (model, storage,
-  screen), one row in `ui/machines`, `MachineFlows`, strings.
+  screen), one row in `ui/machines`, `MachineFlows`, strings. One new
+  library, `sh.calvin.reorderable:reorderable` (Apache-2.0), pinned in
+  `libs.versions.toml` and named in `THIRD_PARTY_NOTICES.md`.
 - `design-tokens.json` (`components.keysRow` describes the standard bar; a
   new entry for the Keys screen), new renders and goldens, which need
   sign-off. Existing terminal goldens must not change.

@@ -125,19 +125,30 @@ The arrows key SHALL send arrow keys while a finger moves on it: one arrow
 for every 24 dp of travel since the press or the last arrow, in the
 direction of the larger of the horizontal and vertical travel (horizontal
 when equal). The direction MAY change during one drag. A press that travels
-less than 24 dp SHALL send nothing. Lifting the finger SHALL end it; nothing
-repeats by time. A held ctrl or alt SHALL apply to the first arrow and be
-released. Each arrow SHALL give the system's key feedback. The four separate
-arrow keys SHALL stay on offer, and with a screen reader the arrows key
-SHALL offer Up, Down, Left and Right as actions that need no drag.
+less than 24 dp SHALL send nothing. Once a drag has sent at least one arrow,
+a finger held still (within the platform's touch slop) for 400 ms SHALL
+start a repeat of the last arrow's direction, one arrow every 100 ms. The
+repeat SHALL stop when the finger lifts, when it moves beyond the touch
+slop, or when the touch is cancelled; after a move the drag SHALL step
+again with travel counted from where the repeat stopped, and holding still
+again SHALL start a new repeat. A press that has sent no arrow SHALL never
+repeat. At most one repeated arrow SHALL wait to be sent at any time. A held
+ctrl or alt SHALL apply to the first arrow of the drag only and then be
+released. Each stepped arrow SHALL give the system's key feedback; the start
+of a repeat SHALL give one feedback and repeated arrows none. There SHALL be
+one behaviour and no setting; 24 dp, 400 ms and 100 ms are tuned at the
+phone check and stay constants. The four separate arrow keys SHALL stay on
+offer, and with a screen reader the arrows key SHALL offer Up, Down, Left
+and Right as actions that need no drag, each sending one arrow and never
+repeating.
 
 #### Scenario: Two options down
 - **GIVEN** an agent shows a numbered menu and the bar has the arrows key
-- **WHEN** the person presses the arrows key and drags 50 dp straight down
+- **WHEN** the person presses the arrows key, drags 50 dp straight down and lifts at once
 - **THEN** the program receives down twice
 
 #### Scenario: Down, then back up
-- **WHEN** the person drags 30 dp down and then, without lifting, 30 dp up
+- **WHEN** the person drags 30 dp down and then, without lifting or pausing, 30 dp up
 - **THEN** the program receives down once, then up once
 
 #### Scenario: A tap
@@ -148,74 +159,134 @@ SHALL offer Up, Down, Left and Right as actions that need no drag.
 - **WHEN** the person drags 30 dp right and 10 dp down in one motion
 - **THEN** the program receives right once and no down
 
+#### Scenario: Repeat starts after holding still
+- **GIVEN** the person dragged 30 dp down and the program received down once
+- **WHEN** the finger stays within the touch slop for 400 ms and keeps holding
+- **THEN** the program receives another down at 400 ms and one more every 100 ms after it
+
+#### Scenario: A pause shorter than the delay
+- **GIVEN** the person dragged 30 dp down and the program received down once
+- **WHEN** the finger holds still for 300 ms and lifts
+- **THEN** the program receives nothing more
+
+#### Scenario: Repeat stops on lift
+- **GIVEN** the arrows key is repeating down
+- **WHEN** the finger lifts
+- **THEN** no arrow is made after the lift, and at most the one already handed to the terminal arrives
+
+#### Scenario: Repeat stops on move
+- **GIVEN** the arrows key is repeating down
+- **WHEN** the finger moves 10 dp up, beyond the touch slop, and then 24 dp more up
+- **THEN** the repeat stops when the finger leaves the slop, and the program then receives up once from the stepping
+
+#### Scenario: Holding still before any arrow
+- **GIVEN** the person pressed the arrows key and moved 10 dp
+- **WHEN** the finger holds still for one second
+- **THEN** nothing is sent
+
+#### Scenario: Repeat stops when the touch is cancelled
+- **GIVEN** the arrows key is repeating down
+- **WHEN** the screen locks or the terminal loses its attachment
+- **THEN** the repeat stops and no further arrow is made
+
+#### Scenario: Ctrl held during a repeat
+- **GIVEN** ctrl is held
+- **WHEN** the person drags 30 dp down and holds still until two repeats have been sent
+- **THEN** the program receives ctrl+down once, then down twice, and ctrl is no longer held
+
 #### Scenario: With a screen reader
 - **WHEN** a screen reader user opens the actions of the arrows key and picks Down
-- **THEN** the program receives down once
+- **THEN** the program receives down once, and nothing repeats
 
 ### Requirement: A Keys screen arranges the bar
 The Machines screen's "This phone" card SHALL have a Keys row that says how
 many rows and keys the bar has and opens the Keys screen. The Keys screen
-SHALL show the same keys, order, rows and relative widths as the terminal,
-in an enlarged selection surface. Every selectable key SHALL have a
-non-overlapping touch target at least 48 dp wide and 48 dp high. When a row
-does not fit the viewport it SHALL scroll horizontally, never compress the
-targets or rely on overlapping automatic touch expansion. A tap on a key there
-SHALL select it and SHALL NOT send anything. For the selected key the
-screen SHALL offer:
-- Left and Right, which swap it with its neighbour in the row, and are
-  unavailable at the row's ends;
-- Row up and Row down, which move it to the next row at the same position
-  counted from the left, or to that row's end when the row is shorter; they
-  are unavailable when that row has no room; Row down from the last row
-  starts a new row when there are fewer than three rows and the key is not
-  alone in its row;
-- Remove, which takes it out of the bar and puts it back among the keys to
-  add;
+SHALL show, at its top, a preview of the bar as the terminal draws it, which
+is not touchable and is skipped by screen readers. Below it the bar SHALL be
+a list: for each bar row a header with its number and the places used, then
+one list row per key in the bar's order, each with a drag handle, the key's
+label and words, and a menu button. While the bar has fewer than three rows,
+an empty target for a new row SHALL end the list. Dragging a key by its
+handle SHALL move it within its row, into another row that has room for it,
+or below the empty target to start a new row; the model SHALL decide every
+step, and a step it refuses SHALL leave the key at the last place it
+accepted. A key SHALL NOT go above the first row. Each key's menu SHALL
+offer, leaving out what cannot act:
+- Move up and Move down, within its row;
+- Move to row N, for each other row with room for it, which puts it at
+  that row's end;
+- Move to a new row, when there are fewer than three rows and the key is
+  not alone in its row;
+- Remove, which takes it out of the bar and lists it among the keys to add;
 - Edit, for a text key.
 
-Below, the screen SHALL list the keys that are not in the bar, in the groups
-of "The keys on offer", and the ways to make a ctrl + letter key and a text
-key. A tap on a listed key SHALL add it at the end of the lowest row that
-has room for it, or as a new last row when no row has room and there are
-fewer than three, and SHALL select it. When no room exists the key SHALL NOT
-be added and the screen SHALL say so. A row left without keys SHALL
-disappear. The keyboard key SHALL NOT be removable. Every change SHALL be
-kept at once. Everything the screen does by dragging SHALL also be possible
-with these single taps. The buttons and list rows SHALL have non-overlapping touch targets at least
-48 dp wide and 48 dp high.
+The same items SHALL be custom accessibility actions on the key's list row,
+and everything a drag can do SHALL be possible with them and with the menu.
+Below the bar the screen SHALL list the keys that are not in the bar, in the
+groups of "The keys on offer", and the ways to make a ctrl + letter key and
+a text key. A tap on a listed key SHALL add it at the end of the lowest row
+that has room for it, or as a new last row when no row has room and there
+are fewer than three. When no room exists the key SHALL NOT be added and the
+screen SHALL say so. A row left without keys SHALL disappear, after the
+finger lifts when it was emptied by a drag. The keyboard key SHALL NOT be
+removable. Every change SHALL be kept at once. Every drag handle, menu
+button and list row SHALL have a non-overlapping touch target at least 48 dp
+wide and 48 dp high. The reorder list SHALL use the Reorderable library
+(`sh.calvin.reorderable:reorderable`) at a pinned version.
 
 #### Scenario: The row on Machines
 - **GIVEN** the standard bar
 - **WHEN** the person opens Machines
 - **THEN** the Keys row reads "2 rows, 18 keys"
 
-#### Scenario: Swapping two keys
+#### Scenario: Dragging within a row
 - **GIVEN** the top row starts `esc ctrl alt`
-- **WHEN** the person selects ctrl and taps Left
-- **THEN** the top row starts `ctrl esc alt`, ctrl stays selected, and the next terminal shows it so
+- **WHEN** the person drags ctrl's handle above esc and lifts
+- **THEN** the top row starts `ctrl esc alt`, the preview shows it so at once, and the next terminal shows it so
 
-#### Scenario: At the row's end
-- **WHEN** the person selects the first key of a row
-- **THEN** Left is unavailable
+#### Scenario: Dragging into another row
+- **GIVEN** the bottom row holds eight places and `~` is in the top row
+- **WHEN** the person drags `~` past the Row 2 header to just after `|` and lifts
+- **THEN** `~` is in the bottom row after `|`, the top row has one key fewer, and both headers show the new places
 
-#### Scenario: Moving to a full row
+#### Scenario: Dragging toward a full row
 - **GIVEN** both rows hold nine places
-- **WHEN** the person selects a key in the top row
-- **THEN** Row down is unavailable
+- **WHEN** the person drags the last key of the top row down past the Row 2 header and lifts
+- **THEN** the key stays the last key of the top row and the bottom row is unchanged
 
-#### Scenario: Starting a third row
-- **GIVEN** two rows, and `|` selected in the bottom row
-- **WHEN** the person taps Row down
+#### Scenario: Starting a third row by dragging
+- **GIVEN** two rows, and `|` in the bottom row
+- **WHEN** the person drags `|` below the empty Row 3 target and lifts
 - **THEN** a third row holds `|` alone and the bottom row has one key fewer
 
+#### Scenario: A drag that is interrupted
+- **GIVEN** the person is dragging `~` and the model has accepted two steps
+- **WHEN** the screen locks before the finger lifts
+- **THEN** the bar keeps `~` at the place of the second step, and it is stored
+
+#### Scenario: Moving with the menu
+- **GIVEN** the top row starts `esc ctrl alt`
+- **WHEN** the person opens ctrl's menu and taps Move up
+- **THEN** the top row starts `ctrl esc alt`
+
+#### Scenario: What the menu leaves out
+- **GIVEN** both rows hold nine places
+- **WHEN** the person opens the menu of the first key of the top row
+- **THEN** it offers Move down, Remove and Move to a new row, and not Move up or Move to row 2
+
+#### Scenario: Starting a third row from the menu
+- **GIVEN** two rows, and `|` in the bottom row
+- **WHEN** the person opens the menu of `|` and taps Move to a new row
+- **THEN** a third row holds `|` alone
+
 #### Scenario: Removing a key
-- **WHEN** the person selects `~` and taps Remove
-- **THEN** `~` leaves the bar, the row's other keys grow wider, and `~` is listed among the keys to add
+- **WHEN** the person opens the menu of `~` and taps Remove
+- **THEN** `~` leaves the bar, the row's other keys grow wider in the preview, and `~` is listed among the keys to add
 
 #### Scenario: Adding a key
 - **GIVEN** the bottom row holds nine places and the top row eight
 - **WHEN** the person taps page up in the list
-- **THEN** page up is the last key of the top row and is selected
+- **THEN** page up is the last key of the top row
 
 #### Scenario: A text key needs two places
 - **GIVEN** one row has one place free and no other row has room, with three rows in the bar
@@ -223,8 +294,8 @@ with these single taps. The buttons and list rows SHALL have non-overlapping tou
 - **THEN** it is not added and the screen says "The bar is full. Remove a key first."
 
 #### Scenario: The keyboard key stays
-- **WHEN** the person selects the keyboard key
-- **THEN** Remove is unavailable and the screen says "The keyboard key stays. It is the only way to open the keyboard."
+- **WHEN** the person opens the keyboard key's menu
+- **THEN** it offers no Remove, and the key's row says "The keyboard key stays. It is the only way to open the keyboard."
 
 #### Scenario: The last key of a row
 - **GIVEN** a third row that holds one key
@@ -238,7 +309,7 @@ with these single taps. The buttons and list rows SHALL have non-overlapping tou
 
 #### Scenario: Editing a text key in place
 - **GIVEN** the text key `clear` is the third key of the top row
-- **WHEN** the person selects it, taps Edit, changes its label to `clr` and saves
+- **WHEN** the person taps Edit in its menu, changes its label to `clr` and saves
 - **THEN** the third key of the top row reads `clr`
 
 #### Scenario: Deleting a text key
@@ -247,16 +318,27 @@ with these single taps. The buttons and list rows SHALL have non-overlapping tou
 
 #### Scenario: A ctrl + letter key
 - **WHEN** the person chooses the ctrl + letter entry, types `r` and adds it
-- **THEN** a `^R` key is added to the bar and selected
+- **THEN** a `^R` key is added to the bar
 
 #### Scenario: A letter that already has a key
 - **GIVEN** `^C` is in the bar
 - **WHEN** the person enters `c` in the ctrl + letter dialog
-- **THEN** no second key is added and `^C` is selected
+- **THEN** no second key is added and the dialog says "Already in the bar"
 
 #### Scenario: With a screen reader
-- **WHEN** a screen reader lands on a key in the picture
-- **THEN** it reads the key's spoken name and whether it is selected, and offers Move left, Move right, Move up a row, Move down a row and Remove as actions
+- **GIVEN** the bottom row has a free place and `~` is the last of nine keys in the top row
+- **WHEN** a screen reader lands on `~`
+- **THEN** it reads "Tilde. Row 1, key 9 of 9" once, does not stop on the handle or the menu button, and offers Move up, Move to row 2, Move to a new row and Remove as actions
+
+#### Scenario: Moving with a screen reader action
+- **GIVEN** the same bar
+- **WHEN** the screen reader user picks Move to row 2 on `~`
+- **THEN** `~` is the last key of the bottom row, the focus stays on it, and the reader says its new place in the words "Row 2, key" followed by its number and the row's count
+
+#### Scenario: Targets on a narrow phone
+- **GIVEN** a bar with three full rows on a 360 dp or 412 dp viewport at normal or twice font size
+- **WHEN** the Keys screen is measured
+- **THEN** every drag handle and menu button measures at least 48 by 48 dp, every list row is at least 48 dp high, no two targets overlap, and a tap on a handle or a row sends nothing to any terminal
 
 ### Requirement: Reset brings back the standard bar
 The Keys screen SHALL offer a reset that, after the person confirms, puts
@@ -359,11 +441,6 @@ once execution by the program. A text key SHALL NOT be treated as paste.
 - **GIVEN** an empty text or more than 200 Unicode code points and Enter enabled
 - **WHEN** the Rust delivery call is invoked
 - **THEN** nothing is sent
-
-#### Scenario: Editor targets on a narrow phone
-- **GIVEN** nine one-place keys in a row on a 360 dp or 412 dp viewport at normal or twice font size
-- **WHEN** the Keys screen is measured and scrolled to each key
-- **THEN** every key target measures at least 48 by 48 dp, targets do not overlap, and tapping just inside either side of each adjacent boundary selects only the corresponding key and sends nothing
 
 ### Requirement: Updates preserve or initialize the key bar
 An update from the current fixed-bar version SHALL initialize the standard

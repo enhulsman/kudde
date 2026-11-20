@@ -82,39 +82,139 @@ size, and the accessibility spec promises whole labels. Two places is about
 there at the smallest label size. The wider key is also the easier target,
 which suits the one kind of key that can send a whole command.
 
-## D5. The arrows key steps by distance
+## D5. The arrows key steps by distance, then repeats while held still
 
-Each 24 dp of travel is one arrow; nothing repeats by time. Reasons: the
-common use is an agent's menu, where "two down" must be two and not "about
-two"; Enter may sit in the same row; and a stepped drag can be reversed
-without lifting. 24 dp is a first value; the phone check may move it between
-16 and 40 dp (40 dp is what the title bar's swipe uses). Feedback is the
-system's key click or tick through the view, which follows the person's
-touch-feedback setting.
+One behaviour, no setting (the owner's answer to decision 7):
+
+- **Step.** Each 24 dp of travel since the press or the last arrow sends
+  one arrow, in the direction of the larger of the horizontal and vertical
+  travel (horizontal when equal). A stepped drag can change direction
+  without lifting. A press that travels less than 24 dp sends nothing.
+- **Repeat.** Once the drag has sent at least one arrow, a finger that
+  stays still for 400 ms starts a repeat of the last arrow's direction,
+  one arrow every 100 ms. "Still" means within the platform's touch slop
+  (`ViewConfiguration.getScaledTouchSlop`, about 8 dp) of the point where
+  the finger stopped.
+- **Stop.** The repeat stops when the finger lifts, when it moves beyond
+  the touch slop, or when the touch is cancelled (the app leaves the
+  screen, the terminal closes or loses its attachment). After a move the
+  drag steps again with travel counted from where the repeat stopped, and
+  holding still again for 400 ms starts a new repeat in the direction of
+  the last arrow.
+- A press that never sent an arrow never repeats, so a resting finger next
+  to Enter does nothing until it has moved 24 dp. A held ctrl or alt
+  applies to the first arrow of the drag only, never to repeats.
+- At most one repeated arrow waits to be sent at a time, so arrows do not
+  pile up behind a slow link and keep arriving after the lift; when the
+  previous one has not been handed to the terminal's channel yet, that
+  tick is skipped.
+- Feedback: each stepped arrow gives the system's key click or tick
+  through the view, following the person's touch-feedback setting; the
+  start of a repeat gives one long-press tick and repeated arrows none, so
+  a repeat does not buzz.
+
+Why mixed: the common use is an agent's menu, where "two down" must be two
+and not "about two", so distance decides first; a long list or an editor
+needs more travel than a key's width, which the hold gives without
+lifting. Because repeat only follows an arrow the drag already sent, the
+overshoot risk the original pick avoided is limited to someone holding
+still on purpose.
+
+24 dp, 400 ms and 100 ms are first values. The phone check tunes the step
+between 16 and 40 dp (40 dp is what the title bar's swipe uses), the delay
+between 250 and 700 ms and the interval between 60 and 150 ms; they stay
+constants, not settings.
 
 It is drag-only, so two other ways exist: the four separate arrow keys, and
-four screen reader actions on the key itself (WCAG 2.5.7).
+four screen reader actions on the key itself (WCAG 2.5.7). The actions send
+one arrow each and never repeat.
 
-How Herdr's app behaves when the drag is held still is not known (see the
-research note); this design does not depend on it.
+## D6. The Keys screen is a list with drag handles
 
-## D6. The Keys screen edits a picture of the bar
+The owner chose a list with drag handles from a reorder library over the
+enlarged picture with buttons (decision 5). The screen, top to bottom:
 
-A list of keys, the usual editor, does not show rows, and its reorder is
-either drag (needs an alternative) or one step per tap. This screen draws
-the same row arrangement in an enlarged, horizontally scrollable surface
-and lets the person tap a key in it. Each one-place target is at least
-48 x 48 dp, each text key takes two places; targets never overlap.
-Keep all rows visible and scroll overflowing rows horizontally. Reuse key
-visuals without reusing the terminal component's fixed 40 dp target height.
-The selected key gets a ring; a strip of buttons under the picture acts on
-it. Selecting and tapping buttons is complete on its own and needs no
-dragging, so it is built and tested first (task group 5).
+1. **A preview of the bar**: the keys row component as the terminal draws
+   it, at the terminal's size, on chrome. It is not touchable and is
+   hidden from screen readers, since the list below says the same in
+   words. It shows rows and relative widths, which a list alone does not,
+   and follows every change at once, also during a drag.
+2. **The bar as a list**, in one `LazyColumn`. Each row of the bar has a
+   header ("Row 1", with "7 of 9 places") followed by one list row per
+   key, in order. A key row is: a drag handle (48 x 48 dp) at the start,
+   the key's label in the terminal type, its words ("Page up"; for a text
+   key its text and whether it presses Enter), and a menu button
+   (48 x 48 dp) at the end. While the bar has fewer than three rows, an
+   empty header for the next row ends the list, with the line "Drag a key
+   here to start a new row."
+3. **Add a key**: the lists of keys not in the bar, the ctrl + letter and
+   text key entries, and Reset, as before.
 
-Dragging a key inside the picture (long press, move, drop) is task 5.4. It
-calls the same model functions, so it cannot do anything the buttons cannot.
-It is written by hand on a fixed grid of at most 27 places; a reorder
-library would be a new dependency for one small screen.
+**Dragging.** A touch on a handle starts the drag at once (no long
+press); the rest of a row scrolls the list as usual. The library moves the
+key one list position per step and scrolls near the edges. Every step goes
+through the model, which accepts it or not: within a row, any position;
+across a header, only into a row with room for the key (a text key needs
+two places); not above the first header; below the empty header, a new
+row. A refused step leaves the key at the last position the model
+accepted, so it never sits where it cannot stay. Each accepted step gives
+a tick; each is kept at once, so a drag interrupted by a call or a screen
+lock leaves the bar as it last showed. A row emptied by a drag disappears
+when the finger lifts, not mid-drag, so the list does not jump under it.
+
+**The menu**, one per key row, holds the same moves as single taps:
+Move up, Move down (within the row), Move to row 2 (one entry for each
+other row with room; the key goes to that row's end), Move to a new row
+(fewer than three rows, and the key not alone in its row), Remove, and
+Edit for a text key. An item that cannot act is left out, not dimmed.
+This is the single-pointer way that WCAG 2.5.7 asks for dragging, and the
+only visible way to remove a key; without it a sighted person who cannot
+drag could not rearrange at all.
+
+**TalkBack.** A key row is one stop: its spoken name, then "Row 1, key 3
+of 9". The handle and the menu button are hidden from it; the row offers
+the menu's items as custom accessibility actions (the library's README
+recommends this). After an action the focus stays on the moved key and
+TalkBack reads its new place. Headers are headings. The preview is
+skipped.
+
+**The keyboard key** can be dragged anywhere; its menu has no Remove, and
+its words line reads "The keyboard key stays. It is the only way to open
+the keyboard."
+
+The model functions change from the picture's (left, right, row up, row
+down) to `moveTo(key, row, index)`, `moveUp`, `moveDown`,
+`moveToRow(key, row)` and `moveToNewRow(key)`. Drag steps, the menu and
+the accessibility actions all call them, so none can do anything the
+others cannot.
+
+**The library: Reorderable by Calvin-LL** (`sh.calvin.reorderable:reorderable`,
+3.1.0, <https://github.com/Calvin-LL/Reorderable>). Why:
+
+- Compose-native: `ReorderableItem` in a `LazyColumn`, a
+  `Modifier.draggableHandle()` so only the handle starts a drag, item
+  animation through Compose's own `animateItem`, auto-scroll at the edges,
+  and section headers in the same list.
+- Maintained: 3.1.0 was released on 2026-04-20, after 3.0.0 (2025-08)
+  and 2.x releases through 2025; not archived, about 1,400 stars.
+- Permissive: Apache-2.0, the licence kudde already ships for herdr's
+  protocol code.
+- Its accessibility guidance (custom actions on the row, the handle hidden
+  from TalkBack) is the model above.
+
+Weighed and left: aclassen's ComposeReorderable (Apache-2.0, last release
+0.9.6 in 2022, before `animateItem`), unmaintained; Compose's own
+`dragAndDropSource` and `dragAndDropTarget`, which move data between
+components or apps and have no list reordering or auto-scroll, so the
+library's work would be written by hand; and the earlier hand-written drag
+on a fixed grid, which the owner's answer replaces.
+
+Before adoption (task 5.0): pin the version in `libs.versions.toml`;
+confirm it resolves against the project's Compose BOM without pulling a
+second Compose runtime or other new artifacts (it is a Compose
+Multiplatform library; its Android artifact must depend on AndroidX
+Compose only); add it to `THIRD_PARTY_NOTICES.md` with its licence.
+Confidence that 3.1.0 works with the pinned BOM unchanged: moderate.
 
 Text keys are kept apart from the bar. Removing one from the bar does not
 delete it, so there is no undo to build and nothing is lost by a slip; only
@@ -147,11 +247,19 @@ Nothing here is final until the owner has seen a render.
 
 - **The Keys row** on Machines: a plain row with a chevron, after "Theme"
   (or after "Phone key" if `theme-pairs` has not landed).
-- **The picture of the bar**: the keys row component itself, on chrome, in
-  an enlarged selection surface at the top of the screen (D6).
-- **The selected key**: a 1.5 dp outline in the ring colour around the key.
-- **The buttons for the selected key**: the existing compact outline
-  buttons in one wrapping line; an unavailable one is dimmed.
+- **The preview of the bar**: the keys row component itself, on chrome, at
+  the terminal's size, at the top of the screen (D6).
+- **The bar as a list**: the card and rows Machines uses, one card per bar
+  row under a caption header ("Row 1" and "7 of 9 places" at its end).
+- **The drag handle**: a six-dot grip in the dim colour, 24 dp, in a
+  48 x 48 dp target at the row's start. New; needs drawing.
+- **A key being dragged**: lifted on the raised surface with the existing
+  card shadow; its place in the list opens under it.
+- **The menu button**: a vertical three-dot icon in a 48 x 48 dp target at
+  the row's end; its menu is the platform's dropdown menu.
+- **The empty new-row target**: a caption header for the next row with
+  its line in muted text, inside a dashed 1 dp border in the border
+  colour.
 - **The lists of keys to add**: the card and rows Machines uses. A row shows
   the key's label in the terminal type and what it is in words ("Page up");
   a text key's row shows its label and its text.
@@ -170,9 +278,11 @@ Every text below needs the owner's approval before it is built in.
 | Machines, "This phone", row title | Keys |
 | Row detail | `%d rows, %d keys` ("2 rows, 18 keys"; one row: "1 row, 9 keys") |
 | Screen title | Keys |
-| Under the picture, nothing selected | Tap a key to move or remove it. |
-| Buttons for the selected key | Left / Right / Row up / Row down / Remove / Edit |
-| When the keyboard key is selected | The keyboard key stays. It is the only way to open the keyboard. |
+| Row header (new, awaiting approval) | `Row %d`, with `%d of 9 places` at its end |
+| Empty new-row target (new, awaiting approval) | Drag a key here to start a new row. |
+| Menu items (new, awaiting approval) | Move up / Move down / `Move to row %d` / Move to a new row / Remove / Edit |
+| Menu button, spoken by Switch Access and as its tooltip (new, awaiting approval) | `Move or remove %s` |
+| Words line of the keyboard key | The keyboard key stays. It is the only way to open the keyboard. |
 | No room for a key | The bar is full. Remove a key first. |
 | Header of the lists | Add a key |
 | List captions | Keys / Function keys / Your text keys |
@@ -181,6 +291,7 @@ Every text below needs the owner's approval before it is built in.
 | That entry at the limit | 24 text keys is the most |
 | Words beside listed keys | Escape / Control / Alt / Tab / Shift Tab / Enter / Keyboard / Compose / Up / Down / Left / Right / Arrows, one key you drag / Dash / Slash / Tilde / Backslash / Pipe / Home / End / Page up / Page down / Delete |
 | Ctrl + letter dialog | title "Ctrl + letter", field "Letter", buttons "Cancel" and "Add" |
+| Ctrl + letter dialog, letter already in the bar (new, awaiting approval) | Already in the bar |
 | Text key dialog | title "Text key", fields "Label" and "Text to type", switch "Press Enter after", buttons "Cancel" and "Save"; when editing also "Delete" |
 | Note in the text key dialog | Kept on this phone as plain text. Not for passwords. |
 | Dialog errors | Give the key a label / Up to 6 characters / Give the key some text / One line only |
@@ -190,18 +301,29 @@ Every text below needs the owner's approval before it is built in.
 | Spoken: new keys | Home / End / Page up / Page down / Delete / `F %d` / `Control %s` / Arrows |
 | Spoken: a text key | `%1$s. Types %2$s` and `%1$s. Types %2$s, then Enter` |
 | Spoken: actions on the arrows key | Up / Down / Left / Right |
-| Spoken: actions on a key in the picture | Move left / Move right / Move up a row / Move down a row / Remove |
+| Spoken: a key row on the Keys screen (new, awaiting approval) | `%1$s. Row %2$d, key %3$d of %4$d` |
+| Spoken: actions on a key row (new, awaiting approval; replaces the picture's actions) | Move up / Move down / `Move to row %d` / Move to a new row / Remove / Edit |
+| Spoken after a move (new, awaiting approval) | `Row %1$d, key %2$d of %3$d` |
 
 ## Risks
 
 - **A text key with Enter is one slip from sending.** Accepted: the person
   made the key, and the wider key helps. Moving it away from the arrows is
   theirs to do.
-- **The enlarged editor needs horizontal scrolling on narrow phones.**
-  Measure non-overlapping 48 x 48 dp targets and boundary taps; leave the
-  terminal bar's signed-off geometry unchanged.
-- **Dragging keys** hides the key under the finger. If the phone
-  check finds it poor, task 5.4 is dropped and nothing is lost.
+- **A new dependency.** Reorderable is maintained by one person. If it
+  stops being maintained, the screen keeps working on the pinned version;
+  the menu covers every move, so dropping the drag would lose no function.
+- **Drag across row headers.** The library moves items by list index and
+  headers are items. If the pinned version cannot let a key pass a fixed
+  header, task 5.3's first test shows it, and the fallback is one
+  reorderable list per bar row with the menu's Move to row for crossing;
+  that is reported, not shipped quietly.
+- **A hold that repeats** can still run past a menu option for someone who
+  rests their finger on purpose. The phone check tunes the delay; the four
+  arrow keys stay on offer.
+- **The preview takes height** (two or three 48 dp strips) above the
+  list. At twice the font size on a 360 dp phone the list still starts on
+  the first screen; the render checks it.
 - **Existing goldens** of the terminal must pass unchanged; the standard bar
   from the model has to draw byte for byte like `KEY_LINES` did.
 - **Sharing the encoder change with `compose-shortcuts`**: none; that change
