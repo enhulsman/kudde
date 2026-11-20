@@ -12,7 +12,7 @@ decisions 4–6 (theme set and contrast behaviour); task 1.1 waits on decisions
 1–5. Group 4 waits for 1.2 and approved texts. Group 3 uses existing approved
 graphite/paper palettes and does not release new palettes before sign-off.
 Group 6 is decision 5's second step: it starts after group 2, its tasks 6.3
-onward wait for decision 8, and nothing in it ships before the licence check
+onward follow decision 8 (answered 2026-11-20), and nothing in it ships before the licence check
 (6.1) and the sheet's sign-off (6.7).
 
 ## 1. Records

@@ -47,7 +47,7 @@
    other option is to let the switch do nothing on the new themes.
 7. **Where it lives** (answered by Ezra, 2026-11-20: as picked). *A "Theme" row under "This phone" that opens its own
    screen.* The other option is three more rows on the Machines screen.
-8. **A palette colour under the contrast line** (open, new with
+8. **A palette colour under the contrast line** (answered by Ezra, 2026-11-20: as picked; new with
    decision 5). The fixed rule (design D9) checks every derived colour.
    By a preview on the fetched files, 12 of the 15 palettes have a
    colour under its line, mostly "Needs you" red on a card (Gruvbox Dark

@@ -243,8 +243,8 @@ steps, the same for all twenty, and nothing else sets a theme colour.
      added and removed rows = ANSI 2 and 1 at 16%, as today.
    Mixing is per channel, `x * (1 - t) + y * t` in 64-bit floats, halves
    rounded up.
-2. *The contrast step* (awaiting the owner's answer to proposal decision
-   8). Contrast is WCAG 2.2's ratio on relative luminance (sRGB
+2. *The contrast step* (proposal decision 8, answered by Ezra on 2026-11-20 as picked:
+   raise in 5% steps). Contrast is WCAG 2.2's ratio on relative luminance (sRGB
    linearised), not the weighted sum of D3. Each colour below is checked
    against the surfaces named; when it is under its line on any of them, it
    is mixed toward the theme's text colour at t = 0.05, 0.10, … and the
