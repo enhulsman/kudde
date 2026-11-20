@@ -74,9 +74,9 @@ Each one needs the owner's approval before it is built in.
   with today's graphite/paper pair following the phone and keeps your other settings.
 - Three more themes: ink, moss and atom-one-dark, with the desk's colours.
 - Then, as a second step, well-known terminal themes: Ghostty Default,
-  Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord, Rose Pine,
+  Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord, Rosé Pine,
   Kanagawa Wave and Solarized Dark for dark mode; Catppuccin Latte, GitHub
-  Light Default, Rose Pine Dawn, Solarized Light, Tokyo Night Day and Atom
+  Light Default, Rosé Pine Dawn, Solarized Light, Tokyo Night Day and Atom
   One Light for light mode. Their bars, lists and chat colours come from
   their terminal colours by one fixed rule, so they look like the terminal
   they are named after. A theme only appears once its licence is checked,

@@ -197,7 +197,7 @@ is the one the desk's people see. What remains:
 
 | Dark (9) | Light (6) |
 |---|---|
-| Ghostty Default, Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord, Rose Pine, Kanagawa Wave, Solarized Dark | Catppuccin Latte, GitHub Light Default, Rose Pine Dawn, Solarized Light, Tokyo Night Day, Atom One Light |
+| Ghostty Default, Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord, Rosé Pine, Kanagawa Wave, Solarized Dark | Catppuccin Latte, GitHub Light Default, Rosé Pine Dawn, Solarized Light, Tokyo Night Day, Atom One Light |
 
 **Source format.** Each palette is read from its Ghostty theme file, the
 format Ghostty's built-in themes use (the iTerm2-Color-Schemes collection,
@@ -314,7 +314,7 @@ copies.
 
 ## Texts
 
-Every text below needs the owner's approval before it is built in.
+Every text below was approved by Ezra on 2026-11-20 (task 1.2), with "Rosé" written as its project writes it.
 
 | Where | Text |
 |---|---|
@@ -328,9 +328,9 @@ Every text below needs the owner's approval before it is built in.
 | Second header | In dark mode |
 | Third header | In light mode |
 | Theme names, first step | graphite / ink / moss / atom-one-dark / paper (as the desk writes them) |
-| Theme names, second step (new, awaiting approval) | Ghostty Default / Catppuccin Mocha / Tokyo Night / Dracula / Gruvbox Dark / Nord / Rose Pine / Kanagawa Wave / Solarized Dark / Catppuccin Latte / GitHub Light Default / Rose Pine Dawn / Solarized Light / Tokyo Night Day / Atom One Light (as their authors write them, without the accent Herdr's app puts on "Rosé") |
+| Theme names, second step | Ghostty Default / Catppuccin Mocha / Tokyo Night / Dracula / Gruvbox Dark / Nord / Rosé Pine / Kanagawa Wave / Solarized Dark / Catppuccin Latte / GitHub Light Default / Rosé Pine Dawn / Tokyo Night Day / Atom One Light (as their authors write them; Solarized Light is out by decision 8) |
 | Line under the lists, first step | These are the herdr desk app's themes. The terminal, the lists and the chat all take the theme. |
-| Line under the lists, second step (new, awaiting approval; replaces the line above) | graphite, ink, moss, atom-one-dark and paper are the herdr desk app's themes; the others are well-known terminal themes. The terminal, the lists and the chat all take the theme. |
+| Line under the lists, second step (replaces the line above) | graphite, ink, moss, atom-one-dark and paper are the herdr desk app's themes; the others are well-known terminal themes. The terminal, the lists and the chat all take the theme. |
 
 A screen reader reads a row's text and the platform's own word for
 "selected"; no extra texts.

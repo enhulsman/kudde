@@ -8,8 +8,8 @@ and SHALL show the dark one while the app is dark and the light one while
 it is light. The themes on offer SHALL be graphite, ink, moss and
 atom-one-dark for dark mode, and paper for light mode; in a second step,
 Ghostty Default, Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord,
-Rose Pine, Kanagawa Wave and Solarized Dark join the dark list, and
-Catppuccin Latte, GitHub Light Default, Rose Pine Dawn, Solarized Light,
+Rosé Pine, Kanagawa Wave and Solarized Dark join the dark list, and
+Catppuccin Latte, GitHub Light Default, Rosé Pine Dawn, Solarized Light,
 Tokyo Night Day and Atom One Light the light list, each only once it meets
 "A palette ships with a checked licence" and "Each theme's look is signed
 off" and is not refused by the rule. Within a list the desk's themes come
@@ -201,9 +201,9 @@ without clipping a name.
 - **THEN** the light list shows paper alone, marked
 
 #### Scenario: The lists after the second step
-- **GIVEN** every second-step theme is on offer
+- **GIVEN** every second-step theme that the contrast rule keeps is on offer (Solarized Light is refused)
 - **WHEN** the person opens the Theme screen
-- **THEN** the dark list reads graphite, ink, moss, atom-one-dark, Ghostty Default, Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord, Rose Pine, Kanagawa Wave, Solarized Dark, and the light list reads paper, Catppuccin Latte, GitHub Light Default, Rose Pine Dawn, Solarized Light, Tokyo Night Day, Atom One Light
+- **THEN** the dark list reads graphite, ink, moss, atom-one-dark, Ghostty Default, Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord, Rosé Pine, Kanagawa Wave, Solarized Dark, and the light list reads paper, Catppuccin Latte, GitHub Light Default, Rosé Pine Dawn, Tokyo Night Day, Atom One Light
 
 #### Scenario: Reaching the light list
 - **GIVEN** the app is light, the light theme is Atom One Light, and the screen is 412 by 915 dp
