@@ -197,7 +197,7 @@ is the one the desk's people see. What remains:
 
 | Dark (9) | Light (6) |
 |---|---|
-| Ghostty Default, Catppuccin Mocha, Tokyo Night, Dracula, Gruvbox Dark, Nord, Rosé Pine, Kanagawa Wave, Solarized Dark | Catppuccin Latte, GitHub Light Default, Rosé Pine Dawn, Solarized Light, Tokyo Night Day, Atom One Light |
+| Ghostty Default, Catppuccin Mocha, Tokyo Night, Dracula (own repo), Gruvbox Dark, Nord, Rosé Pine, Kanagawa Wave, Solarized Dark (own values) | Catppuccin Latte, GitHub Light Default, Rosé Pine Dawn, Solarized Light, Tokyo Night Day, Atom One Light |
 
 **Source format.** Each palette is read from its Ghostty theme file, the
 format Ghostty's built-in themes use (the iTerm2-Color-Schemes collection,
@@ -215,10 +215,14 @@ a colour that is not `#rrggbb`, is refused, not repaired. The files are
 kept verbatim in `design/themes/<token name>` and the parser lives in the
 test sources next to the port, so the app parses nothing at run time.
 Ghostty Default is the file `Ghostty Default Style Dark`; Tokyo Night and
-Tokyo Night Day are `TokyoNight` and `TokyoNight Day`; Solarized Dark and
-Light are `iTerm2 Solarized Dark` and `iTerm2 Solarized Light`, the files
-that match Solarized's own published values (the builder checks this
-against the upstream project and records it). Token names are the
+Tokyo Night Day are `TokyoNight` and `TokyoNight Day`. Two palettes do not
+come from the collection (owner, 2026-11-20): Dracula is the official file
+`dracula` of https://github.com/dracula/ghostty at commit `b0e64590`
+(MIT), and Solarized Dark is written by hand in this format from
+Solarized's own published values (altercation/solarized at commit
+`62f656a0`, MIT), with ANSI 8 as published (`#002b36`). Every other
+palette comes from the collection at commit `452b0ba`. The iTerm2 Solarized
+files are not used (the collection records GPL-2.0-or-later for them). Token names are the
 display name lowercased with hyphens (`tokyo-night-day`); the display name
 is recorded as `label`.
 
@@ -281,7 +285,9 @@ Dark is the only one by name; the builder's test checks the rest.
 iTerm2-Color-Schemes commit `452b0ba`: step 2 raises at least one colour in
 12 of the 15 (needs-you in 10, the largest Gruvbox Dark's `#cc241d` to
 `#dd8986`); Catppuccin Mocha, Tokyo Night and GitHub Light Default need
-none. Step 3 refuses Solarized Light (terminal text `#657b83` on
+none. Dracula and Solarized Dark were run on the collection's files and carry the
+same colours as their upstream sources apart from Solarized Dark's ANSI 8.
+Step 3 refuses Solarized Light (terminal text `#657b83` on
 `#fdf6e3`, 4.13:1). These figures are for the owner's decision; the
 builder records the real ones after the licence check, from the commit it
 copies.
@@ -297,7 +303,10 @@ copies.
   permissive (MIT, BSD, ISC, Apache-2.0, CC0 or similar) is not shipped and
   is listed for the owner. `THIRD_PARTY_NOTICES.md` names every palette
   with its source and licence; a licence that asks for its text in copies
-  gets it under `android/app/src/main/assets/licenses/`. Ghostty Default's
+  gets it under `android/app/src/main/assets/licenses/` (MIT notices for
+  all; Apache-2.0 text and a notice for Tokyo Night and Tokyo Night Day;
+  Gruvbox Dark's notice quotes the repository's README declaration, as it has
+  no LICENSE file). Ghostty Default's
   file is in the same collection; the builder also records Ghostty's own
   repository and licence for it.
 - **One sign-off sheet**, `design/renders/themes.html`, built from
