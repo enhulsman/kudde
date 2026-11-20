@@ -43,10 +43,14 @@ class TerminalSessionTest {
                 opened
             } === opened)
             assertTrue(opened.calls.isEmpty())
-            assertEquals(if (name == ThemeName.Paper) 0x25272cu else 0xd2d4d9u, theme.fg)
-            assertEquals(if (name == ThemeName.Paper) 0xffffffu else 0x17191du, theme.bg)
             assertEquals(16, theme.ansi.size)
-            assertEquals(if (name == ThemeName.Paper) 0xc62a2au else 0xdc8c95u, theme.ansi[1])
+            // The spec's paper and graphite scenarios; the other themes' values are
+            // held by ThemeTokensTest.
+            if (name == ThemeName.Paper || name == ThemeName.Graphite) {
+                assertEquals(if (name == ThemeName.Paper) 0x25272cu else 0xd2d4d9u, theme.fg)
+                assertEquals(if (name == ThemeName.Paper) 0xffffffu else 0x17191du, theme.bg)
+                assertEquals(if (name == ThemeName.Paper) 0xc62a2au else 0xdc8c95u, theme.ansi[1])
+            }
             val other = kuddeColors(if (name == ThemeName.Paper) ThemeName.Graphite else ThemeName.Paper).terminalTheme()
             terminal.setTheme(other)
             assertEquals(listOf(other), opened.themes)
