@@ -110,7 +110,10 @@ fn tail_keeps_only_the_last_codex_token_count_of_a_read() {
         msg(2),
         token_count(200),
         msg(3),
-        token_count(300),
+        token_count(300).replace(
+            "\"info\":",
+            "\"rate_limits\":{\"primary\":{\"used_percent\":6.0}},\"info\":",
+        ),
         msg(4),
     ];
     let mut at = vec![0u64];
@@ -128,6 +131,10 @@ fn tail_keeps_only_the_last_codex_token_count_of_a_read() {
         c.text.contains("\"input_tokens\":300"),
         "the last one stays: {}",
         c.text
+    );
+    assert!(
+        c.text
+            .contains("\"rate_limits\":{\"primary\":{\"used_percent\":6.0}}")
     );
     for m in ["m1", "m2", "m3", "m4"] {
         assert!(c.text.contains(m));

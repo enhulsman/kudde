@@ -120,6 +120,21 @@ impl Gauge {
     }
 }
 
+/// The account limits reported by an agent, in its reported order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limits {
+    pub at: Option<i64>,
+    pub name: Option<String>,
+    pub windows: Vec<Window>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Window {
+    pub minutes: Option<u32>,
+    pub used_percent: f64,
+    pub resets_at: Option<i64>,
+}
+
 /// This many lines with no message means the format changed.
 const NO_MESSAGE_LINES: u32 = 30;
 
@@ -163,6 +178,7 @@ pub struct Parser {
     title: Option<String>,
     version: Option<String>,
     gauge: Option<Gauge>,
+    limits: Option<Limits>,
     /// Claude Code: the texts queued while the agent works, oldest first
     /// (`queue-operation` records; an enqueue without text holds a place).
     queue: VecDeque<String>,
@@ -258,6 +274,7 @@ impl Parser {
             title: None,
             version: None,
             gauge: None,
+            limits: None,
             queue: VecDeque::new(),
             codex_calls: HashMap::new(),
             image_reasons: std::collections::BTreeMap::new(),
@@ -334,6 +351,10 @@ impl Parser {
             .filter(|t| !t.is_empty())
             .cloned()
             .collect()
+    }
+
+    pub fn limits(&self) -> Option<Limits> {
+        self.limits.clone()
     }
 
     pub fn gauge(&self) -> Option<Gauge> {
@@ -990,6 +1011,9 @@ impl Parser {
                 });
             }
             "event_msg" if p["type"] == "token_count" => {
+                if let Some(limits) = read_codex_limits(v) {
+                    self.limits = Some(limits);
+                }
                 let info = &p["info"];
                 if let Some(used) = info["last_token_usage"]["input_tokens"].as_u64() {
                     let window = info["model_context_window"].as_u64();
@@ -1451,4 +1475,106 @@ pub fn keep_keys(held: &[Key], first: &[Key], sources: &[Vec<u64>]) -> Vec<Key> 
             })
         })
         .collect()
+}
+
+/// Read only the plan windows from one Codex token-count record.
+/// Shared with the other-session reader so both accept the same format.
+pub fn read_codex_limits(record: &Value) -> Option<Limits> {
+    let p = &record["payload"];
+    if record["type"] != "event_msg" || p["type"] != "token_count" {
+        return None;
+    }
+    let limits = p["rate_limits"].as_object()?;
+    let windows: Vec<_> = ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|key| {
+            let w = limits.get(key)?.as_object()?;
+            Some(Window {
+                used_percent: w.get("used_percent")?.as_f64()?,
+                minutes: w
+                    .get("window_minutes")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok()),
+                resets_at: w.get("resets_at").and_then(Value::as_i64),
+            })
+        })
+        .collect();
+    if windows.is_empty() {
+        return None;
+    }
+    Some(Limits {
+        at: record["timestamp"].as_str().and_then(utc_seconds),
+        name: limits
+            .get("limit_name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        windows,
+    })
+}
+
+/// Codex writes UTC RFC 3339 with an optional fractional second.
+fn utc_seconds(s: &str) -> Option<i64> {
+    if !s.is_ascii() || s.len() < 20 {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || !s.ends_with('Z')
+    {
+        return None;
+    }
+    if s.len() != 20
+        && (b[19] != b'.' || s.len() < 22 || !b[20..b.len() - 1].iter().all(u8::is_ascii_digit))
+    {
+        return None;
+    }
+    let number = |start: usize, end: usize| -> Option<i64> {
+        let part = &s[start..end];
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let y = number(0, 4)?;
+    let m = number(5, 7)?;
+    let d = number(8, 10)?;
+    let h = number(11, 13)?;
+    let min = number(14, 16)?;
+    let sec = number(17, 19)?;
+    let leap = |y: i64| y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let months = [
+        31,
+        if leap(y) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=12).contains(&m)
+        || d < 1
+        || d > months[(m - 1) as usize]
+        || h > 23
+        || min > 59
+        || sec > 59
+    {
+        return None;
+    }
+    let days_before = |year: i64| {
+        let n = year - 1;
+        365 * year + n.div_euclid(4) - n.div_euclid(100) + n.div_euclid(400)
+    };
+    let days =
+        days_before(y) - days_before(1970) + months[..(m - 1) as usize].iter().sum::<i64>() + d - 1;
+    Some(days * 86400 + h * 3600 + min * 60 + sec)
 }

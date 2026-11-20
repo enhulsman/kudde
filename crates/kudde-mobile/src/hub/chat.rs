@@ -83,6 +83,21 @@ pub enum ChatHealth {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ChatWindow {
+    pub minutes: Option<u32>,
+    pub used_percent: f64,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum UsageNote {
+    CodexNotYet,
+    SensorOff,
+    SensorNoLimits,
+    SensorNoReading,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ChatPoll {
     pub found: ChatFound,
@@ -111,6 +126,11 @@ pub struct ChatPoll {
     pub gauge_used: Option<u64>,
     pub gauge_window: Option<u64>,
     pub gauge_percent: Option<u32>,
+    pub limits: Vec<ChatWindow>,
+    pub limits_at: Option<i64>,
+    pub limits_name: Option<String>,
+    pub usage_note: Option<UsageNote>,
+    pub sensor_window_missing: bool,
     /// Claude Code: the texts it holds queued, not taken in yet (design
     /// D10): a pending message among them reads "Queued".
     pub queued: Vec<String>,
@@ -148,6 +168,7 @@ pub struct Chat {
     machine: String,
     address: String,
     state: Mutex<ChatCore>,
+    usage: Mutex<UsageScan>,
     /// Fetched images by key, for scrolling back and forth.
     images: Mutex<HashMap<String, Vec<u8>>>,
     /// Codex image files by path, with the file time they were read at.
@@ -165,6 +186,7 @@ impl Chat {
             machine,
             address,
             state: Mutex::new(ChatCore::new()),
+            usage: Mutex::new(UsageScan::default()),
             images: Mutex::new(HashMap::new()),
             files: Mutex::new(HashMap::new()),
             events: tokio::sync::Mutex::new(None),
@@ -813,6 +835,7 @@ impl Chat {
                 break;
             }
         }
+        self.read_limits(&c, Instant::now()).await;
         times.mark("total", began);
         let status = t.status.clone().unwrap_or_default();
         self.view(&status, may_send(&t), times)
@@ -839,6 +862,12 @@ impl Chat {
             && matches!(found, ChatFound::Found | ChatFound::Empty)
             && !v.exited
             && !matches!(health, ChatHealth::Broken { .. });
+        let usage = self.usage.lock().unwrap();
+        let other = usage
+            .reading
+            .as_ref()
+            .filter(|_| usage.path.as_deref() == st.shown_path() && v.agent == Some(Agent::Codex));
+        let limits = fresher(v.limits.as_ref(), other);
         ChatPoll {
             found,
             answered: v.answered,
@@ -859,6 +888,26 @@ impl Chat {
             gauge_used: v.gauge.map(|g| g.used),
             gauge_window: v.gauge.and_then(|g| g.window),
             gauge_percent: v.gauge.and_then(|g| g.percent()),
+            limits: limits
+                .map(|l| {
+                    l.windows
+                        .iter()
+                        .map(|w| ChatWindow {
+                            minutes: w.minutes,
+                            used_percent: w.used_percent,
+                            resets_at: w.resets_at,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            limits_at: limits.and_then(|l| l.at),
+            limits_name: limits.and_then(|l| l.name.clone()),
+            usage_note: if v.agent == Some(Agent::Codex) && limits.is_none() {
+                Some(UsageNote::CodexNotYet)
+            } else {
+                None
+            },
+            sensor_window_missing: false,
             queued: v.queued.clone(),
             timings: times.0,
         }
@@ -1494,3 +1543,131 @@ mod tests {
         );
     }
 }
+
+/// Scan state belongs to the shown log, never to a later session.
+#[derive(Default)]
+struct UsageScan {
+    open: bool,
+    generation: u64,
+    last: Option<Instant>,
+    path: Option<String>,
+    reading: Option<kudde_chat::Limits>,
+}
+const CODEX_LIMITS_SCRIPT: &str = include_str!("codex_limits.sh");
+
+fn fresher<'a>(
+    current: Option<&'a kudde_chat::Limits>,
+    candidate: Option<&'a kudde_chat::Limits>,
+) -> Option<&'a kudde_chat::Limits> {
+    match (current, candidate) {
+        (None, other) => other,
+        (Some(old), Some(new)) if new.at.is_some() && new.at > old.at => Some(new),
+        (old, _) => old,
+    }
+}
+
+/// Codex keeps rollouts under <root>/YYYY/MM/DD; other layouts are skipped.
+fn sessions_root(path: &str) -> Option<String> {
+    let mut parts = path.rsplitn(5, '/');
+    let file = parts.next()?;
+    if !file.starts_with("rollout-") || !file.ends_with(".jsonl") {
+        return None;
+    }
+    for width in [2, 2, 4] {
+        let part = parts.next()?;
+        if part.len() != width || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let root = parts.next()?;
+    if root.is_empty() || !root.starts_with('/') {
+        return None;
+    }
+    Some(root.to_owned())
+}
+
+impl Chat {
+    async fn read_limits(&self, c: &Client, now: Instant) {
+        let (path, root, generation) = {
+            let st = self.state.lock().unwrap();
+            let mut usage = self.usage.lock().unwrap();
+            if !usage.open || st.shown().map(|s| s.0) != Some(Agent::Codex) {
+                return;
+            }
+            let Some(path) = st.shown_path() else {
+                return;
+            };
+            let Some(root) = sessions_root(path) else {
+                return;
+            };
+            if usage.path.as_deref() != Some(path) {
+                usage.path = Some(path.to_owned());
+                usage.reading = None;
+                usage.last = None;
+                usage.generation += 1;
+            }
+            if usage
+                .last
+                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(60))
+            {
+                return;
+            }
+            usage.last = Some(now);
+            (path.to_owned(), root, usage.generation)
+        };
+        let got = c
+            .call_timeout(
+                "machine.exec",
+                json!({"argv":["sh","-c",CODEX_LIMITS_SCRIPT,"sh",root],"timeout":20}),
+                Duration::from_secs(25),
+            )
+            .await;
+        let Some(out) = got
+            .ok()
+            .filter(|v| v["truncated"] != true && v["timed_out"] != true)
+            .as_ref()
+            .and_then(exec_stdout)
+        else {
+            return;
+        };
+        let mut reading = None;
+        for line in out.lines() {
+            let Some(candidate) = serde_json::from_str::<Value>(line)
+                .ok()
+                .as_ref()
+                .and_then(kudde_chat::read_codex_limits)
+            else {
+                continue;
+            };
+            reading = fresher(reading.as_ref(), Some(&candidate)).cloned();
+        }
+        let st = self.state.lock().unwrap();
+        let mut usage = self.usage.lock().unwrap();
+        if usage.open && usage.generation == generation && st.shown_path() == Some(path.as_str()) {
+            usage.reading = fresher(usage.reading.as_ref(), reading.as_ref()).cloned();
+        }
+    }
+}
+#[uniffi::export]
+impl Chat {
+    /// Read limits on opening, then through the chat's polls while open.
+    pub fn set_usage_open(&self, open: bool) {
+        {
+            let mut usage = self.usage.lock().unwrap();
+            if usage.open == open {
+                return;
+            }
+            usage.open = open;
+            usage.generation += 1;
+            usage.last = None;
+        }
+        if open && let Some(conn) = self.core.live_conn(&self.machine) {
+            self.core
+                .runtime()
+                .block_on(self.read_limits(&conn.client, Instant::now()));
+        }
+    }
+}
+#[cfg(test)]
+#[path = "usage_tests.rs"]
+mod usage_tests;

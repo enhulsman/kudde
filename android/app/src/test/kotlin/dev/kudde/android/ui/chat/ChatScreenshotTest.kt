@@ -95,6 +95,7 @@ class ChatScreenshotTest {
     ) = ChatPoll(
         found = found, answered = true, agent = agent, title = "Upload retry fix", version = "2.1.325", status = status, health = health,
         problem = problem, exited = exited, canSend = !exited, cut = false, rows = rows,
+        limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false,
         gaugeUsed = used, gaugeWindow = window, gaugePercent = percent, queued = queued, timings = "",
     )
 

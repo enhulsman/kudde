@@ -5,7 +5,7 @@
 
 use kudde_chat::locate::{EmptyGuard, Lookup};
 use kudde_chat::tail::Chunk;
-use kudde_chat::{Agent, Gauge, Health, Item, Key, Parser, keep_keys};
+use kudde_chat::{Agent, Gauge, Health, Item, Key, Limits, Parser, keep_keys};
 use std::time::{Duration, Instant};
 
 /// The first open reads at most this much of the log's end; so does a
@@ -83,6 +83,7 @@ pub(crate) struct View {
     /// Older rows exist: a read back may fetch them.
     pub cut: bool,
     pub gauge: Option<Gauge>,
+    pub limits: Option<Limits>,
     /// Claude Code: texts typed while the agent works, not taken in yet.
     pub queued: Vec<String>,
     pub title: Option<String>,
@@ -484,6 +485,10 @@ impl ChatCore {
         self.log.as_ref().map(|o| (o.agent, o.session.clone()))
     }
 
+    pub fn shown_path(&self) -> Option<&str> {
+        self.log.as_ref()?.path.as_deref()
+    }
+
     pub fn lookup(&self) -> Option<&Lookup> {
         self.lookup.as_ref()
     }
@@ -507,6 +512,7 @@ impl ChatCore {
                 exited: false,
                 cut: false,
                 gauge: None,
+                limits: None,
                 queued: vec![],
                 title: None,
                 version: None,
@@ -558,6 +564,7 @@ impl ChatCore {
             exited: found == Kind::None,
             cut: o.from > 0 && !o.older_blocked,
             gauge: o.parser.gauge(),
+            limits: o.parser.limits(),
             queued: o.parser.queued(),
             title: o.parser.title().map(str::to_owned),
             version: o.parser.version().map(str::to_owned),
