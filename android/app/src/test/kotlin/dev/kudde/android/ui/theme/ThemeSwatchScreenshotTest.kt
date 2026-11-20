@@ -40,9 +40,24 @@ class ThemeSwatchScreenshotTest {
     @Test
     fun paper() = capture("theme-swatch-paper", dark = false)
 
+    @Test
+    fun ink() = capture(ThemeName.Ink)
+
+    @Test
+    fun moss() = capture(ThemeName.Moss)
+
+    @Test
+    fun atomOneDark() = capture(ThemeName.AtomOneDark)
+
     private fun capture(name: String, dark: Boolean) {
         captureRoboImage("src/test/snapshots/$name.png") {
             KuddeTheme(dark = dark) { ThemeSwatch() }
+        }
+    }
+
+    private fun capture(theme: ThemeName) {
+        captureRoboImage("src/test/snapshots/theme-swatch-${theme.tokenKey}.png") {
+            KuddeTheme(theme) { ThemeSwatch() }
         }
     }
 }

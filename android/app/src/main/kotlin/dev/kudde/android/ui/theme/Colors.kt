@@ -10,9 +10,35 @@ import androidx.compose.ui.unit.dp
 // presets run through resolve()). ThemeTokensTest compares every value with the
 // file; change the tokens first, then this.
 
-enum class ThemeName(val tokenKey: String) {
+/**
+ * Every theme the app carries, in the order the Theme screen lists them: the
+ * herdr desk app's themes first, in the desk's order, then the second step's
+ * terminal palettes in the owner's order (design D9). [tokenKey] is the name in
+ * design-tokens.json and the stored name; [label] is the name people read. A
+ * theme carried here is offered only once signed off ([OfferedThemes]).
+ */
+enum class ThemeName(val tokenKey: String, val label: String = tokenKey) {
     Graphite("graphite"),
+    Ink("ink"),
+    Moss("moss"),
+    AtomOneDark("atom-one-dark"),
     Paper("paper"),
+
+    // Second step: colours in GeneratedThemes.kt (scripts/gen-theme-colors.py).
+    GhosttyDefault("ghostty-default", "Ghostty Default"),
+    CatppuccinMocha("catppuccin-mocha", "Catppuccin Mocha"),
+    TokyoNight("tokyo-night", "Tokyo Night"),
+    Dracula("dracula", "Dracula"),
+    GruvboxDark("gruvbox-dark", "Gruvbox Dark"),
+    Nord("nord", "Nord"),
+    RosePine("rose-pine", "Rosé Pine"),
+    KanagawaWave("kanagawa-wave", "Kanagawa Wave"),
+    SolarizedDark("solarized-dark", "Solarized Dark"),
+    CatppuccinLatte("catppuccin-latte", "Catppuccin Latte"),
+    GithubLightDefault("github-light-default", "GitHub Light Default"),
+    RosePineDawn("rose-pine-dawn", "Rosé Pine Dawn"),
+    TokyoNightDay("tokyo-night-day", "Tokyo Night Day"),
+    AtomOneLight("atom-one-light", "Atom One Light"),
 }
 
 /**
@@ -58,6 +84,8 @@ data class KuddeColors(
     val solid: Color,
     val solidFg: Color,
     val selection: Color,
+    /** Text on the selection: the palette's own, else the terminal text, inverted where that is faint (D9). */
+    val selectionFg: Color,
     /** The 16 ANSI colours, 0-7 normal then 8-15 bright. */
     val ansi: List<Color>,
     // Agent states, same meaning as the Mac sidebar.
@@ -98,6 +126,7 @@ private val GraphiteMac = KuddeColors(
     solid = rgb(0xeeeeef),
     solidFg = rgb(0x111215),
     selection = rgb(0x394454),
+    selectionFg = rgb(0xd2d4d9),
     ansi = listOf(
         0x45484f, 0xdc8c95, 0xa6bd91, 0xd8be87, 0x96b2d7, 0xb5a2ce, 0x8cbdc3, 0xd2d4d9,
         0x818793, 0xf0a5ad, 0xbad5a2, 0xead2a1, 0xb0cbef, 0xcbb7e6, 0xa4d5db, 0xf0f0f2,
@@ -131,6 +160,7 @@ private val PaperMac = KuddeColors(
     solid = rgb(0x1b1b1e),
     solidFg = rgb(0xffffff),
     selection = rgb(0xcfdcf5),
+    selectionFg = rgb(0x25272c),
     ansi = listOf(
         0x25272c, 0xc62a2a, 0x1a7f37, 0x8f5d00, 0x1f62d0, 0x7a45c8, 0x0f6f74, 0x5f6068,
         0x7b7e87, 0xd1242f, 0x1f883d, 0x9a6700, 0x0969da, 0x8250df, 0x1b7c83, 0x111214,
@@ -139,6 +169,109 @@ private val PaperMac = KuddeColors(
     blocked = rgb(0xc93c2c),
     done = rgb(0x2f6fe4),
     connected = rgb(0x1a7f37),
+)
+
+private val InkMac = KuddeColors(
+    name = ThemeName.Ink,
+    isDark = true,
+    bg = rgb(0x111720),
+    chrome = rgb(0x0c1016),
+    canvas = rgb(0x0e131b),
+    popover = rgb(0x1f252d),
+    raised = rgb(0x262c34),
+    hover = rgba(0xffffff0e),
+    selected = rgba(0xffffff17),
+    border = rgba(0xffffff18),
+    input = rgba(0xffffff24),
+    fg = rgb(0xeeeeef),
+    termFg = rgb(0xcdd6e4),
+    muted = rgb(0x96989c),
+    dim = rgb(0x65696f),
+    dimText = rgb(0x65696f),
+    idle = rgb(0x65696f),
+    ring = rgb(0xacaeb1),
+    accent = rgb(0x91b6ee),
+    solid = rgb(0xeeeeef),
+    solidFg = rgb(0x0c1117),
+    selection = rgb(0x344861),
+    selectionFg = rgb(0xcdd6e4),
+    ansi = listOf(
+        0x414b5a, 0xe58c9a, 0x89c5aa, 0xd9be82, 0x91b6ee, 0xb9a0e2, 0x85c4d0, 0xcdd6e4,
+        0x7f91a7, 0xf5a5b2, 0xa5dec3, 0xedd39c, 0xaccbfa, 0xd0b7f4, 0xa0dce5, 0xf0f5fc,
+    ).map { rgb(it.toLong()) },
+    working = rgb(0xe5c07b),
+    blocked = rgb(0xf0705f),
+    done = rgb(0x76a8ff),
+    connected = rgb(0x89c5aa),
+)
+
+private val MossMac = KuddeColors(
+    name = ThemeName.Moss,
+    isDark = true,
+    bg = rgb(0x151c19),
+    chrome = rgb(0x0e1311),
+    canvas = rgb(0x121815),
+    popover = rgb(0x232a27),
+    raised = rgb(0x2a302e),
+    hover = rgba(0xffffff0e),
+    selected = rgba(0xffffff17),
+    border = rgba(0xffffff18),
+    input = rgba(0xffffff24),
+    fg = rgb(0xeeeeef),
+    termFg = rgb(0xcdd7ce),
+    muted = rgb(0x979a99),
+    dim = rgb(0x676c6a),
+    dimText = rgb(0x676c6a),
+    idle = rgb(0x676c6a),
+    ring = rgb(0xadafaf),
+    accent = rgb(0x99b9cd),
+    solid = rgb(0xeeeeef),
+    solidFg = rgb(0x0f1412),
+    selection = rgb(0x354a40),
+    selectionFg = rgb(0xcdd7ce),
+    ansi = listOf(
+        0x435248, 0xdf978d, 0xa0c4a2, 0xd4bc8b, 0x99b9cd, 0xbba4c8, 0x8bbdb5, 0xcdd7ce,
+        0x82968a, 0xf1afa3, 0xb8dab9, 0xe9d2a5, 0xb1d0e2, 0xd1bddc, 0xa4d6ca, 0xeff5ee,
+    ).map { rgb(it.toLong()) },
+    working = rgb(0xe5c07b),
+    blocked = rgb(0xf0705f),
+    done = rgb(0x76a8ff),
+    connected = rgb(0xa0c4a2),
+)
+
+private val AtomOneDarkMac = KuddeColors(
+    name = ThemeName.AtomOneDark,
+    isDark = true,
+    bg = rgb(0x21252b),
+    chrome = rgb(0x16191d),
+    canvas = rgb(0x1c1f24),
+    popover = rgb(0x2e3238),
+    raised = rgb(0x35393e),
+    hover = rgba(0xffffff0e),
+    selected = rgba(0xffffff17),
+    border = rgba(0xffffff18),
+    input = rgba(0xffffff24),
+    fg = rgb(0xeeeeef),
+    termFg = rgb(0xabb2bf),
+    muted = rgb(0x9c9ea1),
+    dim = rgb(0x6f7175),
+    dimText = rgb(0x6f7175),
+    idle = rgb(0x6f7175),
+    ring = rgb(0xb1b2b4),
+    accent = rgb(0x61afef),
+    solid = rgb(0xeeeeef),
+    solidFg = rgb(0x181b1f),
+    selection = rgb(0x323844),
+    selectionFg = rgb(0xabb2bf),
+    ansi = listOf(
+        0x454c59, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
+        0x767676, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
+    ).map { rgb(it.toLong()) },
+    working = rgb(0xe5c07b),
+    // Needs you: ANSI red #e06c75 raised by the contrast step (design D9) to 4.5:1 on popover.
+    blocked = rgb(0xe28087),
+    done = rgb(0x61afef),
+    connected = rgb(0x98c379),
 )
 
 // accessibility.followUp: dim for text only (dim stays for rings and counts);
@@ -156,7 +289,19 @@ fun kuddeColors(theme: ThemeName, contrast: Contrast = Contrast.Default): KuddeC
     when (theme) {
         ThemeName.Graphite -> if (contrast == Contrast.Mac) GraphiteMac else GraphiteAa
         ThemeName.Paper -> if (contrast == Contrast.Mac) PaperMac else PaperAa
+        ThemeName.Ink -> InkMac.withContrast(contrast)
+        ThemeName.Moss -> MossMac.withContrast(contrast)
+        ThemeName.AtomOneDark -> AtomOneDarkMac.withContrast(contrast)
+        else -> requireNotNull(GeneratedThemeColors[theme]) { "no colours for $theme" }.withContrast(contrast)
     }
+
+/**
+ * Higher text contrast on every theme but graphite and paper: dim text takes the
+ * theme's own muted colour (already at 4.5:1 on chrome and popover, checked by
+ * the theme tests); rings and counts keep dim, nothing else changes.
+ */
+private fun KuddeColors.withContrast(contrast: Contrast): KuddeColors =
+    if (contrast == Contrast.Mac) this else copy(dimText = muted)
 
 /**
  * The dim layer behind a dialog or sheet: `.scrim` in design/renders/screens.html
