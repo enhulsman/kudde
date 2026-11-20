@@ -2,37 +2,49 @@
 
 ## Plain summary
 
-**Decisions for the owner** (my pick first in each; nothing is settled yet):
+**Decisions for the owner** (my pick first in each; answered ones say so):
 
-1. **What a theme colours.** *The whole app*: bars, lists, chat, Changes and
+1. **What a theme colours** (answered by Ezra, 2026-11-20: as picked).
+   *The whole app*: bars, lists, chat, Changes and
    the terminal, as on the desk and in the signed-off renders. The other
    option is the terminal alone with a plain app around it, as Herdr's own
    Android app does; there a loud terminal theme clashes with the lists.
-2. **Which theme goes in which half.** *Dark themes in the dark half, light
+2. **Which theme goes in which half** (answered by Ezra, 2026-11-20: as
+   picked). *Dark themes in the dark half, light
    themes in the light half*, decided by the theme's own background, which
    is the desk's rule. The status bar, the keyboard and system dialogs
    follow the mode, so a dark theme in light mode would sit under a light
    keyboard. The other option is any theme in either half.
-3. **Staying dark or light.** *Add an Appearance choice*: Follow the phone,
+3. **Staying dark or light** (answered by Ezra, 2026-11-20: as picked).
+   *Add an Appearance choice*: Follow the phone,
    Always dark, Always light. The desk has it and Android recommends it.
    The other option is to follow the phone only, as today.
-4. **win98.** *Leave it out.* The 2026-10-31 decision lists it among "the
+4. **win98** (answered by Ezra, 2026-11-20: out of this change; maybe
+   later, as a theme that restyles the whole app the way it and the
+   desk gallery's other themes restyle the desk app; not a priority on
+   the phone now). *Leave it out.* The 2026-10-31 decision lists it among "the
    Mac's six", but the desk offers it only together with its own win98
    layout: its file sets a black terminal and black text, which reads only
    inside that layout's grey panels. In kudde the chat would be black on
    black. The other option is to adapt it, which means inventing colours.
-5. **More themes than the desk's.** *Not in this change.* With win98 out,
+5. **More themes than the desk's** (answered by Ezra, 2026-11-20: the
+   other way. Take the fifteen terminal palettes that Herdr's Android app
+   offers and the desk lacks, as a second step after the desk's five; the
+   app colours come from one fixed rule; each licence is checked; one
+   sign-off sheet. Design, spec and tasks still to follow.) The original
+   pick: *Not in this change.* With win98 out,
    the desk gives four dark themes (graphite, ink, moss, atom-one-dark) and
    one light (paper), so the light half has one choice for now. What this
    change builds takes any palette in the desk's theme-file shape, so a
    second batch is data plus your sign-off on each swatch. The other option
    is to name extra themes now; each one still needs its licence checked
    and your eyes.
-6. **Higher text contrast on the new themes.** *Dim text takes the theme's
+6. **Higher text contrast on the new themes** (answered by Ezra,
+   2026-11-20: as picked). *Dim text takes the theme's
    own muted colour*, which every theme already has, so no colour is
    invented. Graphite and paper keep the replacements you approved. The
    other option is to let the switch do nothing on the new themes.
-7. **Where it lives.** *A "Theme" row under "This phone" that opens its own
+7. **Where it lives** (answered by Ezra, 2026-11-20: as picked). *A "Theme" row under "This phone" that opens its own
    screen.* The other option is three more rows on the Machines screen.
 
 **Every text on screen** is listed in `design.md` ("Texts") word for word.
