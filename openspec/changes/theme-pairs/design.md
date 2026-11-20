@@ -91,17 +91,24 @@ mode, but no public getter for the saved override. `getNightMode` reports
 the system setting; effective configuration reports only the resulting mode.
 Neither restores the person's three-state choice. The app stores that choice
 (D5), and the night-mode adapter consumes it at startup and on change.
-Always dark maps to `MODE_NIGHT_YES`, always light to `MODE_NIGHT_NO`.
-Follow the phone must track the device's effective mode, including manual
-and scheduled changes; it must not be mapped blindly to `MODE_NIGHT_AUTO`
-(which is automatic mode, not a documented follow-system override).
-The adapter synchronizes the per-app override to the effective device mode
-on startup and device-mode changes, reading device configuration separately
-from the overridden activity configuration. Use public APIs only, no hidden
-constants. Test the mapping and observers behind an interface, and verify
-real configuration delivery on API 31+ in the phone check. The platform keeps
-the last applied override for splash; do not claim a getter or guarantee a
-correct cold splash after an unseen device-mode change while the app is dead.
+Always dark maps to `MODE_NIGHT_YES`, always light to `MODE_NIGHT_NO`, and
+follow the phone to `MODE_NIGHT_AUTO`. Follow the phone must track the
+device's effective mode, including manual and scheduled changes. Syncing a
+YES/NO override to the device's mode cannot do that: the platform applies the
+per-app override to the app's process configuration as well
+(`PackageConfigurationUpdaterImpl.commit` calls `applyAppSpecificConfig` on the
+app's processes), so once an override is set the app no longer sees the
+device's mode change, and `getNightMode` reports the system setting, not the
+effective mode under a sunset schedule. `setApplicationNightMode` maps every
+value other than YES and NO, AUTO included, to `UI_MODE_NIGHT_UNDEFINED`, which
+sets no per-app override (`UiModeManagerService`, read in the Android 15
+sources; confidence moderate), so with AUTO the app takes the device's own mode
+as before this change. The adapter applies the stored choice at startup and on
+each change, behind an interface; the mapping is tested with a fake, and the
+phone check (task 5.2) confirms it on API 31+, including a manual and a
+scheduled device switch while following the phone. Use public APIs only, no
+hidden constants. The platform keeps the last applied value for splash; do not
+claim a getter.
 
 Handle uiMode in place so Compose and the classic input view update without
 closing the terminal. On each effective mode change refresh both status-
@@ -206,8 +213,8 @@ file is `key = value` lines, and its keys map one to one onto the desk's
 palette shape. `background` is the background, `foreground` the terminal
 text, `selection-background` the selection, `cursor-color` the optional
 cursor, `palette = N=#rrggbb` for N 0 to 15 the 16 ANSI colours.
-`cursor-text` and `selection-foreground` are read and not used (the desk
-shape has neither, and D1 leaves the cursor alone). A Ghostty file has no
+`selection-foreground` is the selection text when the file names it;
+`cursor-text` is read and not used (D1 leaves the cursor alone). A Ghostty file has no
 state colours and no overrides, so those take the desk's fallbacks. A
 file that lacks `background`, `foreground`, `selection-background` or any
 of palette entries 0 to 15, or that has a key outside the seven above, or
@@ -272,6 +279,21 @@ steps, the same for all twenty, and nothing else sets a theme colour.
    canvas, popover and raised; terminal text on terminal background.
    Dim text and the state colours as small section headers stay recorded,
    not checked, as graphite's and paper's known exceptions already are.
+
+**Selection text.** Every theme records a selection text colour
+(`selectionFg`) beside its selection. It is the file's `selection-foreground`
+when the file names one. Otherwise it is the terminal text, unless that
+measures under 4.5:1 on the selection; then it is the theme's background (an
+inversion, so no new colour), but only where the background reads better on
+the selection than the terminal text does. The check runs on every palette,
+the desk's included. As terminal colours, the result is recorded under
+`accessibility.checked` and not raised. Recorded 2026-11-20: Ghostty Default,
+Catppuccin Mocha, Nord, Kanagawa Wave, Catppuccin Latte and GitHub Light
+Default take their file's selection text (Ghostty Default's would otherwise be
+white on white); no palette without one needs the inversion; Solarized Dark
+keeps its terminal text (4.11:1), as its background is darker still on the
+selection; Catppuccin Latte (2.34:1) and Tokyo Night Day (2.49:1) are under
+the line with their own files' values.
 
 **Higher text contrast** (decision 6) on every theme other than graphite
 and paper draws dim text in the muted colour after step 2. That is the

@@ -270,8 +270,10 @@ a release before the owner has signed it off on the sheet.
 A second-step theme SHALL be read from its Ghostty theme file, kept verbatim
 in the repository: `background`, `foreground`, `selection-background`,
 optional `cursor-color`, and `palette` entries 0 to 15 map onto the desk's
-palette shape; `cursor-text` and `selection-foreground` are read and not
-used. A file that lacks `background`, `foreground`, `selection-background`
+palette shape; `selection-foreground`, when present, is the selection text,
+and `cursor-text` is read and not used. Without a `selection-foreground`, the
+selection text is the terminal text, or the background where the terminal text
+measures under 4.5:1 on the selection and the background reads better there. A file that lacks `background`, `foreground`, `selection-background`
 or any palette entry 0 to 15, holds any other key, or holds a colour that is
 not `#rrggbb` SHALL be refused, not repaired. Every theme's app colours
 (bars, surfaces, lists, chat, accent, muted, dim, the state colours and the
