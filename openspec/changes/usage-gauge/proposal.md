@@ -87,6 +87,16 @@ new picture waits for your approval, see "Texts" and "New on screen"):
    approval, and the new renders for your sign-off (task 1.2), before any
    screen is built.
 
+**Answered (Ezra, 2026-11-20):** 1, 3, 4, 5, 6 and 8 as picked. 2 as
+picked, after asking for a ring against a known or standard window: the
+log names the model but not its window (the same model runs with 200k or
+1M), so a guess could be five times off, and the ring stays empty without
+the sensor. 7: option (b), not the pick: the working colour from 80% and
+the needs-you colour from 95%, for the ring and each bar by its own
+share; other colours may be brainstormed at the render if the needs-you
+colour reads as an agent that needs you. The texts and pictures still
+wait (9).
+
 **What changes for you:**
 
 - In the chat, the "47%" or "283k" in the title bar becomes a small ring.
@@ -203,8 +213,9 @@ the next free ones in `design/renders/screens.html` when they are drawn:
 1. **The ring.** About 18 dp across in a 48 dp touch area, in the chat's
    title bar where the gauge text is today (or in the place
    `spaces-navigation` keeps for it). A track in the border colour and
-   the used share in the text colour; with no share, the track only.
-   No number in the bar.
+   the used share in the text colour, the working colour from 80% and the
+   needs-you colour from 95% (drawn at all three); with no share, the
+   track only. No number in the bar.
 2. **The usage sheet**, Codex: context with a bar, one weekly window.
 3. **The usage sheet**, Claude Code with the sensor: context with a bar,
    the 5-hour and weekly windows, one of them marked "As of".

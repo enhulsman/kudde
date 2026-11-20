@@ -264,7 +264,9 @@ dependency.
 
 - **Ring.** `ContextRing` in `ui/chat/`: a `Box` of 48 dp with a `Canvas`
   of 18 dp: a 2.5 dp track arc in `colors.border`, and the share as an arc
-  in `colors.fg` from the top, clockwise, capped at full. Sizes come from
+  from the top, clockwise, capped at full, in `shareColor(share)`:
+  `colors.fg` below 80%, `semantic.working` from 80%, `semantic.blocked`
+  from 95% (decision 7, a pure function tested without Compose). Sizes come from
   the render. Semantics: `role = Button`, `stateDescription =
   gaugeSpoken(...)`, `onClick(label = "Show usage")`,
   `progressBarRangeInfo` only with a share; `clearAndSetSemantics` so it
@@ -278,8 +280,10 @@ dependency.
   the tool sheet). `ChatState.usageOpen` replaces `gaugeOpen`; the `Strip`
   for the gauge goes.
 - **Bars.** A row: name in `rowName`, share and reset in `secondary` dim;
-  under it a 6 dp bar, track `colors.raised`, fill `colors.fg`, 3 dp
-  corners. No state colours (decision 7).
+  under it a 6 dp bar, track `colors.raised`, fill `shareColor` of its own
+  share, 3 dp corners (decision 7). Risk: the needs-you colour also marks
+  an agent that needs the person; if the render reads that way, the
+  colours come back to the owner (he is open to other colours).
 - **Text.** Pure functions in `ChatState.kt`, tested without Compose:
   `gaugeSpoken`, `tokens` (gains millions), `windowName(minutes)`,
   `resetLine(resetsAt, now, zone, is24h)`, `asOfLine(at, now, ...)`,

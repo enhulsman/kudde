@@ -46,8 +46,10 @@ The gauge SHALL be a small circular ring and SHALL show no text in the
 title bar. With a known share the ring SHALL be filled to that share, up
 to full; a share over 100% SHALL fill the ring and SHALL be named as it
 is in the sheet. With no known share the ring SHALL show its track only.
-The ring and the sheet SHALL use one colour at every level, with no
-warning colour. The gauge SHALL be at least 48 dp to the touch and SHALL
+The ring and each bar in the sheet SHALL draw their share in the text
+colour below 80%, in the working colour (`colors.semantic.working`) from
+80% and in the needs-you colour (`colors.semantic.blocked`) from 95%, each
+by its own share; the track SHALL keep its colour. The gauge SHALL be at least 48 dp to the touch and SHALL
 have the role of a button; a tap SHALL open the usage sheet and SHALL
 send nothing to the terminal. Usage SHALL show nowhere else in the app:
 not on the Agents list, a machine card or the terminal.
@@ -61,6 +63,11 @@ not on the Agents list, a machine card or the terminal.
 - **GIVEN** a Claude Code chat that used 230k tokens, with a sensor window of 200,000
 - **WHEN** the title bar shows
 - **THEN** the ring is full, a screen reader reads "Context, 115% used", and the sheet shows "115% used"
+
+#### Scenario: Warning colours
+- **GIVEN** a Codex chat at 79%, then 80%, then 95% of its window, and a weekly window at 96%
+- **WHEN** the title bar and the sheet show
+- **THEN** the ring's share is in the text colour at 79%, the working colour at 80% and the needs-you colour at 95%, and the weekly bar is in the needs-you colour while the context bar follows the context's own share
 
 #### Scenario: Track only
 - **GIVEN** a Claude Code chat with tokens and no sensor window
