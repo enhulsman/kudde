@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
         if (app.pushStore.registration != null) UnifiedPush.register(this, KuddeApp.PUSH_INSTANCE)
         // Exported as the launcher, so it takes nothing from its intent: a tapped
         // alert's agent comes through AlertTapActivity and app.alertTap.
-        setContent { KuddeTheme(app.contrast) { Root(app) } }
+        setContent { KuddeTheme(app.contrast, app.theme) { Root(app) } }
     }
 }
 

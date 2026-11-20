@@ -72,6 +72,10 @@
     <!-- Text contrast: a row that toggles in place; its second line names the current choice. -->
     <string name="machines_text_contrast">Higher text contrast</string>
     <string name="machines_text_contrast_mac">Off: like the Mac</string>
+    <!-- Theme row (theme-pairs): its second line names the chosen themes, from the stored Appearance. -->
+    <string name="machines_theme_detail_system">%1$s in dark mode, %2$s in light mode</string>
+    <string name="machines_theme_detail_dark">Always dark: %1$s</string>
+    <string name="machines_theme_detail_light">Always light: %1$s</string>
     <!-- Stay connected: a row that toggles in place; the second line says whether its notification shows. -->
     <string name="machines_stay_connected">Stay connected</string>
     <string name="machines_stay_connected_off">Keeps the connection open in the background</string>
