@@ -216,6 +216,21 @@ button{font-family:inherit;color:inherit}
 .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:0 40px;text-align:center}
 .empty .t{font-size:17px;font-weight:500}
 .empty .s{font-size:14px;color:var(--muted);line-height:1.45}
+/* Theme screen (theme-pairs, design D8) */
+.phone.long{height:auto}
+.trow{display:flex;align-items:center;gap:14px;min-height:56px;padding:4px 16px;border-top:1px solid var(--border)}
+.mcard>.trow:first-child{border-top:0}
+.trow .tname{flex:1;font-size:15.5px}
+.trow .check{width:20px;height:20px;color:var(--fg);flex:none}
+.tswatch{width:56px;height:32px;border-radius:8px;border:1px solid var(--border);display:flex;align-items:center;gap:2px;padding:0 4px;flex:none}
+.tswatch .aa{font-family:"JetBrains Mono",monospace;font-size:11px;margin-right:1px}
+.tswatch i{width:9px;height:9px;border-radius:50%;flex:none}
+.tline{margin:2px 32px 18px;font-size:13px;line-height:1.45;color:var(--muted)}
+.x2 .caption{font-size:25px;margin:12px 32px 16px}
+.x2 .mrow{font-size:29px;padding:20px 16px}
+.x2 .mrow .lab{gap:4px}
+.x2 .mrow .lab small{font-size:25px}
+.x2 .mrow svg{width:28px;height:28px}
 </style>
 </head>
 <body>
@@ -454,8 +469,8 @@ function lockscreen(){
     ${navbar()}
   </div>`;
 }
-function machines(){
-  return `<div class="phone graphite">
+function machines(theme='graphite', themeRow=''){
+  return `<div class="phone ${theme}">
     ${sysbar()}
     <div class="top" style="padding-left:4px"><button class="iconbtn" style="color:var(--fg)">${ico.back}</button><h1 style="font-size:20px">Machines</h1></div>
     <div class="mcard">
@@ -474,7 +489,7 @@ function machines(){
     <div class="caption" style="margin-top:22px">This phone</div>
     <div class="mcard">
       <div class="mrow" style="border-top:0"><div class="lab">Phone key<small>Needs your fingerprint, then valid 30 min</small></div></div>
-      <div class="mrow"><div class="lab">Export machine list<small>Without keys</small></div>${ico.right}</div>
+      ${themeRow}<div class="mrow"><div class="lab">Export machine list<small>Without keys</small></div>${ico.right}</div>
     </div>
     <div style="flex:1"></div>
     ${navbar()}
@@ -745,6 +760,79 @@ function changesSmall(){
   </div>`;
 }
 
+// ---------- theme-pairs: the Theme screen and its row on Machines (design D8, texts approved 2026-11-20) ----------
+// theme-swatches:begin (scripts/gen-theme-sheet.py writes this block from design-tokens.json; do not edit)
+const SWATCHES = [
+  {"id": "graphite", "name": "graphite", "mode": "dark", "bg": "#17191d", "fg": "#d2d4d9", "w": "#e5c07b", "b": "#f0705f", "d": "#76a8ff"},
+  {"id": "ink", "name": "ink", "mode": "dark", "bg": "#111720", "fg": "#cdd6e4", "w": "#e5c07b", "b": "#f0705f", "d": "#76a8ff"},
+  {"id": "moss", "name": "moss", "mode": "dark", "bg": "#151c19", "fg": "#cdd7ce", "w": "#e5c07b", "b": "#f0705f", "d": "#76a8ff"},
+  {"id": "atom-one-dark", "name": "atom-one-dark", "mode": "dark", "bg": "#21252b", "fg": "#abb2bf", "w": "#e5c07b", "b": "#e28087", "d": "#61afef"},
+  {"id": "ghostty-default", "name": "Ghostty Default", "mode": "dark", "bg": "#282c34", "fg": "#ffffff", "w": "#f0c674", "b": "#d89596", "d": "#82a2be"},
+  {"id": "catppuccin-mocha", "name": "Catppuccin Mocha", "mode": "dark", "bg": "#1e1e2e", "fg": "#cdd6f4", "w": "#f9e2af", "b": "#f38ba8", "d": "#89b4fa"},
+  {"id": "tokyo-night", "name": "Tokyo Night", "mode": "dark", "bg": "#1a1b26", "fg": "#c0caf5", "w": "#e0af68", "b": "#f7768e", "d": "#7aa2f7"},
+  {"id": "dracula", "name": "Dracula", "mode": "dark", "bg": "#282a36", "fg": "#f8f8f2", "w": "#f1fa8c", "b": "#fb7b7c", "d": "#bd93f9"},
+  {"id": "gruvbox-dark", "name": "Gruvbox Dark", "mode": "dark", "bg": "#282828", "fg": "#ebdbb2", "w": "#d79921", "b": "#dd8986", "d": "#4d8a8d"},
+  {"id": "nord", "name": "Nord", "mode": "dark", "bg": "#2e3440", "fg": "#d8dee9", "w": "#ebcb8b", "b": "#d4a0a6", "d": "#81a1c1"},
+  {"id": "rose-pine", "name": "Rosé Pine", "mode": "dark", "bg": "#191724", "fg": "#e0def4", "w": "#f6c177", "b": "#eb6f92", "d": "#9ccfd8"},
+  {"id": "kanagawa-wave", "name": "Kanagawa Wave", "mode": "dark", "bg": "#1f1f28", "fg": "#dcd7ba", "w": "#c0a36e", "b": "#d27d7f", "d": "#7e9cd8"},
+  {"id": "solarized-dark", "name": "Solarized Dark", "mode": "dark", "bg": "#002b36", "fg": "#839496", "w": "#b58900", "b": "#e48785", "d": "#268bd2"},
+  {"id": "paper", "name": "paper", "mode": "light", "bg": "#ffffff", "fg": "#25272c", "w": "#9a6700", "b": "#c93c2c", "d": "#2f6fe4"},
+  {"id": "catppuccin-latte", "name": "Catppuccin Latte", "mode": "light", "bg": "#eff1f5", "fg": "#4c4f69", "w": "#b8771d", "b": "#d20f39", "d": "#1e66f5"},
+  {"id": "github-light-default", "name": "GitHub Light Default", "mode": "light", "bg": "#ffffff", "fg": "#1f2328", "w": "#4d2d00", "b": "#cf222e", "d": "#0969da"},
+  {"id": "rose-pine-dawn", "name": "Rosé Pine Dawn", "mode": "light", "bg": "#faf4ed", "fg": "#575279", "w": "#b67d2f", "b": "#9d586c", "d": "#538e99"},
+  {"id": "tokyo-night-day", "name": "Tokyo Night Day", "mode": "light", "bg": "#e1e2e7", "fg": "#3760bf", "w": "#8c6c3e", "b": "#b42650", "d": "#2e7de9"},
+  {"id": "atom-one-light", "name": "Atom One Light", "mode": "light", "bg": "#f9f9f9", "fg": "#2a2c33", "w": "#92805b", "b": "#cb3b33", "d": "#2f5af3"},
+];
+// theme-swatches:end
+ico.check = '<svg class="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+// The swatch is drawn in its own theme, not the showing one; only its border is the showing theme's.
+const tswatch = s => `<span class="tswatch" style="background:${s.bg}"><span class="aa" style="color:${s.fg}">Aa</span><i style="background:${s.w}"></i><i style="background:${s.b}"></i><i style="background:${s.d}"></i></span>`;
+const trow = (name, on, sw) => `<div class="trow" role="radio" aria-checked="${on}">${sw?tswatch(sw):''}<span class="tname">${name}</span>${on?ico.check:''}</div>`;
+const themeDetail = (appearance, dark, light) => ({
+  system: `${dark} in dark mode, ${light} in light mode`,
+  dark: `Always dark: ${dark}`,
+  light: `Always light: ${light}`,
+})[appearance];
+const themeRow = (detail) => `<div class="mrow"><div class="lab">Theme<small>${detail}</small></div>${ico.right}</div>`;
+function machinesTheme(theme){
+  return machines(theme, themeRow(themeDetail('system','graphite','paper')));
+}
+function themeRowLarge(theme){
+  // The Machines row at twice the font size with the two longest names: the detail wraps and is never cut.
+  return `<div class="phone ${theme} x2">
+    ${sysbar()}
+    <div class="top" style="padding-left:4px;height:84px"><button class="iconbtn" style="color:var(--fg)">${ico.back}</button><h1 style="font-size:40px">Machines</h1></div>
+    <div class="caption">This phone</div>
+    <div class="mcard">
+      <div class="mrow" style="border-top:0"><div class="lab">Phone key<small>Needs your fingerprint, then valid 30 min</small></div></div>
+      ${themeRow(themeDetail('system','Ghostty Default','GitHub Light Default'))}
+      <div class="mrow"><div class="lab">Export machine list<small>Without keys</small></div>${ico.right}</div>
+    </div>
+    <div style="flex:1"></div>
+    ${navbar()}
+  </div>`;
+}
+function themeScreen(theme){
+  const chosen = {appearance:'system', dark:'graphite', light:'paper'};
+  const list = mode => SWATCHES.filter(s=>s.mode===mode).map(s=>trow(s.name, s.id===chosen[mode], s)).join('');
+  return `<div class="phone long ${theme}">
+    ${sysbar()}
+    <div class="top" style="padding-left:4px"><button class="iconbtn" style="color:var(--fg)" aria-label="Back">${ico.back}</button><h1 style="font-size:20px">Theme</h1></div>
+    <div class="caption">Appearance</div>
+    <div class="mcard">
+      ${trow('Follow the phone', chosen.appearance==='system')}
+      ${trow('Always dark', chosen.appearance==='dark')}
+      ${trow('Always light', chosen.appearance==='light')}
+    </div>
+    <div class="caption">In dark mode</div>
+    <div class="mcard">${list('dark')}</div>
+    <div class="caption">In light mode</div>
+    <div class="mcard">${list('light')}</div>
+    <p class="tline">graphite, ink, moss, atom-one-dark and paper are the herdr desk app's themes; the others are well-known terminal themes. The terminal, the lists and the chat all take the theme.</p>
+    ${navbar()}
+  </div>`;
+}
+
 const SCREENS = [
   ['1-home-dark','1 Agent list (graphite)',()=>home('graphite')],
   ['2-home-light','2 Agent list (paper)',()=>home('paper')],
@@ -770,6 +858,12 @@ const SCREENS = [
   ['21-changes-error','21 Could not read the changes',()=>changesState('error')],
   ['22-changes-kinds','22 Other kinds and the 1,000 cap',changesKinds],
   ['23-changes-notes','23 Texts for the other cases (sheet of examples)',changesSmall],
+  ['24-theme-row-dark','24 Machines: the Theme row (graphite)',()=>machinesTheme('graphite')],
+  ['25-theme-row-light','25 Machines: the Theme row (paper)',()=>machinesTheme('paper')],
+  ['26-theme-row-large-dark','26 The Theme row at twice the font size, longest names (graphite)',()=>themeRowLarge('graphite')],
+  ['27-theme-row-large-light','27 The Theme row at twice the font size, longest names (paper)',()=>themeRowLarge('paper')],
+  ['28-theme-dark','28 Theme screen, full height (graphite)',()=>themeScreen('graphite')],
+  ['29-theme-light','29 Theme screen, full height (paper)',()=>themeScreen('paper')],
 ];
 const want = new URLSearchParams(location.search).get('s');
 document.body.className = want ? 'single' : 'gallery';
