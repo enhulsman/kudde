@@ -2,34 +2,43 @@
 
 ## Plain summary
 
-**Decisions for the owner** (my pick first in each; nothing is settled yet):
+**Decisions for the owner** (my pick first in each; answered ones say so):
 
-1. **Rows or pages.** *Rows, all visible: one, two or three, up to nine
+1. **Rows or pages** (answered by Ezra, 2026-11-20: as picked). *Rows,
+   all visible: one, two or three, up to nine
    places each.* The other option is one row that swipes through pages, as
    Herdr's own Android app does. Pages give back a row of terminal, but
    they hide keys behind a swipe with three dots as the only hint, and this
    project already saw a hidden shelf of keys go unfound at a phone check
    (2026-11-03). Someone who wants the extra terminal picks one row.
-2. **The standard bar.** *Stays exactly as signed off on 2026-11-03*: two
+2. **The standard bar** (answered by Ezra, 2026-11-20: as picked). *Stays exactly as signed off on 2026-11-03*: two
    rows of nine. The other option is a new standard bar that uses the
    arrows key.
-3. **Which keys are on offer.** *Today's 18, plus:* one arrows key you drag,
+3. **Which keys are on offer** (answered by Ezra, 2026-11-20: as picked). *Today's 18, plus:* one arrows key you drag,
    home, end, page up, page down, delete, f1 to f12, any ctrl + letter, and
    your own text keys. The other option is a shorter list without the
    function keys.
-4. **Text keys.** *A label, one line of text, and a "Press Enter after"
+4. **Text keys** (answered by Ezra, 2026-11-20: as picked). *A label, one line of text, and a "Press Enter after"
    switch.* A tap types the text into the terminal as keys, and presses
    Enter if you set it, without asking: you made the key. It is two places
    wide so its label stays readable. The other option is that a text key
    never presses Enter.
-5. **How you rearrange.** *The Keys screen shows an enlarged picture of the bar. You tap a
+5. **How you rearrange** (answered by Ezra, 2026-11-20: the other way.
+   A list with drag handles from a reorder library; the new dependency is
+   approved. TalkBack users move keys through the list's accessibility
+   actions. Design, spec and tasks still to follow.) The original pick:
+   *The Keys screen shows an enlarged picture of the bar. You tap a
    key and move it with buttons.* That works without dragging, so it is the
    accessible way and the first one built. Dragging keys in that picture is
    a second step and needs a phone check. No new library. The other option
    is a list with drag handles from a reorder library, a new dependency.
-6. **One bar or several.** *One bar for every terminal, kept on this phone.*
+6. **One bar or several** (answered by Ezra, 2026-11-20: as picked). *One bar for every terminal, kept on this phone.*
    A bar per kind of agent can come later.
-7. **The arrows key.** *It steps by distance*: every 24 dp you drag sends
+7. **The arrows key** (answered by Ezra, 2026-11-20: both, mixed. A drag
+   steps by distance; holding still after a drag, about 400 ms, repeats in
+   that direction until you lift or move. One behaviour, no setting; the
+   delay is tuned at the phone check. Design, spec and tasks still to
+   follow.) The original pick: *It steps by distance*: every 24 dp you drag sends
    one arrow, and lifting stops. The other option is to repeat while held,
    as Termux does; next to Enter that can run past the option you wanted.
 

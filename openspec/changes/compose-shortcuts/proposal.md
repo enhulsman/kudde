@@ -5,18 +5,18 @@
 This is the small one. It needs `key-bar-editor` first, because the texts
 are the text keys made there.
 
-**Decisions for the owner** (my pick first in each; nothing is settled yet):
+**Decisions for the owner** (my pick first in each; answered ones say so):
 
-1. **What a tap does.** *It puts the text in the message box. It does not
+1. **What a tap does** (answered by Ezra, 2026-11-20: as picked). *It puts the text in the message box. It does not
    send.* The row sits where your thumb goes to start typing, and one saved
    text may be `/clear`; filling the box costs one more tap and cannot go
    wrong. It also leaves the chat's send logic alone, which `desktop-chat`
    is moving into shared code. The other option: a text key with "Press
    Enter after" sends at once when the box is empty.
-2. **Which texts.** *The same text keys as the terminal's bar, all of them.*
+2. **Which texts** (answered by Ezra, 2026-11-20: as picked). *The same text keys as the terminal's bar, all of them.*
    You make a text once and it serves both views. The other option is a
    separate list for the chat.
-3. **When the row shows.** *Whenever the message box shows and you have at
+3. **When the row shows** (answered by Ezra, 2026-11-20: as picked). *Whenever the message box shows and you have at
    least one text key*, with a switch on the Keys screen to hide it. It
    costs one line of chat, about 48 dp. The other option is to show it only
    while the keyboard is open, which makes "tap a text, tap send" need the
