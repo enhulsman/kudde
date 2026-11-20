@@ -1,8 +1,9 @@
 # Theme pairs: palette sources and licences (task 6.1)
 
-Checked 2026-11-20. No theme file is copied into this repository; the files
-were read through the GitHub API only, to check licences and the Solarized
-values.
+Checked 2026-11-20. At the time of the check no theme file was copied into
+this repository; the files were read through the GitHub API only, to check
+licences and the Solarized values. Task 6.4 copied the kept files afterwards
+into `design/themes/` (see "Rule results" below and `THIRD_PARTY_NOTICES.md`).
 
 ## Fixed commit
 
@@ -48,6 +49,37 @@ a fixed commit, licence of that file, upstream project URL, upstream
 licence); Solarized Light is out. Twelve come from the collection at
 `452b0ba` (rows 1-3, 5-8, 10-12, 14, 15); Dracula and Solarized Dark come
 from their own MIT projects (rows 4 and 9).
+
+## Rule results (task 6.4, 2026-11-20)
+
+Run by the port in `ThemeResolveTest` on the files as copied into
+`design/themes/` (the collection at `452b0ba`, Dracula at `b0e64590`, Solarized
+Dark written by hand).
+
+**Refused by the rule (step 3):** none of the fourteen kept palettes. Solarized
+Light was not copied (decision 8); its failing pair is terminal text `#657b83`
+on its background `#fdf6e3`, 4.13:1 against 4.5:1. No palette is a duplicate of
+a theme before it (by name or by background, terminal text and 16 ANSI colours).
+
+**Raised by the contrast step (step 2)**, the palette's own value first; the
+desk's atom-one-dark included, as the rule is the same for every theme.
+Catppuccin Mocha, Tokyo Night, GitHub Light Default and the desk's graphite,
+ink, moss and paper need no step.
+
+| Theme | Raised |
+|---|---|
+| atom-one-dark | needs-you `#e06c75` to `#e28087` |
+| Ghostty Default | muted `#9fa0a4` to `#a3a4a8`; needs-you `#cc6566` to `#d89596` |
+| Dracula | needs-you `#ff5555` to `#fb7b7c` |
+| Gruvbox Dark | needs-you `#cc241d` to `#dd8986`; accent `#458588` to `#4d8a8d`; done `#458588` to `#4d8a8d` |
+| Nord | muted `#a1a4a9` to `#a9abb0`; needs-you `#bf616a` to `#d4a0a6` |
+| Rosé Pine | connected `#31748f` to `#3a7a94` |
+| Kanagawa Wave | needs-you `#c34043` to `#d27d7f` |
+| Solarized Dark | needs-you `#dc322f` to `#e48785` |
+| Catppuccin Latte | working `#df8e1d` to `#b8771d`; connected `#40a02b` to `#3e992a` |
+| Rosé Pine Dawn | needs-you `#b4637a` to `#9d586c`; accent `#56949f` to `#538e99`; working `#ea9d34` to `#b67d2f`; done `#56949f` to `#538e99` |
+| Tokyo Night Day | needs-you `#f52a65` to `#b42650` |
+| Atom One Light | needs-you `#de3e35` to `#cb3b33`; working `#d2b67c` to `#92805b` |
 
 ## Owner's answers (2026-11-20)
 

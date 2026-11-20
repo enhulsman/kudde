@@ -1,0 +1,12 @@
+Tokyo Night and Tokyo Night Day
+
+The terminal colour palettes "Tokyo Night" and "Tokyo Night Day" come from
+tokyonight.nvim (https://github.com/folke/tokyonight.nvim), licensed under the
+Apache License, Version 2.0; the licence text is in TokyoNight-Apache-2.0.txt
+(the project's LICENSE at commit cdc07ac78467a233fd62c493de29a17e0cf2b2b6).
+
+kudde uses the Ghostty theme files "TokyoNight" and "TokyoNight Day" from the
+iTerm2-Color-Schemes collection (https://github.com/mbadolato/iTerm2-Color-Schemes,
+commit 452b0ba35405b07833008c2d01441f6cb41136d1), copied unmodified. kudde derives
+its app colours (bars, lists, chat) from these palettes; the palette colours
+themselves are not changed.

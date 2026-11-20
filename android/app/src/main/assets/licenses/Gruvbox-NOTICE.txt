@@ -1,0 +1,17 @@
+Gruvbox Dark
+
+The terminal colour palette "Gruvbox Dark" comes from gruvbox
+(https://github.com/morhetz/gruvbox). The repository has no LICENSE file; its
+README declares the licence as follows (at commit
+ef8864bb42bf244f0295d1c5a403b27e3d139695), and its package.json says
+"license": "MIT":
+
+    License
+    -------
+    [MIT/X11][]
+
+       [MIT/X11]: https://en.wikipedia.org/wiki/MIT_License
+
+kudde uses the Ghostty theme file "Gruvbox Dark" from the iTerm2-Color-Schemes
+collection (https://github.com/mbadolato/iTerm2-Color-Schemes, commit
+452b0ba35405b07833008c2d01441f6cb41136d1), copied unmodified.

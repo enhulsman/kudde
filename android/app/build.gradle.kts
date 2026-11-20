@@ -189,6 +189,9 @@ tasks.withType<Test>().configureEach {
     val designTokens = repoRoot.file("design-tokens.json")
     inputs.file(designTokens).withPropertyName("designTokens").withPathSensitivity(PathSensitivity.NONE)
     systemProperty("kudde.designTokens", designTokens.asFile.path)
+    // The theme tests also read the palette files and the notices beside the tokens.
+    inputs.dir(repoRoot.dir("design/themes")).withPropertyName("themeFiles").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(repoRoot.file("THIRD_PARTY_NOTICES.md")).withPropertyName("notices").withPathSensitivity(PathSensitivity.NONE)
     dependsOn(robolectricJars)
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.dependency.dir", robolectricJars.get().destinationDir.path)
