@@ -59,15 +59,19 @@ class ThemeSettingTest {
 
     // Scenarios "A stored name the app does not know" and "A theme removed from
     // the list": the default shows, and the stored name stays until a pick.
+    // Nord is on offer since the second step, so "removed" is a version offering the desk's five.
     @Test
     fun anUnknownNameReadsAsTheDefaultAndIsNotRewritten() {
         prefs().edit().putString(ThemeSetting.KEY_DARK, "nord").putString(ThemeSetting.KEY_LIGHT, "sepia").commit()
-        val setting = fresh()
+        val setting = ThemeSetting(prefs(), offered = DeskThemes)
         assertEquals(ThemeName.Graphite, setting.dark.value)
         assertEquals(ThemeName.Paper, setting.light.value)
         assertEquals("nord", prefs().getString(ThemeSetting.KEY_DARK, null))
         setting.pick(ThemeName.Ink)
         assertEquals("ink", prefs().getString(ThemeSetting.KEY_DARK, null))
+        // A name no version has reads as the default with every theme on offer too.
+        prefs().edit().putString(ThemeSetting.KEY_DARK, "midnight").commit()
+        assertEquals(ThemeName.Graphite, fresh().dark.value)
     }
 
     // A theme this version carries but does not offer reads as the default too.
@@ -179,16 +183,18 @@ class ThemeSettingTest {
     }
 
     // The lists on the Theme screen come from each theme's own mode, in the
-    // fixed order; the light list holds paper alone before the second step.
+    // fixed order; the light list holds paper alone before the second step
+    // (scenario "Before the second step": the desk's five on offer). The lists
+    // after the second step are ThemeListsTest's.
     @Test
     fun theListsPerModeComeFromTheThemesOwnMode() {
-        val lists = themeLists(OfferedThemes)
+        val lists = themeLists(DeskThemes)
         assertEquals(listOf(ThemeName.Graphite, ThemeName.Ink, ThemeName.Moss, ThemeName.AtomOneDark), lists.dark)
         assertEquals(listOf(ThemeName.Paper), lists.light)
-        for (name in lists.dark) assertTrue(name.tokenKey, kuddeColors(name).isDark)
-        for (name in lists.light) assertTrue(name.tokenKey, !kuddeColors(name).isDark)
-        // The order is the offered order, whatever order they are given in.
-        assertEquals(lists, themeLists(OfferedThemes.reversed()))
+        for (name in themeLists(ThemeName.entries).dark) assertTrue(name.tokenKey, kuddeColors(name).isDark)
+        for (name in themeLists(ThemeName.entries).light) assertTrue(name.tokenKey, !kuddeColors(name).isDark)
+        // The order is the fixed order, whatever order they are given in.
+        assertEquals(lists, themeLists(DeskThemes.reversed()))
     }
 
     @Test

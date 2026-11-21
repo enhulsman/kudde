@@ -28,6 +28,9 @@ enum class Screen {
 
     /** The restricted authorized_keys line with its Copy button. */
     PhoneKey,
+
+    /** The Appearance and the theme for each mode (theme-pairs, renders 28 and 29). */
+    Theme,
 }
 
 /**
@@ -86,6 +89,7 @@ class MachineFlows(private val hubHost: HubHost) {
         onHostKey = ::openHostKey,
         onAddPhoneKey = { name -> show(Screen.PhoneKey, name) },
         onPhoneKey = { show(Screen.PhoneKey, null) },
+        onTheme = { show(Screen.Theme, null) },
         onAddMachine = { show(Screen.AddMachine, null) },
         onRemove = ::askRemove,
         onConfirmRemove = ::remove,

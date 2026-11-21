@@ -98,6 +98,8 @@ data class MachinesUi(
     val stayConnectedOn: Boolean = false,
     /** Its second line: what it does while off; "Shows a notification, uses more battery" or "Notifications are off" while on. */
     val stayConnectedDetail: String = "",
+    /** The Theme row's second line (themeRowDetail); null leaves the row out, as screens drawn before it. */
+    val themeDetail: String? = null,
 )
 
 /**
@@ -113,6 +115,7 @@ fun machinesUi(
     contrast: Contrast = Contrast.Default,
     alerts: PhoneAlerts? = null,
     stayConnected: StayConnectedRow = StayConnectedRow.Off,
+    themeDetail: String? = null,
 ): MachinesUi =
     MachinesUi(
         machines = snapshot.machines.map { m ->
@@ -138,6 +141,7 @@ fun machinesUi(
                 StayConnectedRow.OnUnseen -> R.string.machines_stay_connected_unseen
             },
         ),
+        themeDetail = themeDetail,
     )
 
 private fun machineCard(m: MachineView, nowMs: Long, res: Resources): MachineCardUi {

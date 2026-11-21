@@ -498,3 +498,26 @@ internal val GeneratedThemeColors: Map<ThemeName, KuddeColors> = mapOf(
         connected = Color(0xFF3F953A),
     ),
 )
+
+/** The themes the owner signed off (colors.signedOff), by token name: only these are offered (task 6.7). */
+internal val SignedOffThemeKeys: Set<String> = setOf(
+    "graphite",
+    "ink",
+    "moss",
+    "atom-one-dark",
+    "paper",
+    "ghostty-default",
+    "catppuccin-mocha",
+    "tokyo-night",
+    "dracula",
+    "gruvbox-dark",
+    "nord",
+    "rose-pine",
+    "kanagawa-wave",
+    "solarized-dark",
+    "catppuccin-latte",
+    "github-light-default",
+    "rose-pine-dawn",
+    "tokyo-night-day",
+    "atom-one-light",
+)

@@ -27,6 +27,7 @@ import dev.kudde.android.ui.hostkey.hostKeyChange
 import dev.kudde.android.ui.machines.MachinesRoute
 import dev.kudde.android.ui.phonekey.PhoneKeyRoute
 import dev.kudde.android.ui.theme.KuddeTheme
+import dev.kudde.android.ui.themepicker.ThemeRoute
 import org.unifiedpush.android.connector.UnifiedPush
 
 class MainActivity : ComponentActivity() {
@@ -106,6 +107,7 @@ private fun Root(app: KuddeApp) {
                 )
             }
             Screen.PhoneKey -> PhoneKeyRoute(app.keyManager, flows.machine, onBack = { flows.back() })
+            Screen.Theme -> ThemeRoute(app.theme, onBack = { flows.back() })
         }
         flows.trustPrompt(snapshot)?.let { prompt ->
             TrustDialog(prompt, flows.error, onTrust = flows::trust, onCancel = flows::cancelTrust)

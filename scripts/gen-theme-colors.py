@@ -6,7 +6,9 @@ Usage: scripts/gen-theme-colors.py [--check]
 The terminal palettes of the theme-pairs change (colors.palettes entries with a
 `file`) become KuddeColors values in
 android/app/src/main/kotlin/dev/kudde/android/ui/theme/GeneratedThemes.kt, so
-no colour is typed by hand (design D5). Each needs a ThemeName entry named after
+no colour is typed by hand (design D5), and the owner's sign-off record
+(colors.signedOff) becomes SignedOffThemeKeys, which decides the themes on
+offer (tasks 6.7 and 6.8). Each needs a ThemeName entry named after
 its token name (tokyo-night-day -> TokyoNightDay). ThemeTokensTest fails when
 the file and the tokens differ; --check exits 1 instead of writing when the
 file is stale.
@@ -72,6 +74,12 @@ def render(tokens):
         for state in ["working", "blocked", "done", "connected"]:
             out.append(f"        {state} = {colour(colors['semantic'][state][name])},")
         out.append("    ),")
+    out.append(")")
+    out.append("")
+    out.append("/** The themes the owner signed off (colors.signedOff), by token name: only these are offered (task 6.7). */")
+    out.append("internal val SignedOffThemeKeys: Set<String> = setOf(")
+    for name in colors.get("signedOff", {}):
+        out.append(f'    "{name}",')
     out.append(")")
     return "\n".join(out) + "\n"
 

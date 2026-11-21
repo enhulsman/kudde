@@ -80,6 +80,8 @@ data class MachinesActions(
     val onAddMachine: () -> Unit,
     val onExport: () -> Unit,
     val onImport: () -> Unit,
+    /** The "Theme" row: opens the Theme screen (MachineFlows). */
+    val onTheme: () -> Unit = {},
     /** The "Text contrast" row: switches to the other choice in place. */
     val onTextContrast: () -> Unit = {},
     /** The "Stay connected" row: turns the option on or off in place (MachinesRoute). */
@@ -169,6 +171,10 @@ private fun MachinesList(ui: MachinesUi, actions: MachinesActions) {
                 // Render 7 draws this row without a chevron; the owner asked for one (it opens the line).
                 onClick = actions.onPhoneKey,
             )
+            // Renders 24 to 27: after Phone key, naming the chosen themes; the detail wraps, never cut.
+            ui.themeDetail?.let { detail ->
+                CardRow(stringResource(R.string.machines_theme), detail, onClick = actions.onTheme)
+            }
             // Switch rows (owner, 2026-11-13; render 7 drew them as plain rows): the whole row toggles, as Mute alerts does.
             CardRow(
                 stringResource(R.string.machines_text_contrast),

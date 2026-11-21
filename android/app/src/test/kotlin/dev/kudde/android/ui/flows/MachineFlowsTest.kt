@@ -320,6 +320,18 @@ class MachineFlowsTest {
         assertNull(flows.machine)
     }
 
+    // theme-pairs: the Theme row opens the Theme screen; back returns to Machines; no hub call.
+    @Test
+    fun theThemeRowOpensTheThemeScreenAndBackReturnsToMachines() {
+        flows.openMachines()
+        flows.actions(MachinesActions.Preview).onTheme()
+        assertEquals(Screen.Theme, flows.screen)
+        assertNull(flows.machine)
+        assertTrue(flows.back())
+        assertEquals(Screen.Machines, flows.screen)
+        assertTrue(hub.calls.isEmpty())
+    }
+
     @Test
     fun backClosesDialogsFirstThenReturnsToMachines() {
         publish(machine("server", changed))

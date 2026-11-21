@@ -31,13 +31,25 @@ enum class Appearance(val stored: String) {
     }
 }
 
-/**
- * The themes on offer, in the Theme screen's fixed order: the herdr desk app's
- * five. The second step's themes join only once signed off (task 6.8 reads the
- * sign-off record); until then a stored name of theirs reads as the default.
- */
-val OfferedThemes: List<ThemeName> =
+/** The herdr desk app's five themes, the first step. */
+val DeskThemes: List<ThemeName> =
     listOf(ThemeName.Graphite, ThemeName.Ink, ThemeName.Moss, ThemeName.AtomOneDark, ThemeName.Paper)
+
+/**
+ * The themes whose token names are in [signedOff], in the Theme screen's fixed
+ * order ([ThemeName]'s: the desk's, then the second step's as the owner listed them).
+ */
+fun offeredThemes(signedOff: Set<String>): List<ThemeName> = ThemeName.entries.filter { it.tokenKey in signedOff }
+
+/**
+ * The themes on offer: exactly those the owner signed off (colors.signedOff in
+ * design-tokens.json, generated into [SignedOffThemeKeys]; tasks 6.7 and 6.8).
+ * A stored name of a theme not on offer reads as the default.
+ */
+val OfferedThemes: List<ThemeName> = offeredThemes(SignedOffThemeKeys)
+
+/** Whether the second step's themes are on offer: the line under the lists says where the others come from. */
+fun isSecondStep(offered: Collection<ThemeName>): Boolean = offered.any { it !in DeskThemes }
 
 /** Whether a theme belongs to dark mode: its own background decides (D3), recorded as its mode. */
 val ThemeName.isDark: Boolean get() = kuddeColors(this).isDark
@@ -68,7 +80,8 @@ fun themeRowDetail(res: Resources, dark: ThemeName, light: ThemeName, appearance
  */
 class ThemeSetting(
     private val prefs: SharedPreferences,
-    private val offered: List<ThemeName> = OfferedThemes,
+    /** The themes on offer, in the fixed order; the Theme screen lists these. */
+    val offered: List<ThemeName> = OfferedThemes,
 ) {
     private val darkState = MutableStateFlow(readTheme(KEY_DARK, dark = true))
     private val lightState = MutableStateFlow(readTheme(KEY_LIGHT, dark = false))
@@ -96,6 +109,10 @@ class ThemeSetting(
 
     fun addAppearanceListener(listener: (Appearance) -> Unit) {
         appearanceListeners += listener
+    }
+
+    fun removeAppearanceListener(listener: (Appearance) -> Unit) {
+        appearanceListeners -= listener
     }
 
     /** The theme showing while the phone is [phoneDark]. */

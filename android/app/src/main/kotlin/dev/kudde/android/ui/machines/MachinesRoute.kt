@@ -36,6 +36,7 @@ import dev.kudde.android.stay.StayConnectedSetting
 import dev.kudde.android.ui.components.rememberWallClock
 import dev.kudde.android.ui.flows.MachineFlows
 import dev.kudde.android.ui.theme.ContrastSetting
+import dev.kudde.android.ui.theme.themeRowDetail
 import dev.kudde.android.ui.transfer.MachineTransfer
 import dev.kudde.android.ui.transfer.transferNotice
 import uniffi.kudde_mobile.HubException
@@ -101,6 +102,9 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val startError by app.hubHost.startError.collectAsState()
     val contrast by app.contrast.contrast.collectAsState()
     val stayConnected by app.stayConnected.on.collectAsState()
+    val darkTheme by app.theme.dark.collectAsState()
+    val lightTheme by app.theme.light.collectAsState()
+    val appearance by app.theme.appearance.collectAsState()
     val clock = rememberWallClock()
     val res = LocalContext.current.resources
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -213,8 +217,10 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val tick by remember(clock) { derivedStateOf { machinesTick(snapshot, clock.value, currentAlerts) } }
     // Read without subscribing: the route follows [tick], not every clock change.
     val stayRow = StayConnectedRow.of(stayConnected, permitted && statusShown)
-    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow) {
-        machinesUi(snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow)
+    // Read from the stored choice, never from the configuration (appearance spec).
+    val themeDetail = themeRowDetail(res, darkTheme, lightTheme, appearance)
+    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, themeDetail) {
+        machinesUi(snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow, themeDetail)
     }
     val ui = machines.copy(
         transfer = transferResult?.let { transferNotice(it, res) },
