@@ -20,45 +20,41 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import com.github.takahirom.roborazzi.captureRoboImage
-import dev.kudde.android.testing.KuddeTestRunner
+import dev.kudde.android.testing.MainThreadDrain
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-// Proves the screenshot wiring and pins the theme's look: every theme colour,
+// Proves the screenshot wiring and pins each theme's look: every theme colour,
 // the state colours, the ANSI row and the type scale in both bundled fonts.
-// Goldens: src/test/snapshots/ (recordRoborazziDebug, verifyRoborazziDebug).
-// Reference phone from design-tokens.json: 412 dp wide at density 2.
-@RunWith(KuddeTestRunner::class)
+// One parameterised test over every theme the app carries, desk and second
+// step alike (task 6.6); graphite and paper keep their signed-off goldens.
+// Goldens: src/test/snapshots/theme-swatch-<token name>.png (recordRoborazziDebug,
+// verifyRoborazziDebug). Reference phone from design-tokens.json: 412 dp wide at density 2.
+@RunWith(ParameterizedRobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h732dp-xhdpi")
-class ThemeSwatchScreenshotTest {
+class ThemeSwatchScreenshotTest(private val tokenKey: String) {
     @Test
-    fun graphite() = capture("theme-swatch-graphite", dark = true)
-
-    @Test
-    fun paper() = capture("theme-swatch-paper", dark = false)
-
-    @Test
-    fun ink() = capture(ThemeName.Ink)
-
-    @Test
-    fun moss() = capture(ThemeName.Moss)
-
-    @Test
-    fun atomOneDark() = capture(ThemeName.AtomOneDark)
-
-    private fun capture(name: String, dark: Boolean) {
-        captureRoboImage("src/test/snapshots/$name.png") {
-            KuddeTheme(dark = dark) { ThemeSwatch() }
+    fun swatch() {
+        // By token name: the parameter crosses into Robolectric's class loader, an enum would not.
+        val theme = ThemeName.entries.single { it.tokenKey == tokenKey }
+        captureRoboImage("src/test/snapshots/theme-swatch-$tokenKey.png") {
+            KuddeTheme(theme) { ThemeSwatch() }
         }
     }
 
-    private fun capture(theme: ThemeName) {
-        captureRoboImage("src/test/snapshots/theme-swatch-${theme.tokenKey}.png") {
-            KuddeTheme(theme) { ThemeSwatch() }
-        }
+    /** Not KuddeTestRunner (a parameterised runner cannot be one): its end-of-test drain, run here. */
+    @After
+    fun drainMainThread() = MainThreadDrain.run()
+
+    companion object {
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0}")
+        fun themes(): List<Array<Any>> = ThemeName.entries.map { arrayOf<Any>(it.tokenKey) }
     }
 }
 
