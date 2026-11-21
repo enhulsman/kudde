@@ -3,10 +3,8 @@ package dev.kudde.android
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,19 +25,19 @@ import dev.kudde.android.ui.hostkey.hostKeyChange
 import dev.kudde.android.ui.machines.MachinesRoute
 import dev.kudde.android.ui.phonekey.PhoneKeyRoute
 import dev.kudde.android.ui.theme.KuddeTheme
+import dev.kudde.android.ui.theme.followAppMode
 import dev.kudde.android.ui.themepicker.ThemeRoute
 import org.unifiedpush.android.connector.UnifiedPush
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val transparent = android.graphics.Color.TRANSPARENT
-        // Light or dark bar icons follow the system, as the theme does.
-        enableEdgeToEdge(SystemBarStyle.auto(transparent, transparent), SystemBarStyle.auto(transparent, transparent))
+        val app = application as KuddeApp
+        // Light or dark bar icons follow the app's mode, also when it changes in place (D4).
+        followAppMode(app.theme)
         // Recents keeps no picture of a terminal, chat or diff: it would show
         // what was on screen after the 30-minute key window has closed (issue #22).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
-        val app = application as KuddeApp
         // The UnifiedPush way to keep a registration current: ask again on each start; a
         // changed endpoint arrives in KuddePushService.
         if (app.pushStore.registration != null) UnifiedPush.register(this, KuddeApp.PUSH_INSTANCE)

@@ -22,9 +22,12 @@
         android:label="${appLabel}"
         android:roundIcon="${appIcon}"
         android:theme="@android:style/Theme.Material.NoActionBar">
-        <!-- Resizes for the keyboard on every screen; each screen pads for it (issue 5). -->
+        <!-- Resizes for the keyboard on every screen; each screen pads for it (issue 5).
+             Handles a light/dark mode change itself, so an open terminal keeps its
+             session and place and is only re-themed (theme-pairs, design D4). -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="uiMode"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

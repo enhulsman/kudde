@@ -34,6 +34,7 @@ import dev.kudde.android.ui.chat.ChatRoute
 import dev.kudde.android.ui.chat.rememberChatVisit
 import dev.kudde.android.ui.components.undrawnWhen
 import dev.kudde.android.ui.theme.KuddeTheme
+import java.util.concurrent.Executor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import uniffi.kudde_mobile.HubSnapshot
@@ -56,9 +57,7 @@ fun TerminalRoute(app: KuddeApp, home: AgentsHome, key: AgentKey) {
     val snapshot by app.hubHost.snapshot.collectAsState()
     val reopen = remember(key) { TerminalReopen() }
     val generation = reopen.generation
-    val theme = KuddeTheme.colors.terminalTheme()
-    val session = remember(key, generation) { TerminalSession(key, context.mainExecutor, theme) }
-    SideEffect { session.setTheme(theme) }
+    val session = rememberTerminalSession(key, generation, context.mainExecutor)
     val screen = remember(key) { TerminalScreenState(app.terminalZoom[key]) }
     // The chat view (issue 17): over the live terminal, so switching back is instant.
     val chat = rememberChatVisit(app, key)
@@ -260,4 +259,18 @@ class TerminalOpener(
     fun tick(nowMs: Long) {
         settler?.tick(nowMs)
     }
+}
+
+/**
+ * The terminal's session for [key], one per [generation]: kept across
+ * recompositions and across a light/dark change the activity handles in place,
+ * and given the showing theme on every change (design D1, D4). The theme is
+ * the only thing a mode change sends, and only to the local engine.
+ */
+@Composable
+fun rememberTerminalSession(key: AgentKey, generation: Int, executor: Executor): TerminalSession {
+    val theme = KuddeTheme.colors.terminalTheme()
+    val session = remember(key, generation) { TerminalSession(key, executor, theme) }
+    SideEffect { session.setTheme(theme) }
+    return session
 }
