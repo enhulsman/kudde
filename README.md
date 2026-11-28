@@ -10,20 +10,19 @@ involved.
 kudde is an independent app built on [herdr-core](https://github.com/herdrdev/herdr-core).
 It is not made by the herdr project.
 
-<p align="center">
-  <img src="docs/screenshots/agents.png" width="260" alt="The agent list on two machines: one agent needs you, two are done, two are working, one is idle">
-  <img src="docs/screenshots/chat.png" width="260" alt="An agent as a chat: a screenshot and a question, the agent's tool calls folded into one line, and its formatted answer">
-  <img src="docs/screenshots/terminal.png" width="260" alt="An agent's live terminal on the phone: Claude Code asks a question with three options, terminal keys below">
-</p>
-<p align="center">
-  <img src="docs/screenshots/alert.png" width="480" alt="An alert: Plain output flag needs you, with where it sits at the desk and on which machine">
-</p>
-<p align="center"><sub>Agents on a desktop ("workstation") and a Raspberry Pi in one list, one as a chat, one as its live terminal, and the alert it sent.</sub></p>
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/screenshots/agents.png" width="260" alt="The Agents tab, with the Spaces tab next to it: one agent needs you to approve a plan, two are done, one is working, one is idle"><br><sub>Every agent, needs-you first</sub></td>
+    <td align="center"><img src="docs/screenshots/chat.png" width="260" alt="An agent as a chat: your messages as bubbles, its tool calls folded into one line, and its formatted answer with a list and a code block"><br><sub>An agent as a chat</sub></td>
+    <td align="center"><img src="docs/screenshots/terminal.png" width="260" alt="An agent's live terminal on the phone: Claude Code shows its plan and asks whether to proceed, terminal keys below"><br><sub>Or as its live terminal</sub></td>
+  </tr>
+</table>
 
 <p align="center">
-  <img src="docs/screenshots/spaces.png" width="260" alt="Spaces view with tabs and agents in desk order">
-  <img src="docs/screenshots/tab-overview.png" width="260" alt="Tab overview with terminal previews">
+  <img src="docs/screenshots/alert.png" width="480" alt="An alert: Changelog draft needs you, a question, on workstation">
 </p>
+<p align="center"><sub>With the app closed, an alert says which agent needs you, and where.</sub></p>
+<p align="center"><a href="docs/screens.md">More screens: Spaces, Changes, themes, setup and more →</a></p>
 
 **Status:** 1.0. Complete for what it sets out to do, used daily by its
 author, tested on a few phones, built on herdr-core 0.1.x.
