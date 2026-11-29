@@ -351,6 +351,42 @@ button{font-family:inherit;color:inherit}
 .fr-home-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px 32px;text-align:center}
 .fr-home-empty h2{font-size:20px;font-weight:600;margin:0}
 .fr-home-empty p{font-size:14px;color:var(--muted);line-height:1.5;margin:0}
+
+/* Keys editor */
+.keys-editor .top{height:auto;min-height:60px;padding-left:4px}
+.keys-editor .top h1{font-size:calc(20px * var(--fs))}
+.keys-list{flex:1;min-height:0;overflow:auto;padding-bottom:12px;scrollbar-width:none}
+.keys-preview .keys{display:grid;grid-template-columns:repeat(var(--places),minmax(0,1fr))}
+.keys-preview .key{container-type:inline-size;min-width:0}
+.keys-preview .key span{font-size:min(calc(13.5px * var(--fs)),calc((100cqw - 6px) / var(--chars) / .6))}
+.keys-preview .wide-key{grid-column:span 2}
+.keys-editor h2,.keys-add h3{margin:0;padding:14px 20px 8px;font-size:calc(13px * var(--fs));font-weight:500;color:var(--muted)}
+.keys-row-header{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.keys-target{margin:0 16px 14px;padding:12px 16px;border:1px dashed var(--border);border-radius:16px;color:var(--muted)}
+.keys-editor .keys-target h2{padding:0}
+.keys-target p{margin:6px 0 0;font-size:calc(13px * var(--fs))}
+.keys-editor .mcard{overflow:visible}
+.keys-edit-row{position:relative;display:grid;grid-template-columns:48px 1fr 48px;align-items:center;min-height:48px}
+.keys-edit-row + .keys-edit-row{border-top:1px solid var(--border)}
+.keys-editor .keys-grip{color:var(--dim);cursor:grab}
+.keys-editor .keys-grip svg{width:24px;height:24px}
+.keys-edit-copy{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;min-width:0;padding:8px 4px}
+.keys-edit-copy .mono{min-width:calc(48px * var(--fs));font-size:calc(13.5px * var(--fs))}
+.keys-edit-copy svg{display:block;width:18px;height:18px}
+.keys-edit-copy small{flex:1;min-width:0;font-size:calc(13px * var(--fs));line-height:1.35;color:var(--muted)}
+.keys-editor .qmenu{top:calc(100% - 4px);right:4px}
+.keys-drag-slot{grid-column:1/-1;height:49px;background:var(--canvas);border:1px dashed var(--border)}
+.keys-edit-row.keys-dragged{position:absolute;inset:0 -6px auto;transform:translate(4px,14px);z-index:1;border:1px solid var(--border);border-radius:12px;background:var(--raised);box-shadow:0 6px 20px #00000066}
+.keys-add>.keys-add-title{font-size:22px;color:var(--fg);font-weight:600}
+.keys-add .mrow{min-height:48px}
+.keys-add .mrow:first-child{border-top:0}
+.keys-add .keys-edit-copy{padding:0}
+.keys-add .mrow>svg{margin-left:auto;color:var(--muted);flex:none}
+.keys-dialog{top:50%;transform:translateY(-50%)}
+.keys-dialog .mrow{padding:0;border:0;justify-content:space-between}
+.keys-toggle-on{background:var(--solid)}
+.keys-toggle-on::after{left:21px;background:var(--solid-fg)}
+.keys-dialog-actions{display:flex;justify-content:flex-end;gap:8px}
 </style>
 </head>
 <body>
@@ -1233,6 +1269,120 @@ function frConnectedV(theme, variant, first, large){
   return frPhone(theme, large ? body.replace('class="fr-body ', 'style="zoom:1.45" class="fr-body ') : body, frButton('Continue'));
 }
 
+// ---------- key-bar-editor: drafts for owner sign-off ----------
+const gripIcon = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="5" r="1.5"/><circle cx="15" cy="5" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="15" cy="19" r="1.5"/></svg>';
+const arrowsIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>';
+const keyNames = {
+  esc:'Escape', ctrl:'Control', alt:'Alt', tab:'Tab', '⇧⇥':'Shift Tab', '⏎':'Enter',
+  keyboard:'Keyboard', compose:'Compose', '↑':'Up', '↓':'Down', '←':'Left', '→':'Right',
+  arrows:'Arrows, one key you drag', '-':'Dash', '/':'Slash', '~':'Tilde', '\\':'Backslash', '|':'Pipe',
+  home:'Home', end:'End', pgup:'Page up', pgdn:'Page down', del:'Delete', '^C':'Control C',
+};
+const keyIcons = {keyboard:ico.kb, compose:ico.pen, arrows:arrowsIcon};
+const standardKeys = [
+  ['esc','ctrl','alt','tab','keyboard','-','/','↑','~'],
+  ['^C','⇧⇥','\\','⏎','compose','|','←','↓','→'],
+];
+const sampleTextKeys = {clear:{text:'/clear', enter:true}, yes:{text:'yes, go ahead', enter:false}};
+const oneKeyRow = [['esc','ctrl','alt','tab','keyboard','⏎','compose','arrows','/']];
+const customKeys = [
+  ['esc','clear','ctrl','alt','keyboard','tab'],
+  ['^C','⏎','compose','yes','arrows'],
+];
+const threeKeyRows = [...customKeys, ['home','end','pgup','pgdn','del']];
+const dragKeys = [['esc','ctrl','clear','alt','keyboard','tab'], customKeys[1]];
+const keyPlaces = row => row.reduce((used,key)=>used+(sampleTextKeys[key]?2:1),0);
+const keyWords = key => {
+  const saved = sampleTextKeys[key];
+  if (saved) return `Types ${saved.text}${saved.enter?', then Enter':''}`;
+  return keyNames[key] || `F ${key.slice(1)}`;
+};
+const keyPreview = rows => `<div class="keys-preview" aria-hidden="true">${rows.map(row=>
+  `<div class="keys" style="--places:${keyPlaces(row)}">${row.map(key=>`<span class="key${key==='compose'?' compose':''}${sampleTextKeys[key]?' wide-key':''}">${keyIcons[key] ||
+    `<span style="--chars:${key.length}">${key}</span>`}</span>`).join('')}</div>`).join('')}</div>`;
+const keyRowHeading = (index, places) => `<h2 class="keys-row-header"><span>Row ${index+1}</span><span>${places} of 9 places</span></h2>`;
+const keyDisplay = (key, words) => `<div class="keys-edit-copy"><span class="mono">${keyIcons[key] || key}</span><small>${words}</small></div>`;
+
+function keyEditRow(key, state, rowIndex, index, length) {
+  const words = key === 'keyboard' ? 'The keyboard key stays. It is the only way to open the keyboard.' : keyWords(key);
+  const open = state === 'menu' && key === 'clear';
+  const dragged = state === 'drag' && key === 'clear';
+  // The custom bar has room in the other row and room to start a third.
+  const moves = [index>0 && 'Move up', index<length-1 && 'Move down', `Move to row ${rowIndex===0?2:1}`,
+    'Move to a new row', 'Remove', 'Edit'].filter(Boolean);
+  const menu = open ? `<div class="qmenu" role="menu">${moves.map(item=>`<div class="qitem" role="menuitem">${item}</div>`).join('')}</div>` : '';
+  const row = `<div class="keys-edit-row${dragged?' keys-dragged':''}">
+    <span class="iconbtn keys-grip" aria-hidden="true">${gripIcon}</span>
+    ${keyDisplay(key, words)}
+    <button class="qbtn${open?' open':''}" aria-label="Move or remove ${sampleTextKeys[key]?key:keyWords(key)}" ${open?'aria-expanded="true"':''}>${ico.more}</button>
+    ${menu}
+  </div>`;
+  return dragged ? `<div class="keys-edit-row"><div class="keys-drag-slot"></div>${row}</div>` : row;
+}
+
+const keysAddRow = (text, key) => `<div class="mrow">${key ? keyDisplay(key, text) : text}${ico.right}</div>`;
+function keysAddLists(rows) {
+  const inBar = new Set(rows.flat());
+  const notInBar = keys => keys.filter(key=>!inBar.has(key));
+  const ordinary = notInBar(Object.keys(keyNames).filter(key=>key!=='^C'));
+  const functions = notInBar(Array.from({length:12}, (_,i)=>`f${i+1}`));
+  const saved = notInBar(Object.keys(sampleTextKeys));
+  return `<div class="keys-add">
+    <h2 class="keys-add-title">Add a key</h2>
+    <h3>Keys</h3>
+    <div class="mcard">${ordinary.map(key=>keysAddRow(keyWords(key),key)).join('')}${keysAddRow('Ctrl + letter')}</div>
+    <h3>Function keys</h3>
+    <div class="mcard">${functions.map(key=>keysAddRow(keyWords(key),key)).join('')}</div>
+    <h3>Your text keys</h3>
+    <div class="mcard">${saved.map(key=>keysAddRow(sampleTextKeys[key].text,key)).join('')}${keysAddRow('New text key')}</div>
+    <div class="mcard">${keysAddRow('Reset to the standard keys')}</div>
+  </div>`;
+}
+const keysField = (label, value) => `<label class="fr-field">${label}<input class="field" value="${value}" readonly></label>`;
+function keysDialog(kind) {
+  const dialogs = {
+    text:['Text key', `${keysField('Label','clear')}${keysField('Text to type','/clear')}
+      <div class="mrow">Press Enter after <span class="toggle keys-toggle-on" role="switch" aria-label="Press Enter after" aria-checked="true"></span></div>
+      <p>Kept on this phone as plain text. Not for passwords.</p>`, 'Save'],
+    ctrl:['Ctrl + letter', keysField('Letter','r'), 'Add'],
+    reset:['Reset the keys?', '<p>The bar goes back to the standard two rows. Your text keys are kept.</p>', 'Reset'],
+  };
+  if (!dialogs[kind]) return '';
+  const [title, body, action] = dialogs[kind];
+  return `<div class="scrim"></div><div class="dialog keys-dialog" role="dialog" aria-modal="true" aria-label="${title}">
+    <h3>${title}</h3>${body}
+    <div class="keys-dialog-actions">${frButton('Cancel',false)}${frButton(action)}</div>
+  </div>`;
+}
+function keysScreen(theme, {rows=standardKeys, state='', large=false, scroll=''}={}) {
+  return `<div class="phone ${theme} keys-editor" style="--fs:${large?2:1};${large?'width:360px;height:800px':''}">
+    ${sysbar()}
+    <div class="top"><button class="iconbtn" aria-label="Back">${ico.back}</button><h1>Keys</h1></div>
+    <div class="keys-list" ${scroll?`data-render-scroll="${scroll}"`:''}>
+      ${keyPreview(rows)}
+      ${rows.map((row,i)=>`${keyRowHeading(i,keyPlaces(row))}
+        <div class="mcard keys-bar-row">${row.map((key,j)=>keyEditRow(key,state,i,j,row.length)).join('')}</div>`).join('')}
+      ${rows.length<3?`<div class="keys-target">${keyRowHeading(rows.length,0)}<p>Drag a key here to start a new row.</p></div>`:''}
+      ${keysAddLists(rows)}
+    </div>
+    ${navbar()}${keysDialog(state)}
+  </div>`;
+}
+const keysRender = () => frBoth([
+  ['Standard preview and Row 1',keysScreen],
+  ['Row 2 and empty new-row target',t=>keysScreen(t,{rows:customKeys,scroll:'.keys-row-header:nth-of-type(2)'})],
+  ['Key mid-drag',t=>keysScreen(t,{rows:dragKeys,state:'drag'})],
+  ['Text key menu',t=>keysScreen(t,{rows:customKeys,state:'menu'})],
+  ['Add a key',t=>keysScreen(t,{scroll:'.keys-add'})],
+  ['Function keys and saved text keys',t=>keysScreen(t,{scroll:'.keys-add h3:nth-of-type(2)'})],
+  ['Text key dialog',t=>keysScreen(t,{state:'text',scroll:'.keys-add h3:last-of-type'})],
+  ['Ctrl + letter dialog',t=>keysScreen(t,{state:'ctrl',scroll:'.keys-add'})],
+  ['Reset confirmation',t=>keysScreen(t,{rows:customKeys,state:'reset',scroll:'.keys-add h3:last-of-type'})],
+  ['One row',t=>keysScreen(t,{rows:oneKeyRow})],
+  ['Three rows, text keys and arrows',t=>keysScreen(t,{rows:threeKeyRows})],
+  ['360 dp · 2× font',t=>keysScreen(t,{rows:threeKeyRows,large:true})],
+]);
+
 const SCREENS = [
   ['1-home-dark','1 Agent list (graphite)',()=>home('graphite')],
   ['2-home-light','2 Agent list (paper)',()=>home('paper')],
@@ -1278,11 +1428,17 @@ const SCREENS = [
   ['first-run-password-trust','First run · Password way, trust dialog',()=>frBoth([['Trust dialog (R3 to R5)',frPwDialog]])],
   ['first-run-password','First run · Password way',()=>frBoth([['Field (R2, R6, R7)',t=>frPassword(t,'field')],['Working (checklist)',t=>frPassword(t,'working')],['Wrong password (R9)',t=>frPassword(t,'wrong')],['Refused again (R15)',t=>frPassword(t,'again')],['No password method (R10)',t=>frPassword(t,'none')],['More than a password (R11)',t=>frPassword(t,'more')],['Dropped (R12)',t=>frPassword(t,'dropped')],['Ended with a code (R14)',t=>frPassword(t,'code')],['Done but still refused (R16)',t=>frPassword(t,'refused')]])],
   ['machines-key-choices','Machines · Key choices on a rejected-key card',()=>frBoth([['Listed machine',t=>frMachinesKeyChoices(t)],['Imported, host key to confirm',t=>frMachinesKeyChoices(t,'imported')],['Previously connected',t=>frMachinesKeyChoices(t,'previous')]])],
+  ['keys-screen','Keys editor',keysRender],
 ];
 const params = new URLSearchParams(location.search);
 const want = params.get('only') || params.get('s');
 document.body.className = want ? 'single' : 'gallery';
 document.body.insertAdjacentHTML('beforeend', SCREENS.filter(([id])=>!want||id===want).map(([id,label,fn])=>`<section class="frame" id="${id}"><h2>${label}</h2>${fn()}</section>`).join(''));
+// Start selected gallery examples at the part of the phone list being discussed.
+document.querySelectorAll('[data-render-scroll]').forEach(list=>{
+  const anchor = list.querySelector(list.dataset.renderScroll);
+  if (anchor) list.scrollTop = anchor.offsetTop - list.offsetTop;
+});
 </script>
 </body>
 </html>
