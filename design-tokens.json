@@ -494,6 +494,25 @@
       "parts": "back 48 target, agent mark, name 17/500 over 'space · machine' 13 dim; no state pill (issue 57: the screen below shows the state); then, in this order (render terminal-map): the context gauge (chat only, text as today, in the place the bar keeps for it), the tab map (tabMap, a 48 dp button, only in a tab of more than one pane), the view switch (viewSwitchIcon), and the menu button (titleBarMenu) last. No Changes button and no pane dots",
       "fit": "Height grows with the font size, so name and line are never cut. When the width runs out (360 dp, or 2x font): the gauge hides first, the map stays; then the name ends in an ellipsis down to eight of its characters, further only where that does not fit. The map, the switch and the menu button never hide"
     },
+    "contextRing": {
+      "render": "usage-ring (proposed)",
+      "placement": "chat title bar, in the context gauge slot before the tab map",
+      "target": 48,
+      "diameter": 18,
+      "stroke": 2.5,
+      "track": "border",
+      "fill": "clockwise from the top, capped at a full circle; track only when the share is unknown",
+      "shareColors": {"below80": "fg", "from80": "working", "from95": "blocked"},
+      "spoken": "Context, <percent>% used or Context, <tokens> tokens used; button action Show usage"
+    },
+    "usageSheet": {
+      "render": "usage-sheet (proposed)",
+      "surface": "chat tool sheet: scrim, handle, 28 dp top corners; graphite popover, paper canvas",
+      "layout": "slides over the chat without shifting it; content-height stop, capped at the safe top, with internal scrolling",
+      "parts": "Usage in sheetTitle, agent on machine in secondary, Context and Plan limits with rows in rowName and secondary type",
+      "meter": "6 dp high, radius 3, raised track; each fill follows contextRing.shareColors for its own share",
+      "missingShare": "no meter when context share is unknown or a limit window has passed its reset"
+    },
     "queueStrip": {
       "signature": true,
       "height": 34,
