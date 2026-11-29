@@ -92,10 +92,14 @@ class TerminalSession(
         override fun onState(state: TermState) = main.execute {
             if (!closed) {
                 this@TerminalSession.state = state
-                if (state.phase is TermPhase.Ended) ended = true
+                if (state.phase is TermPhase.Ended) markEnded()
             }
         }
         override fun onInterrupt(report: String) = main.execute { if (!closed) this@TerminalSession.report = report }
+    }
+
+    internal fun markEnded() {
+        ended = true
     }
 
     fun attach(view: TerminalViewInterface) {

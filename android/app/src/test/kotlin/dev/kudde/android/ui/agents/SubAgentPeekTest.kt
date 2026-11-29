@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsActions
@@ -98,14 +99,17 @@ class SubAgentPeekTest {
         assertTrue(terminal.boundsInWindow.top > root.height * 0.45f)
         assertTrue(terminal.boundsInWindow.top < root.height * 0.66f)
         val point = terminal.boundsInWindow.center
+        assertTrue(opened.view.calls.isEmpty())
         touch(point.x, point.y, point.y)
+        assertEquals("tap", emptyList<String>(), opened.view.calls)
         touch(point.x, point.y, point.y - 90f)
+        assertTrue("drag scrolls locally", opened.view.calls.isNotEmpty())
+        assertTrue(opened.view.calls.toString(), opened.view.calls.all { it.startsWith("local scroll ") })
         assertFalse(hasInput(root))
         assertNull(nodeSaying("Show keyboard"))
         val chip = semanticsNodes().single { it.texts().any { text -> text.startsWith("Watching at desk size") } }
         assertFalse(chip.clickable())
         assertFalse(chip.texts().single().contains("tap to type"))
-        assertTrue(opened.view.calls.none { it == "lead" || it.startsWith("scroll ") || it.startsWith("size ") })
         activity.onBackPressedDispatcher.onBackPressed()
         rig.frames()
         assertNotNull(nodeSaying("Sub-agents"))
@@ -123,6 +127,102 @@ class SubAgentPeekTest {
         val expanded = nodeSaying("Terminal")!!.boundsInWindow
         assertTrue("full-height terminal begins near the top ($bounds -> $expanded)", expanded.top < bounds.top / 2)
         assertEquals("expansion preserves the observer", 1, rig.ports.opens.size)
+        assertEquals("expansion issues no view calls", emptyList<String>(), rig.ports.opens.single().view.calls)
+    }
+
+    @Test
+    fun stoppingTheActivityDetachesAndStartingItReattachesTheObserver() {
+        val stay = rig.app.stayConnected
+        val wasOn = stay.isOn()
+        if (!wasOn) stay.toggle()
+        try {
+            showParent()
+            openPeek()
+            val opened = rig.ports.opens.single()
+            controller!!.pause().stop()
+            rig.frames()
+            assertTrue("observer detached while stopped", "detach" in opened.view.calls)
+            assertEquals(1, rig.ports.opens.size)
+            controller!!.restart().start().resume().visible()
+            rig.frames()
+            assertEquals(2, rig.ports.opens.size)
+            val reopened = rig.ports.opens.last()
+            assertEquals(opened.key, reopened.key)
+            assertFalse(reopened.lead)
+            assertNotNull(nodeSaying("Terminal"))
+        } finally {
+            if (!wasOn) stay.toggle()
+        }
+    }
+
+    @Test
+    fun removingTheChildDuringAnAttachRetryEndsThePeek() {
+        showParent()
+        openPeek()
+        val opened = rig.ports.opens.single()
+        opened.listener.onState(TermState(TermPhase.Failed("Gone"), 0u, 0u))
+        rig.frames()
+        assertNull(nodeSaying("Ended."))
+        assertFalse("detach" in opened.view.calls)
+
+        rig.publish(subAgentSnapshot(subAgents.drop(1)))
+        rig.frames()
+        draw()
+        assertNotNull(nodeSaying("Ended."))
+        assertTrue("observer detached after child disappeared", "detach" in opened.view.calls)
+        assertEquals(1, rig.ports.opens.size)
+    }
+
+    @Test
+    fun theParentEndingDoesNotEndAStillRunningPeek() {
+        showParent()
+        openPeek()
+        val opened = rig.ports.opens.single()
+
+        // The parent's row goes, and its children's list with it; the child runs on.
+        rig.publish(snapshot(listOf(connected("workstation")), emptyList()))
+        rig.frames()
+        draw()
+        assertNull(nodeSaying("Ended."))
+        assertFalse("observer kept while the child runs", "detach" in opened.view.calls)
+        assertNotNull(nodeSaying("Terminal"))
+    }
+
+    @Test
+    fun theEndedChipIsDrawnAboveOpenSelection() {
+        showParent()
+        openPeek()
+        val point = nodeSaying("Terminal")!!.boundsInWindow.center
+        touch(point.x, point.y, point.y, hold = true)
+        assertTrue(selectionShown())
+
+        rig.ports.opens.single().listener.onState(TermState(TermPhase.Ended("The terminal closed"), 0u, 0u))
+        rig.frames()
+        draw()
+        assertTrue(selectionShown())
+        val bounds = nodeSaying("Ended.")!!.boundsInWindow
+        // Sample the chip's fill in the padding above its text. Semantics alone
+        // can still report the chip when the opaque selection layer covers it.
+        val x = bounds.center.x.toInt()
+        val y = (bounds.top - activity.resources.displayMetrics.density * 2).toInt()
+        val withChip = draw { it.getPixel(x, y) }
+        assertTrue(nodeSaying("Done")!!.click())
+        rig.frames()
+        assertEquals("selection leaves the chip visible", draw { it.getPixel(x, y) }, withChip)
+    }
+
+    @Test
+    fun thePeekHasALabelledDismissAction() {
+        showParent()
+        openPeek()
+        val action = semanticsNodes().mapNotNull { it.config.getOrNull(SemanticsActions.Dismiss) }
+            .singleOrNull { it.label == "Close" }
+        assertNotNull("labelled sheet dismiss action", action)
+        assertTrue(action!!.action!!.invoke())
+        rig.frames()
+        assertNull(nodeSaying("Terminal"))
+        assertNotNull(nodeSaying("Sub-agents"))
+        assertTrue("detach" in rig.ports.opens.single().view.calls)
     }
 
     @Test
@@ -166,17 +266,22 @@ class SubAgentPeekTest {
         assertNotNull(nodeSaying("Terminal"))
     }
 
-    private fun draw() {
+    private fun draw() = draw {}
+
+    private fun <T> draw(read: (Bitmap) -> T): T {
         val view = activity.window.decorView
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         try {
             view.draw(Canvas(bitmap))
+            return read(bitmap)
         } finally {
             bitmap.recycle()
         }
     }
 
-    private fun touch(x: Float, from: Float, to: Float) {
+    private fun selectionShown() = semanticsNodes().any { "Select text to copy" in it.texts() }
+
+    private fun touch(x: Float, from: Float, to: Float, hold: Boolean = false) {
         val down = SystemClock.uptimeMillis()
         fun send(action: Int, y: Float, ms: Long) {
             MotionEvent.obtain(down, down + ms, action, x, y, 0).also {
@@ -185,13 +290,19 @@ class SubAgentPeekTest {
             }
         }
         send(MotionEvent.ACTION_DOWN, from, 0)
+        if (hold) {
+            rig.await(
+                "a held finger opens the selection layer",
+                realWaitMs = ViewConfiguration.getLongPressTimeout().toLong() * 2 + 250,
+            ) { selectionShown() }
+        }
         if (from != to) {
             for (i in 1..8) {
                 send(MotionEvent.ACTION_MOVE, from + (to - from) * i / 8, i * 24L)
                 rig.frames(1)
             }
         }
-        send(MotionEvent.ACTION_UP, to, 220)
+        send(MotionEvent.ACTION_UP, to, if (hold) SystemClock.uptimeMillis() - down else 220)
         rig.frames()
     }
 

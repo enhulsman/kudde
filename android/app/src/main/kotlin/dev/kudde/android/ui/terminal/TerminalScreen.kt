@@ -110,6 +110,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import dev.kudde.android.R
 import dev.kudde.android.ui.rename.RenameDialog
 import dev.kudde.android.ui.rename.RenameDialogState
@@ -892,6 +893,7 @@ private fun BoxScope.StatusChip(
     }
     Row(
         Modifier
+            .zIndex(if (ended) 1f else 0f)
             .align(Alignment.BottomCenter)
             .padding(start = KuddeSpacing.s16, end = KuddeSpacing.s16, bottom = KuddeSpacing.s16)
             .heightIn(min = 40.dp)

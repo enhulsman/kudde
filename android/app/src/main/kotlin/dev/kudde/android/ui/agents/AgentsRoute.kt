@@ -177,7 +177,12 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
             }
         }
         BackHandler(enabled = peek != null, onBack = closePeek)
-        peek?.let { SubAgentPeek(it, ports, closePeek) }
+        peek?.let { child ->
+            // A child missing from a parent still listed has ended. Without the
+            // parent there is no list to go by: the stream's own close decides.
+            val present = sheet?.let { s -> s.subAgents.any { it.key == child.key } } ?: true
+            SubAgentPeek(child, present, ports, closePeek)
+        }
     }
 }
 

@@ -60,41 +60,98 @@ async fn pane_less_sub_agents_are_grouped_under_their_parent() {
     };
     let mut ended = child("t8", "t1", "idle");
     ended["state"] = json!("finished");
+    let mut self_parent = shell("t5");
+    self_parent["parent"] = json!("t5");
     let mut r = rig("desk-sub-agents");
-    let mut core = connect(
-        &mut r,
+    r.add_trusted(WS, WS_KEY);
+    r.add_trusted(SRV, SRV_KEY);
+    r.hub.resume();
+    let mut core = r.core().await;
+    let mut server = r.core().await;
+    if core.host != WS {
+        std::mem::swap(&mut core, &mut server);
+    }
+    core.serve_start = true;
+    server.serve_start = true;
+    core.connect(
+        "0.1.15",
         vec![
             agent("t1", "working", 1),
             child("t2", "t1", "working"), // In the raw desk document.
             child("t3", "t1", "working"),
             child("t4", "t1", "idle"),
-            shell("t5"),
+            self_parent,
             child("t6", "t5", "idle"),
+            child("t7", "t3", "working"),
             ended,
         ],
     )
     .await;
+    server
+        .connect(
+            "0.1.15",
+            vec![
+                agent("t1", "working", 1),
+                child("t3", "t1", "idle"),
+                shell("t5"),
+                child("t6", "t5", "working"),
+            ],
+        )
+        .await;
     let req = read(&mut core).await;
     let before = r.until_state(WS, connected).await;
-    assert!(
-        before.agents[0].sub_agents.is_empty(),
-        "the layout is still unknown"
-    );
+    assert!(before.agents.iter().all(|row| row.sub_agents.is_empty()));
     answer(&mut core, &req, doc("website"), 1).await;
+    let req = read(&mut server).await;
+    answer(&mut server, &req, doc("api"), 1).await;
     let s = r
-        .until("desk answered", |s| view(s, WS).desk.is_some())
+        .until("both desks answered", |s| {
+            view(s, WS).desk.is_some() && view(s, SRV).desk.is_some()
+        })
         .await;
-    assert_eq!(s.agents.len(), 1);
-    let children = &s.agents[0].sub_agents;
-    assert_eq!(children.len(), 2);
-    assert_eq!(children[0].address, "t3");
-    assert_eq!(children[0].parent, "t1");
-    assert!(children[0].working);
-    assert_eq!(children[1].address, "t4");
-    assert!(!children[1].working);
-    assert_eq!(s.others[0].address, "t5");
-    assert_eq!(s.others[0].sub_agents[0].address, "t6");
-    assert_eq!(s.others[0].sub_agents[0].parent, "t5");
+    fn children(rows: &[SubAgent]) -> Vec<(&str, &str, bool)> {
+        rows.iter()
+            .map(|child| (child.address.as_str(), child.parent.as_str(), child.working))
+            .collect()
+    }
+    let mut agents: Vec<_> = s
+        .agents
+        .iter()
+        .map(|row| {
+            (
+                row.machine.as_str(),
+                row.address.as_str(),
+                children(&row.sub_agents),
+            )
+        })
+        .collect();
+    agents.sort_unstable();
+    assert_eq!(
+        agents,
+        [
+            (SRV, "t1", vec![("t3", "t1", false)]),
+            (WS, "t1", vec![("t3", "t1", true), ("t4", "t1", false)]),
+        ]
+    );
+    let mut others: Vec<_> = s
+        .others
+        .iter()
+        .map(|row| {
+            (
+                row.machine.as_str(),
+                row.address.as_str(),
+                children(&row.sub_agents),
+            )
+        })
+        .collect();
+    others.sort_unstable();
+    assert_eq!(
+        others,
+        [
+            (SRV, "t5", vec![("t6", "t5", true)]),
+            (WS, "t5", vec![("t6", "t5", false)]),
+        ]
+    );
 }
 fn places(s: &HubSnapshot, value: &Value) {
     let expected = herdr_proto::layout::spaces(value);

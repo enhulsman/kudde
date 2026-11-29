@@ -24,19 +24,21 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -44,6 +46,8 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import dev.kudde.android.R
 import dev.kudde.android.ui.agent.AgentPorts
 import dev.kudde.android.ui.terminal.TerminalSession
 import dev.kudde.android.ui.terminal.WatchOnlyTerminal
@@ -54,18 +58,36 @@ import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.KuddeType
 
 @Composable
-internal fun BoxScope.SubAgentPeek(child: SubAgentUi, ports: AgentPorts, onClose: () -> Unit) {
+internal fun BoxScope.SubAgentPeek(
+    child: SubAgentUi,
+    childPresent: Boolean,
+    ports: AgentPorts,
+    onClose: () -> Unit,
+) {
     val main = LocalContext.current.mainExecutor
-    val session = remember(child.key, main) { TerminalSession(child.key, main) }
-    DisposableEffect(session) {
-        // Observe attaches use the desktop grid. The phone size is never sent.
-        ports.openTerminal(child.key, 80u, 24u, lead = false, session.listener)?.let(session::attach)
-        onDispose { session.close() }
+    var session by remember(child.key, main) { mutableStateOf(TerminalSession(child.key, main)) }
+    val presentOnStart by rememberUpdatedState(childPresent)
+    LifecycleStartEffect(child.key, main, ports) {
+        if (presentOnStart && !session.ended) {
+            val lastFrame = session.grid.toFullFrameOrNull()
+            session = TerminalSession(child.key, main).also { observer ->
+                lastFrame?.let(observer::showCached)
+                // Observe attaches use the desktop grid. The phone size is never sent.
+                ports.openTerminal(child.key, 80u, 24u, lead = false, observer.listener)?.let(observer::attach)
+            }
+        }
+        val observer = session
+        onStopOrDispose { observer.close() }
     }
-    LaunchedEffect(session.ended) {
-        if (session.ended) session.close()
+    val observer = session
+    val ended = !childPresent || observer.ended
+    LaunchedEffect(observer, ended) {
+        if (ended) {
+            observer.markEnded()
+            observer.close()
+        }
     }
-    SubAgentPeekSheet(child, session, ended = session.ended, onClose = onClose)
+    SubAgentPeekSheet(child, observer, ended = ended, onClose = onClose)
 }
 
 @Composable
@@ -76,6 +98,7 @@ internal fun BoxScope.SubAgentPeekSheet(
     onClose: () -> Unit,
 ) {
     val c = KuddeTheme.colors
+    val close = stringResource(R.string.sheet_close)
     Box(
         Modifier.matchParentSize().background(KuddeScrim)
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose)
@@ -98,7 +121,10 @@ internal fun BoxScope.SubAgentPeekSheet(
             Modifier.fillMaxWidth().height(with(density) { height.toDp() })
                 .clip(RoundedCornerShape(topStart = KuddeRadius.sheetTop, topEnd = KuddeRadius.sheetTop))
                 .background(c.popover)
-                .semantics { paneTitle = child.name }
+                .semantics {
+                    paneTitle = child.name
+                    dismiss(close) { onClose(); true }
+                }
                 .navigationBarsPadding(),
         ) {
             Column(
