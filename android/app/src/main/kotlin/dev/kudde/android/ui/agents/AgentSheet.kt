@@ -2,6 +2,7 @@ package dev.kudde.android.ui.agents
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,9 +26,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,20 +50,25 @@ import dev.kudde.android.ui.theme.KuddeType
 // The read-only agent sheet (M1 pick 1b; no signed-off render). Drawn as
 // render 5's sheet (.scrim, .sheet, .handle: popover, 22 dp top corners) with
 // the terminal title bar's state pill (.pill) and the needs-you card's ask box.
-// It lives in the screen's composition, so screenshots catch it and system
-// back reaches AgentsHome. No terminal: that is M2.
+// It lives in the screen's composition so the sub-agent peek can cover it.
 
 private val rowLabel = KuddeType.secondary
 private val rowValue = KuddeType.settingRow
 
 @Composable
-fun BoxScope.AgentSheet(sheet: AgentSheetUi, clock: State<Long>, onClose: () -> Unit) {
+fun BoxScope.AgentSheet(
+    sheet: AgentSheetUi,
+    clock: State<Long>,
+    onClose: () -> Unit,
+    onPeek: (SubAgentUi) -> Unit = {},
+) {
     val c = KuddeTheme.colors
     Box(
         Modifier
             .matchParentSize()
             .background(KuddeScrim)
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose),
+            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose)
+            .semantics { hideFromAccessibility() },
     )
     Column(
         Modifier
@@ -66,7 +76,7 @@ fun BoxScope.AgentSheet(sheet: AgentSheetUi, clock: State<Long>, onClose: () -> 
             .fillMaxWidth()
             .background(c.popover, RoundedCornerShape(topStart = KuddeRadius.sheetTop, topEnd = KuddeRadius.sheetTop))
             // Taps on the sheet are not taps on the scrim.
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = {})
+            .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .semantics { paneTitle = sheet.name }
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState()),
@@ -104,11 +114,25 @@ fun BoxScope.AgentSheet(sheet: AgentSheetUi, clock: State<Long>, onClose: () -> 
                 }
             }
         }
-        BasicText(
-            stringResource(R.string.sheet_later),
-            Modifier.padding(start = KuddeSpacing.s20, end = KuddeSpacing.s20, top = KuddeSpacing.s14),
-            style = KuddeType.secondary.copy(color = c.dimText),
-        )
+        if (sheet.subAgents.isNotEmpty()) {
+            Column(Modifier.padding(horizontal = KuddeSpacing.s20)) {
+                BasicText(
+                    stringResource(R.string.sheet_sub_agents),
+                    Modifier.padding(top = KuddeSpacing.s14, bottom = KuddeSpacing.s4).semantics { heading() },
+                    style = KuddeType.sectionHeader.copy(color = c.dimText),
+                )
+                for (child in sheet.subAgents) {
+                    val format = if (child.working) R.string.sheet_sub_agent_working else R.string.sheet_sub_agent_idle
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) { onPeek(child) },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        BasicText(stringResource(format, child.name), style = rowValue.copy(color = c.fg))
+                    }
+                }
+            }
+        }
         OutlineButton(
             stringResource(R.string.sheet_close),
             onClose,

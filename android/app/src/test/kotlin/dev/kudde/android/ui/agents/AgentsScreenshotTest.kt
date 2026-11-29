@@ -1,6 +1,14 @@
 package dev.kudde.android.ui.agents
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import dev.kudde.android.ui.terminal.SessionFixture
+import dev.kudde.android.ui.terminal.TerminalSession
+import uniffi.kudde_mobile.TermPhase
+import uniffi.kudde_mobile.TermState
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.kudde.android.testing.KuddeTestRunner
 import dev.kudde.android.ui.theme.KuddeTheme
@@ -117,6 +125,34 @@ class AgentsScreenshotTest {
     @Test fun sheetGraphite() = capture("agents-sheet-graphite", dark = true, render1, sheet = AgentKey("workstation", "t1"))
 
     @Test fun sheetPaper() = capture("agents-sheet-paper", dark = false, render1, sheet = AgentKey("workstation", "t1"))
+
+    private val subAgentSheetSnapshot = subAgentSnapshot(
+        subAgents.map { if (it.address == "t2") it.copy(name = "docs nav") else it },
+    ).let { data -> data.copy(agents = data.agents.map { it.copy(sinceMs = (NOW - 43 * SECOND).toULong()) }) }
+
+    @Test fun subAgentList() = capture(
+        "agents-sheet-sub-agents", dark = true, subAgentSheetSnapshot, sheet = AgentKey("workstation", "t1"),
+    )
+
+    @Test fun subAgentPeekHalfHeight() {
+        val ui = agentsUi(subAgentSheetSnapshot, NOW, res, ::utc)
+        val sheet = agentSheet(ui, AgentKey("workstation", "t1"), res)!!
+        captureRoboImage("src/test/snapshots/sub-agent-peek-half-height.png") {
+            KuddeTheme(dark = true) {
+                Box(Modifier.fillMaxSize()) {
+                    AgentsScreen(ui, false, sheet, remember { mutableLongStateOf(NOW) }, spin = false, actions = AgentsActions.Preview)
+                    val child = sheet.subAgents.first()
+                    val session = remember(child.key) {
+                        TerminalSession(child.key) { it.run() }.apply {
+                            listener.onState(TermState(TermPhase.Watching, 96u, 44u))
+                            listener.onFrame(SessionFixture.frame(96, 44, wide = true, bottom = false))
+                        }
+                    }
+                    SubAgentPeekSheet(child, session, ended = false, onClose = {})
+                }
+            }
+        }
+    }
 
     /** The sheet for the server's idle row, which only knows how things were at 06:00. */
     @Test fun sheetAsOfGraphite() = capture("agents-sheet-as-of-graphite", dark = true, render1, sheet = AgentKey("server", "t9"))

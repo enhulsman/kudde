@@ -108,6 +108,18 @@ impl HeldDesk {
         }
         view
     }
+
+    pub fn contains_pane(&self, address: &str) -> bool {
+        // Seating makes child panes vacant for Spaces. Peek needs to know
+        // whether a pane was assigned in the document before seating.
+        self.read.as_ref().is_ok_and(|desk| {
+            desk.spaces
+                .iter()
+                .flat_map(|s| &s.tabs)
+                .flat_map(|t| &t.cells)
+                .any(|c| matches!(&c.pane, DeskPane::Terminal { address: a } if a == address))
+        })
+    }
 }
 fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
     let empty = Desk { spaces: vec![] };

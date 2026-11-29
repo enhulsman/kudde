@@ -166,12 +166,14 @@ fun SpacesScreen(
                             is SpacesItem.Agent -> {
                                 val open = { actions.onOpen(entry.row.key) }
                                 if (entry.row.attention == AgentAttention.NEEDS_YOU || entry.row.attention == AgentAttention.ERROR) {
-                                    NeedsYouCard(entry.row, clock, open, moves)
+                                    NeedsYouCard(entry.row, clock, open, moves, actions.onShowSheet?.let { { it(entry.row.key) } })
                                 } else {
-                                    AgentRow(entry.row, clock, spin, open, moves)
+                                    AgentRow(entry.row, clock, spin, open, moves, actions.onShowSheet?.let { { it(entry.row.key) } })
                                 }
                             }
-                            is SpacesItem.Other -> OtherRow(entry.row, moves) { actions.onOpen(entry.row.key) }
+                            is SpacesItem.Other -> OtherRow(entry.row, moves, actions.onShowSheet?.let { { it(entry.row.key) } }) {
+                                actions.onOpen(entry.row.key)
+                            }
                             is SpacesItem.LooseHeader -> Section(stringResource(R.string.spaces_loose), c.dimText, null, moves)
                             is SpacesItem.LayoutNote -> Note(stringResource(R.string.spaces_layout_unreadable), moves)
                         }

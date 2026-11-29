@@ -201,6 +201,8 @@ pub struct AgentRow {
     /// The process shown in the snapshot, for a process-scoped menu action.
     #[uniffi(default = None)]
     pub foreground_pid: Option<i64>,
+    #[uniffi(default = [])]
+    pub sub_agents: Vec<SubAgent>,
 }
 
 impl From<attention::Row> for AgentRow {
@@ -220,6 +222,7 @@ impl From<attention::Row> for AgentRow {
             request: r.request,
             muted: r.muted,
             foreground_pid: r.foreground_pid,
+            sub_agents: Vec::new(),
         }
     }
 }
@@ -234,6 +237,8 @@ pub struct OtherTerminal {
     /// Where the desk shows it, "website / 2"; none when not placed.
     pub place: Option<String>,
     pub program: Option<String>,
+    #[uniffi(default = [])]
+    pub sub_agents: Vec<SubAgent>,
 }
 
 impl From<attention::Other> for OtherTerminal {
@@ -245,8 +250,18 @@ impl From<attention::Other> for OtherTerminal {
             folder: o.folder,
             place: o.place,
             program: o.program,
+            sub_agents: Vec::new(),
         }
     }
+}
+
+/// A live child of this row with no assigned desk pane.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SubAgent {
+    pub address: String,
+    pub parent: String,
+    pub name: String,
+    pub working: bool,
 }
 
 /// Everything the app shows, whole.
@@ -1298,6 +1313,29 @@ impl HubCore {
 }
 
 fn build_snapshot(st: &State) -> HubSnapshot {
+    let mut children: HashMap<(String, String), Vec<SubAgent>> = HashMap::new();
+    for (machine, child) in st.tracker.child_terminals() {
+        let Some(desk) = st.desks.get(machine) else {
+            continue;
+        };
+        if desk.contains_pane(&child.address) {
+            continue;
+        }
+        children
+            .entry((machine.to_owned(), child.parent.clone()))
+            .or_default()
+            .push(SubAgent {
+                address: child.address,
+                parent: child.parent,
+                name: child.name,
+                working: child.working,
+            });
+    }
+    let mut children_of = |machine: &str, address: &str| {
+        children
+            .remove(&(machine.to_owned(), address.to_owned()))
+            .unwrap_or_default()
+    };
     HubSnapshot {
         machines: st
             .list
@@ -1336,12 +1374,25 @@ fn build_snapshot(st: &State) -> HubSnapshot {
                 }
             })
             .collect(),
-        agents: st.tracker.rows().into_iter().map(AgentRow::from).collect(),
+        agents: st
+            .tracker
+            .rows()
+            .into_iter()
+            .map(|row| {
+                let mut row = AgentRow::from(row);
+                row.sub_agents = children_of(&row.machine, &row.address);
+                row
+            })
+            .collect(),
         others: st
             .tracker
             .others()
             .into_iter()
-            .map(OtherTerminal::from)
+            .map(|row| {
+                let mut row = OtherTerminal::from(row);
+                row.sub_agents = children_of(&row.machine, &row.address);
+                row
+            })
             .collect(),
         notice: st.notice.clone(),
     }

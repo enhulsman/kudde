@@ -87,6 +87,15 @@ pub struct Other {
     pub program: Option<String>,
 }
 
+/// A live child terminal, before the hub checks its desk placement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChildTerminal {
+    pub address: String,
+    pub parent: String,
+    pub name: String,
+    pub working: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Agent {
     word: Option<String>,
@@ -372,6 +381,30 @@ impl Tracker {
                     })
             })
             .collect()
+    }
+
+    pub fn child_terminals(&self) -> impl Iterator<Item = (&str, ChildTerminal)> + '_ {
+        self.machines.iter().flat_map(|(machine, m)| {
+            m.terminals.iter().filter_map(move |t| {
+                if t["state"] != "live" {
+                    return None;
+                }
+                let address = t["address"].as_str()?;
+                let parent = t["parent"]
+                    .as_str()
+                    .filter(|p| !p.is_empty() && *p != address)?;
+                Some((
+                    machine.as_str(),
+                    ChildTerminal {
+                        address: address.to_owned(),
+                        parent: parent.to_owned(),
+                        name: name_of(t, address),
+                        working: t.pointer("/status/state").and_then(Value::as_str)
+                            == Some("working"),
+                    },
+                ))
+            })
+        })
     }
 }
 

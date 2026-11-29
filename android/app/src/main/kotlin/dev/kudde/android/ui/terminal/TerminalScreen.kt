@@ -680,16 +680,24 @@ private fun blockedMix(blocked: Color, chrome: Color) = Color(
 // --- The terminal ------------------------------------------------------------
 
 @Composable
+internal fun WatchOnlyTerminal(session: TerminalSession, ended: Boolean) {
+    val screen = remember(session) { TerminalScreenState() }
+    TerminalArea(session, screen, null, TerminalInputHandle.None, false, session.key.machine, null, watchOnly = true, ended = ended)
+}
+
+@Composable
 private fun TerminalArea(
     session: TerminalSession,
     screen: TerminalScreenState,
-    actions: TerminalActions,
+    actions: TerminalActions?,
     input: TerminalInputHandle,
     keysShown: Boolean,
     keyRows: Int,
     machine: String,
     heldRenderer: TerminalRenderer?,
     hint: dev.kudde.android.ui.hint.TitleBarHintSetting? = null,
+    watchOnly: Boolean = false,
+    ended: Boolean = false,
 ) {
     val c = KuddeTheme.colors
     val density = LocalDensity.current
@@ -717,12 +725,14 @@ private fun TerminalArea(
         val padX = with(density) { KuddeLayout.terminalPaddingX.toPx() }
         val padTop = with(density) { KuddeLayout.terminalPaddingTop.toPx() }
         val phoneFont = with(density) { KuddeType.terminalPhone.fontSize.toPx() }
-        val phone = phoneGridWithKeyBar(
-            widthPx, heightPx, padX, padTop, phoneFont, keyRows,
-            if (keysShown) keyRows else 0,
-            with(density) { KuddeLayout.keysRowHeight.toPx() },
-        )
-        SideEffect { actions.onPhoneGrid(phone) }
+        if (actions != null) {
+            val phone = phoneGridWithKeyBar(
+                widthPx, heightPx, padX, padTop, phoneFont, keyRows,
+                if (keysShown) keyRows else 0,
+                with(density) { KuddeLayout.keysRowHeight.toPx() },
+            )
+            SideEffect { actions.onPhoneGrid(phone) }
+        }
 
         // Only the grid's size and whether it is live recompose; a frame alone redraws the canvas.
         val shape = session.shape
@@ -759,7 +769,7 @@ private fun TerminalArea(
                                 val col = floor((at.x - padX) / (phoneFont * TerminalMetrics.ADVANCE_EM)).toInt()
                                 val row = floor((at.y - padTop) / (phoneFont * TerminalMetrics.LINE_EM)).toInt()
                                 session.click(col.coerceAtLeast(0), row.coerceAtLeast(0))
-                            } else {
+                            } else if (!watchOnly) {
                                 session.lead()
                             }
                         },
@@ -775,11 +785,12 @@ private fun TerminalArea(
                             val (moved, rest) = watch.panBy(v, pan.x, pan.y)
                             if (moved != screen.watch) {
                                 screen.watch = moved
-                                actions.onWatchView(moved)
+                                actions?.onWatchView?.invoke(moved)
                             }
                             dy = rest
                         }
-                        session.scroll(scroller.drag(dy))
+                        val rows = scroller.drag(dy)
+                        if (watchOnly) session.scrollLocal(rows) else session.scroll(rows)
                     }
                 },
         ) {
@@ -803,7 +814,7 @@ private fun TerminalArea(
                 // Below the desk's grid: the terminal's own background, painted above.
             }
         }
-        StatusChip(session, screen, machine, grid, input)
+        StatusChip(session, screen, machine, grid, input, watchOnly, ended)
         if (hint != null) {
             // The cursor row as drawn, in px from this area's top, so the hint can leave it uncovered (design D11).
             val cursorRow by remember(session) { derivedStateOf { session.version.let { session.grid.takeIf { g -> g.cursorShown && !g.isEmpty }?.cursorY ?: -1 } } }
@@ -824,7 +835,7 @@ private fun TerminalArea(
             )
         }
         if (screen.typing && shape != null && !session.showingWatchedFrame) SizeTag(shape.cols, shape.rows)
-        if (shape != null && !shape.live) {
+        if (shape != null && !shape.live && !ended) {
             LiveControl(
                 Modifier
                     .align(Alignment.BottomEnd)
@@ -858,10 +869,12 @@ private fun BoxScope.StatusChip(
     machine: String,
     grid: TerminalGrid,
     input: TerminalInputHandle,
+    watchOnly: Boolean,
+    ended: Boolean,
 ) {
     val c = KuddeTheme.colors
     val state = session.state
-    val text = when (val phase = state?.phase) {
+    val text = if (ended) stringResource(R.string.sheet_sub_agent_ended) else when (val phase = state?.phase) {
         TermPhase.Typing -> return
         TermPhase.Watching -> if (screen.inputOpen) return else null
         TermPhase.Waiting -> stringResource(R.string.terminal_waiting, machine)
@@ -871,6 +884,12 @@ private fun BoxScope.StatusChip(
         TermPhase.Attaching, null -> stringResource(R.string.terminal_attaching)
     }
     val shape = RoundedCornerShape(KuddeRadius.chip)
+    val interaction = if (watchOnly) Modifier else Modifier.clickable(role = Role.Button) {
+        // Ends a step's wait, so the keyboard types into an attached terminal.
+        session.wantInput()
+        screen.inputOpen = true
+        input.show()
+    }
     Row(
         Modifier
             .align(Alignment.BottomCenter)
@@ -880,12 +899,7 @@ private fun BoxScope.StatusChip(
             .clip(shape)
             .background(c.popover)
             .border(KuddeBorder.thin, c.border, shape)
-            .clickable(role = Role.Button) {
-                // Ends a step's wait, so the keyboard types into an attached terminal.
-                session.wantInput()
-                screen.inputOpen = true
-                input.show()
-            }
+            .then(interaction)
             .padding(horizontal = KuddeSpacing.s16, vertical = KuddeSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s8),
@@ -895,7 +909,7 @@ private fun BoxScope.StatusChip(
             val cols = state?.cols?.toInt()?.takeIf { it > 0 } ?: grid.cols
             val rows = state?.rows?.toInt()?.takeIf { it > 0 } ?: grid.rows
             val bold = stringResource(R.string.terminal_watching)
-            val rest = stringResource(R.string.terminal_watching_rest, cols, rows)
+            val rest = stringResource(if (watchOnly) R.string.terminal_watch_only_rest else R.string.terminal_watching_rest, cols, rows)
             BasicText(
                 buildAnnotatedString {
                     withStyle(SpanStyle(color = c.fg, fontWeight = FontWeight.W500)) { append(bold) }

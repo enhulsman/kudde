@@ -109,6 +109,8 @@ pub(crate) enum Cmd {
     Paste(String),
     /// Scroll the view by rows; up is negative.
     Scroll(i32),
+    /// Scroll the local history without giving the program any input.
+    ScrollLocal(i32),
     /// Back to the bottom.
     Live,
     /// Take over at the phone's size without typing (a tap while watching,
@@ -795,7 +797,11 @@ impl Task {
                         }
                         // A full-screen program scrolls itself, as on the desk; the
                         // main screen scrolls the phone's own scrollback.
-                        Cmd::Scroll(rows) => match vt.program_scroll(rows) {
+                        Cmd::Scroll(rows) | Cmd::ScrollLocal(rows) => match if matches!(cmd, Cmd::Scroll(_)) {
+                            vt.program_scroll(rows)
+                        } else {
+                            None
+                        } {
                             Some(bytes) => {
                                 if let Err(over) = self.input(conn.epoch, &mut viewer, &mut vt, &mut dirty, &bytes).await {
                                     return over;

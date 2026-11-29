@@ -464,6 +464,9 @@ class FakeTerminalView : TerminalViewInterface, AutoCloseable {
     override fun scroll(rows: Int) {
         calls += "scroll $rows"
     }
+    override fun scrollLocal(rows: Int) {
+        calls += "local scroll $rows"
+    }
     override fun lead() {
         calls += "lead"
     }
