@@ -51,7 +51,9 @@ the terminal never opens the keyboard, so without that key there is no way
 to open it.
 
 **Every text on screen** is listed in `design.md` ("Texts") word for word.
-Each one needs the owner's approval before it is built in.
+Each one needs the owner's approval before it is built in. (Approved by
+Ezra, 2026-11-29: every text as written, and the Keys screen render
+`keys-screen` signed off, drag handle and arrows icon included.)
 
 **What changes for you:**
 

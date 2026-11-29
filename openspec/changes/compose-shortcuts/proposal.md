@@ -25,7 +25,8 @@ are the text keys made there.
    command list, which the phone cannot read yet. This row is the manual
    stand-in: save the commands you use. #41 stays open.
 
-**Texts on screen**, each needing the owner's approval:
+**Texts on screen**, each needing the owner's approval (approved by Ezra,
+2026-11-29: all three as written):
 
 | Where | Text |
 |---|---|
@@ -43,7 +44,8 @@ at the end. With no text keys, the chat looks exactly as it does now.
 **New visual element, for sign-off:** the row uses the look of a key from
 the terminal's bar (raised, the same corner, the same type), since it is
 the same key. One line, scrolling sideways when the keys do not fit,
-aligned with the message box. A render comes before it is built (task 3.1).
+aligned with the message box. A render comes before it is built (task 3.1; drawn as `chat-text-keys`
+and signed off by Ezra, 2026-11-29).
 
 ## Why
 

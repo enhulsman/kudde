@@ -9,7 +9,7 @@ Task 2.1 is **[owner]** gated on decisions 1–3 (append behaviour, shared text 
 
 ## 1. Records
 
-- [ ] 1.1 **[owner]** Decisions 1 to 4 of the proposal answered and its three texts approved; record the answers in the proposal's summary
+- [x] 1.1 **[owner]** Decisions 1 to 4 of the proposal answered and its three texts approved; record the answers in the proposal's summary
 
 ## 2. The draft and the setting (no screen)
 
@@ -17,8 +17,8 @@ Task 2.1 is **[owner]** gated on decisions 1–3 (append behaviour, shared text 
 
 ## 3. The row (after 1.1)
 
-- [ ] 3.1 Render the chat with the row in `design/renders/screens.html`, graphite and paper: three keys, twelve keys (scrolled), with a draft, with the keyboard open; checkpoint in `design/checkpoints/`
-- [ ] 3.2 **[owner]** Sign off the render
+- [x] 3.1 Render the chat with the row in `design/renders/screens.html`, graphite and paper: three keys, twelve keys (scrolled), with a draft, with the keyboard open; checkpoint in `design/checkpoints/`
+- [x] 3.2 **[owner]** Sign off the render
 - [ ] 3.3 Tests first: the row shows only with the message box, with text keys and with the switch on; a tap changes the draft and does not call send; the keyboard's state is untouched; each key is at least 48 dp high as a target; the spoken name, read once; goldens in graphite and paper, at twice the font size, and with twelve keys; every existing chat golden unchanged. Then the row in `ChatScreen.kt` and the switch with its detail line on the Keys screen. Check: `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug`
 
 ## 4. Review and phone check
