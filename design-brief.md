@@ -101,6 +101,8 @@ in v1.1.
 | `question-card-paper`, `question-card-graphite` | A question from the agent in the chat (chat-questions, signed off 2026-11-25): one raised panel with flat option rows, numbers in keycaps, a Preview pill and Skip in the footer (no Something else on a question with previews, owner 2026-11-25); the message box hidden while the card waits |
 | `question-multi-typed-paper`, `question-multi-typed-graphite` | Multi-select: tick boxes, a typed answer shown as a ticked row, "3 selected", Skip and the one send arrow |
 | `question-other-paper` | The Something else field open on a single-choice card, with its own send |
+| `usage-ring` | Proposed chat title bar at 412 dp and 130% font in graphite and paper. An 18 dp ring replaces the text gauge, with a known share, track only, working and needs-you colours from 80% and 95%, and a full ring above 100%. |
+| `usage-sheet` | Proposed bottom sheet over the stationary chat at 412 dp and 130% font in both themes. Codex has one weekly window. Claude Code with the sensor has two windows, a reading time and a passed reset. Without the sensor, it shows tokens and the setup text. |
 | `question-large-text-paper` | The card at a large font scale |
 
 ## First-run screens (signed off 2026-11-25, look in `first-run-walkthrough` D14)
