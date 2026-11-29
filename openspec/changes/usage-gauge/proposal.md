@@ -97,6 +97,11 @@ share; other colours may be brainstormed at the render if the needs-you
 colour reads as an agent that needs you. The texts and pictures still
 wait (9).
 
+**Answered (Ezra, 2026-11-29):** 9: every text of the table approved as
+written, on-screen and desk output, and the renders `usage-ring` and
+`usage-sheet` signed off as drawn, the 80% and 95% colours included (no
+other colours needed).
+
 **What changes for you:**
 
 - In the chat, the "47%" or "283k" in the title bar becomes a small ring.
