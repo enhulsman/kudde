@@ -55,7 +55,7 @@ onward follow decision 8 (answered 2026-11-20), and nothing in it ships before t
 
 ## 5. Review and phone check
 
-- [ ] 5.1 `openspec validate theme-pairs --strict`; the full suites: `cargo test --locked --features kudde-mobile/vt,kudde-mobile/spike` and `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`
+- [x] 5.1 `openspec validate theme-pairs --strict`; the full suites: `cargo test --locked --features kudde-mobile/vt,kudde-mobile/spike` and `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`
 - [ ] 5.2 **[phone]** Debug build on the test phone, a staged agent: each of the five themes in the terminal, the chat and Changes (after group 6, each signed-off second-step theme too, and the Theme screen scrolled through in light mode); a terminal open while the phone switches mode (colours change, place kept, the desk's size untouched); Always dark by day and both in-place transition directions (status and navigation icons, keyboard, photo picker, terminal session and scroll offset); Follow the phone after each fixed choice, including manual and scheduled mode changes and a cold start after a device-mode change; Higher text contrast in each new theme; a full-screen agent started on a dark desk read in paper (design D7), with a note on how it reads
 - [ ] 5.3 **[owner]** Records, shown verbatim before they land: a `decisions.md` entry (the pair, Appearance, win98, the terminal now themed, the second step's palettes, the fixed rule and decision 8's answer), the README's themes line, `design-brief.md` (colours table, components, the terminal note), and the wording for issue #28 (themes done, wide layout open)
 
