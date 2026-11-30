@@ -23,6 +23,16 @@ fun KuddeTheme(
     CompositionLocalProvider(LocalHerdrColors provides colors, content = content)
 }
 
+/** [KuddeTheme] in one named theme, whatever the mode (swatches, previews). */
+@Composable
+fun KuddeTheme(
+    theme: ThemeName,
+    contrast: Contrast = Contrast.Default,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalHerdrColors provides kuddeColors(theme, contrast), content = content)
+}
+
 object KuddeTheme {
     val colors: KuddeColors
         @Composable

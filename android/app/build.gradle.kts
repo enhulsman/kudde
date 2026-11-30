@@ -190,6 +190,10 @@ tasks.withType<Test>().configureEach {
     val designTokens = repoRoot.file("design-tokens.json")
     inputs.file(designTokens).withPropertyName("designTokens").withPathSensitivity(PathSensitivity.NONE)
     systemProperty("kudde.designTokens", designTokens.asFile.path)
+    // Theme tests also read the palette files and notices beside the tokens.
+    inputs.dir(repoRoot.dir("design/themes")).withPropertyName("themeFiles").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(repoRoot.file("THIRD_PARTY_NOTICES.md")).withPropertyName("notices").withPathSensitivity(PathSensitivity.NONE)
+    inputs.dir(layout.projectDirectory.dir("src/main/assets/licenses")).withPropertyName("licenses").withPathSensitivity(PathSensitivity.RELATIVE)
     dependsOn(robolectricJars)
     // A looping test ends fast instead of crawling for an hour (screen-stack D0):
     // the worker exits on the first OutOfMemoryError, with a heap smaller than

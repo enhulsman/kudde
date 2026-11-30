@@ -1144,7 +1144,7 @@ class TerminalOpener(
     private val session: TerminalSession,
     arrivalMs: Long = 0,
     dwellMs: Long = 0,
-    private val open: (GridSize) -> TerminalViewInterface?,
+    private val open: (GridSize, uniffi.kudde_mobile.TerminalTheme, uniffi.kudde_mobile.TerminalListener) -> TerminalViewInterface?,
 ) {
     private var settler: SizeSettler? = null
     private var grid: GridSize? = null
@@ -1187,8 +1187,7 @@ class TerminalOpener(
     private fun openAt(size: GridSize) {
         if (disposed) return
         // Without a running hub there is nothing to open yet; the next layout or input tries again.
-        val view = open(size) ?: return
-        session.attach(view)
+        session.open { theme, listener -> open(size, theme, listener) } ?: return
         settler = SizeSettler(TerminalMetrics.SETTLE_MS, opened = size, send = session::phoneSize)
     }
 

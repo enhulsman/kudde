@@ -72,6 +72,11 @@
     <!-- Text contrast: a row that toggles in place; its second line names the current choice. -->
     <string name="machines_text_contrast">Higher text contrast</string>
     <string name="machines_text_contrast_mac">Off: like the Mac</string>
+    <!-- Theme row (theme-pairs): its second line names the chosen themes, from the stored Appearance. -->
+    <string name="machines_theme">Theme</string>
+    <string name="machines_theme_detail_system">%1$s in dark mode, %2$s in light mode</string>
+    <string name="machines_theme_detail_dark">Always dark: %1$s</string>
+    <string name="machines_theme_detail_light">Always light: %1$s</string>
     <!-- Stay connected: a row that toggles in place; the second line says whether its notification shows. -->
     <string name="machines_stay_connected">Stay connected</string>
     <string name="machines_stay_connected_off">Keeps the connection open in the background</string>
@@ -390,4 +395,14 @@
     <string name="setup_command_title">kudde setup command</string>
     <!-- The multi-select question card's footer: how many options are ticked (chat-questions, approved 2026-11-25). -->
     <string name="chat_question_selected">%1$d selected</string>
+    <!-- The Theme screen (theme-pairs, design "Texts", approved 2026-11-20; renders 28 and 29). -->
+    <string name="theme_title">Theme</string>
+    <string name="theme_appearance">Appearance</string>
+    <string name="theme_follow_phone">Follow the phone</string>
+    <string name="theme_always_dark">Always dark</string>
+    <string name="theme_always_light">Always light</string>
+    <string name="theme_in_dark_mode">In dark mode</string>
+    <string name="theme_in_light_mode">In light mode</string>
+    <string name="theme_line_desk">These are the herdr desk app\'s themes. The terminal, the lists and the chat all take the theme.</string>
+    <string name="theme_line_second_step">graphite, ink, moss, atom-one-dark and paper are the herdr desk app\'s themes; the others are well-known terminal themes. The terminal, the lists and the chat all take the theme.</string>
 </resources>

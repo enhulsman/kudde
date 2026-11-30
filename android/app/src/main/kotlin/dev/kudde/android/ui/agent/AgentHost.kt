@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,6 +37,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.kudde.android.KuddeApp
 import dev.kudde.android.R
 import dev.kudde.android.ui.theme.KuddeLayout
+import dev.kudde.android.ui.theme.KuddeTheme
+import dev.kudde.android.ui.terminal.terminalTheme
 import dev.kudde.android.ui.theme.KuddeType
 import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.agents.AgentsHome
@@ -80,6 +83,7 @@ fun AgentHost(
         // Chat creation still follows the hub, independently of terminal generations.
         val chat = rememberChatVisit(app, key, ports::openChat)
         val revision = remember(key) { mutableIntStateOf(0) }
+        val theme = KuddeTheme.colors.terminalTheme()
         val keeper = remember(key) {
             AgentKeeper(
                 key, ports, context.mainExecutor, chat,
@@ -88,13 +92,15 @@ fun AgentHost(
                 estimate = estimate,
                 lastPhoneGrid = { app.lastPhoneGrid },
                 rememberPhoneGrid = { app.lastPhoneGrid = it },
+                initialTheme = theme,
                 changed = { revision.intValue++ },
             )
         }
         keeper.chat = chat
         val reopen = keeper.reopen
         val generation = reopen.generation
-        val current = keeper.generation(ports.now())
+        val current = keeper.generation(ports.now(), theme)
+        SideEffect { keeper.setTheme(theme) }
         val session = current.session
         val opener = current.opener
         val screen = keeper.screen
