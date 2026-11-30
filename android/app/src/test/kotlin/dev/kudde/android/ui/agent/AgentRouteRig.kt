@@ -20,6 +20,7 @@ import dev.kudde.android.ui.spaces.SpacesFixtures
 import dev.kudde.android.ui.terminal.FrameCipher
 import dev.kudde.android.ui.terminal.TerminalCache
 import dev.kudde.android.ui.terminal.FakeTerminalView
+import dev.kudde.android.ui.terminal.FCell
 import dev.kudde.android.ui.terminal.cellsOf
 import dev.kudde.android.ui.terminal.frameOf
 import java.io.File
@@ -224,11 +225,17 @@ class FakeAgentPorts : AgentPorts {
         var offset = 0
         var theme = initialTheme
         var phase = if (lead) TermPhase.Typing else TermPhase.Watching
+        var markScrollback = false
 
         fun paint(text: String = "terminal output") {
+            val content = mutableMapOf(0 to cellsOf(text))
+            if (markScrollback && rows.toInt() > 1) {
+                // A cell colour encodes the scrollback position in the displayed frame.
+                content[1] = listOf(FCell(bg = 0x456700 or offset))
+            }
             listener.onState(TermState(phase, cols, rows))
             listener.onFrame(frameOf(
-                cols.toInt(), rows.toInt(), mapOf(0 to cellsOf(text)),
+                cols.toInt(), rows.toInt(), content,
                 fg = theme?.fg?.toInt() ?: 0xd2d4d9, bg = theme?.bg?.toInt() ?: 0x17191d,
                 live = offset == 0, total = rows.toInt() + 120, offset = 120 - offset,
             ))
@@ -246,6 +253,8 @@ class FakeAgentPorts : AgentPorts {
     }
 
     val opens = mutableListOf<Open>()
+    var paintOnThemeChange = true
+    var markScrollback = false
     val chats = mutableMapOf<AgentKey, FakeAgentChat>()
     val changes = mutableListOf<AgentKey>()
     var clock: () -> Long = SystemClock::uptimeMillis
@@ -254,13 +263,14 @@ class FakeAgentPorts : AgentPorts {
 
     override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: uniffi.kudde_mobile.TerminalTheme?): TerminalViewInterface {
         val opened = Open(key, cols, rows, lead, listener, theme)
+        opened.markScrollback = markScrollback
         opens += opened
         opened.paint()
         return object : TerminalViewInterface by opened.view, AutoCloseable {
             override fun setTheme(theme: uniffi.kudde_mobile.TerminalTheme) {
                 opened.view.setTheme(theme)
                 opened.theme = theme
-                opened.paint("scrollback ${opened.offset}")
+                if (paintOnThemeChange) opened.paint("scrollback ${opened.offset}")
             }
 
             override fun scroll(rows: Int) {
