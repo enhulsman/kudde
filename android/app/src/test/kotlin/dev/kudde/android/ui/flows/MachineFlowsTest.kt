@@ -29,6 +29,17 @@ import uniffi.kudde_mobile.ReachKind
 // changed key offers no way to trust the new key, only forgetting the old one
 // behind a second confirm.
 class MachineFlowsTest {
+    @Test
+    fun theThemeRowOpensTheThemeScreenAndBackReturnsToMachines() {
+        flows.openMachines()
+        flows.actions(MachinesActions.Preview).onTheme()
+        assertEquals(Screen.Theme, flows.screen)
+        assertNull(flows.machine)
+        assertTrue(flows.back())
+        assertEquals(Screen.Machines, flows.screen)
+        assertTrue(hub.calls.isEmpty())
+    }
+
     private val hub = FakeHub()
     private lateinit var listener: HubListener
     private val hubHost = HubHost(createHub = { listener = it; hub }, mainExecutor = Executor { it.run() })

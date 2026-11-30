@@ -217,16 +217,19 @@ class FakeAgentPorts : AgentPorts {
         val rows: UShort,
         val lead: Boolean,
         val listener: TerminalListener,
+        val initialTheme: uniffi.kudde_mobile.TerminalTheme?,
         val view: FakeTerminalView = FakeTerminalView(),
     ) {
         /** Rows back from live; the wire offset is the first row in the whole history. */
         var offset = 0
+        var theme = initialTheme
         var phase = if (lead) TermPhase.Typing else TermPhase.Watching
 
         fun paint(text: String = "terminal output") {
             listener.onState(TermState(phase, cols, rows))
             listener.onFrame(frameOf(
                 cols.toInt(), rows.toInt(), mapOf(0 to cellsOf(text)),
+                fg = theme?.fg?.toInt() ?: 0xd2d4d9, bg = theme?.bg?.toInt() ?: 0x17191d,
                 live = offset == 0, total = rows.toInt() + 120, offset = 120 - offset,
             ))
         }
@@ -249,11 +252,17 @@ class FakeAgentPorts : AgentPorts {
     override fun now(): Long = clock()
     fun chat(key: AgentKey) = chats.getOrPut(key) { FakeAgentChat(io) }
 
-    override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener): TerminalViewInterface {
-        val opened = Open(key, cols, rows, lead, listener)
+    override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: uniffi.kudde_mobile.TerminalTheme?): TerminalViewInterface {
+        val opened = Open(key, cols, rows, lead, listener, theme)
         opens += opened
         opened.paint()
         return object : TerminalViewInterface by opened.view, AutoCloseable {
+            override fun setTheme(theme: uniffi.kudde_mobile.TerminalTheme) {
+                opened.view.setTheme(theme)
+                opened.theme = theme
+                opened.paint("scrollback ${opened.offset}")
+            }
+
             override fun scroll(rows: Int) {
                 opened.view.scroll(rows)
                 opened.offset = (opened.offset - rows).coerceIn(0, 120)

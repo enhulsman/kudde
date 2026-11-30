@@ -277,6 +277,7 @@ class FakeHub : HubInterface {
         phoneRows: UShort,
         atPhoneSize: Boolean,
         listener: TerminalListener,
+        theme: uniffi.kudde_mobile.TerminalTheme?,
     ): TerminalView = error("FakeHub does not open terminals")
     val updates = mutableListOf<List<String>>()
     override fun updateMachine(name: String, host: String, port: UShort, user: String) {
