@@ -42,10 +42,13 @@ class ThemeNightModeTest {
     fun eachChoiceMapsToItsNightMode() {
         adapter.start()
         setting.setAppearance(Appearance.Dark)
+        setting.awaitThemeSaves()
         assertEquals(UiModeManager.MODE_NIGHT_YES, platform.applied.last())
         setting.setAppearance(Appearance.Light)
+        setting.awaitThemeSaves()
         assertEquals(UiModeManager.MODE_NIGHT_NO, platform.applied.last())
         setting.setAppearance(Appearance.System)
+        setting.awaitThemeSaves()
         assertEquals(UiModeManager.MODE_NIGHT_AUTO, platform.applied.last())
         assertEquals(Appearance.System, setting.appearance.value)
     }
@@ -68,6 +71,7 @@ class ThemeNightModeTest {
         adapter.start()
         setting.setAppearance(Appearance.Light)
         setting.setAppearance(Appearance.System)
+        setting.awaitThemeSaves()
         assertEquals(
             listOf(UiModeManager.MODE_NIGHT_AUTO, UiModeManager.MODE_NIGHT_NO, UiModeManager.MODE_NIGHT_AUTO),
             platform.applied,
@@ -81,8 +85,10 @@ class ThemeNightModeTest {
         adapter.start()
         assertEquals(null, prefs.getString(ThemeSetting.KEY_APPEARANCE, null))
         setting.setAppearance(Appearance.Light)
+        setting.awaitThemeSaves()
         assertEquals(Appearance.Light, ThemeSetting(prefs).appearance.value)
         setting.setAppearance(Appearance.System)
+        setting.awaitThemeSaves()
         assertEquals(Appearance.System, ThemeSetting(prefs).appearance.value)
     }
 
@@ -93,6 +99,7 @@ class ThemeNightModeTest {
         setting.setAppearance(Appearance.Dark)
         setting.setAppearance(Appearance.System)
         setting.setAppearance(Appearance.Light)
+        setting.awaitThemeSaves()
         assertEquals(listOf("dark", "system", "light"), platform.storedAtApply.drop(1))
     }
 
@@ -114,6 +121,7 @@ class ThemeNightModeTest {
         assertEquals(UiModeManager.MODE_NIGHT_AUTO, shadowOf(manager).applicationNightMode)
         val kudde = app as dev.kudde.android.KuddeApp
         kudde.theme.setAppearance(Appearance.Dark)
+        kudde.theme.awaitThemeSaves()
         assertEquals(UiModeManager.MODE_NIGHT_YES, shadowOf(manager).applicationNightMode)
     }
 }

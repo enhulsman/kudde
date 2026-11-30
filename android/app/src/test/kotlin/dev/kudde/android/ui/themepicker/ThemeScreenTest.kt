@@ -14,6 +14,7 @@ import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.OfferedThemes
 import dev.kudde.android.ui.theme.ThemeName
 import dev.kudde.android.ui.theme.ThemeSetting
+import dev.kudde.android.ui.theme.awaitThemeSaves
 import dev.kudde.android.ui.theme.themeLists
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -101,16 +102,22 @@ class ThemeScreenTest {
         val screen = open(setting, phoneDark = true)
         assertEquals(ThemeName.Graphite, showing)
         screen.click("moss")
+        setting.awaitThemeSaves()
+        screen.settle()
         assertEquals(ThemeName.Moss, showing)
         assertEquals(ThemeName.Moss, setting.dark.value)
         assertEquals("moss", prefs.getString(ThemeSetting.KEY_DARK, null))
         assertEquals(true, screen.node("moss").selected)
         assertEquals(false, screen.node("graphite").selected)
         screen.click("atom-one-dark")
+        setting.awaitThemeSaves()
+        screen.settle()
         assertEquals(ThemeName.AtomOneDark, showing)
         assertEquals(true, screen.node("atom-one-dark").selected)
         // An appearance applies at once too.
         screen.click("Always light")
+        setting.awaitThemeSaves()
+        screen.settle()
         assertEquals(Appearance.Light, setting.appearance.value)
         assertEquals("light", prefs.getString(ThemeSetting.KEY_APPEARANCE, null))
         assertEquals(ThemeName.Paper, showing)
@@ -126,6 +133,8 @@ class ThemeScreenTest {
         val screen = open(setting, phoneDark = false)
         assertEquals(ThemeName.Paper, showing)
         screen.click("ink")
+        setting.awaitThemeSaves()
+        screen.settle()
         assertEquals(ThemeName.Paper, showing)
         assertEquals(ThemeName.Ink, setting.dark.value)
         assertEquals(true, screen.node("ink").selected)
@@ -151,6 +160,7 @@ class ThemeScreenTest {
     fun reachingTheLightList() {
         val setting = ThemeSetting(prefs)
         setting.pick(ThemeName.AtomOneLight)
+        setting.awaitThemeSaves()
         val screen = open(setting, phoneDark = false)
         val dp = app.resources.displayMetrics.density
         // It opens at its top: the title is in the top bar, the light list is below the fold.

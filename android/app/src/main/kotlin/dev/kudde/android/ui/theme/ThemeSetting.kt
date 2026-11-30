@@ -3,11 +3,14 @@ package dev.kudde.android.ui.theme
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Resources
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import dev.kudde.android.R
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,6 +90,9 @@ class ThemeSetting(
     private val lightState = MutableStateFlow(readTheme(KEY_LIGHT, dark = false))
     private val appearanceState = MutableStateFlow(readAppearance())
     private val appearanceListeners = mutableListOf<(Appearance) -> Unit>()
+    private val mainHandler = Handler.createAsync(Looper.getMainLooper())
+    private val pendingSaves = ArrayDeque<() -> Unit>()
+    internal val hasPendingSaves: Boolean get() = pendingSaves.isNotEmpty()
 
     val dark: StateFlow<ThemeName> = darkState.asStateFlow()
     val light: StateFlow<ThemeName> = lightState.asStateFlow()
@@ -96,14 +102,53 @@ class ThemeSetting(
     fun pick(theme: ThemeName) {
         if (theme !in offered) return
         val (key, state) = if (theme.isDark) KEY_DARK to darkState else KEY_LIGHT to lightState
-        if (prefs.edit().putString(key, theme.tokenKey).commit()) state.value = theme
+        save(key, theme.tokenKey) { state.value = theme }
     }
 
-    /** Stores [choice] first (synchronously), then tells the listeners (the night-mode adapter). */
+    /** Stores [choice] off main, then tells the listeners (the night-mode adapter). */
     fun setAppearance(choice: Appearance) {
-        if (!prefs.edit().putString(KEY_APPEARANCE, choice.stored).commit()) return
-        appearanceState.value = choice
-        appearanceListeners.toList().forEach { it(choice) }
+        save(KEY_APPEARANCE, choice.stored) {
+            appearanceState.value = choice
+            appearanceListeners.toList().forEach { it(choice) }
+        }
+    }
+
+    private fun save(key: String, value: String, publish: () -> Unit) {
+        pendingSaves.addLast {
+            saveExecutor.execute {
+                val saved = commitChoice(key, value)
+                mainHandler.post {
+                    if (saved) publish()
+                    pendingSaves.removeFirst()
+                    pendingSaves.firstOrNull()?.invoke()
+                }
+            }
+        }
+        // Finish publishing each result before the next write can change the stored choice.
+        if (pendingSaves.size == 1) pendingSaves.first().invoke()
+    }
+
+    private fun commitChoice(key: String, value: String): Boolean {
+        val previous = prefs.all[key]
+        if (prefs.edit().putString(key, value).commit()) return true
+
+        // commit updates the cache even on disk failure. Restore the raw entry
+        // before a later save can persist the rejected value.
+        val rollback = prefs.edit()
+        when (previous) {
+            null -> rollback.remove(key)
+            is String -> rollback.putString(key, previous)
+            is Int -> rollback.putInt(key, previous)
+            is Long -> rollback.putLong(key, previous)
+            is Float -> rollback.putFloat(key, previous)
+            is Boolean -> rollback.putBoolean(key, previous)
+            is Set<*> -> {
+                @Suppress("UNCHECKED_CAST")
+                rollback.putStringSet(key, previous as Set<String>)
+            }
+        }
+        rollback.commit()
+        return false
     }
 
     fun addAppearanceListener(listener: (Appearance) -> Unit) {
@@ -132,6 +177,10 @@ class ThemeSetting(
     }
 
     companion object {
+        internal val saveExecutor = Executors.newSingleThreadExecutor {
+            Thread(it, "theme-settings").apply { isDaemon = true }
+        }
+
         const val FILE = ContrastSetting.FILE
         const val KEY_DARK = "theme_dark"
         const val KEY_LIGHT = "theme_light"

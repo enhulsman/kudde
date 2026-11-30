@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import dev.kudde.android.testing.KuddeTestRunner
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +26,119 @@ class ThemeSettingTest {
     private fun prefs(): SharedPreferences = app.getSharedPreferences(ThemeSetting.FILE, Context.MODE_PRIVATE)
 
     private fun fresh() = ThemeSetting(prefs())
+
+    private class CachedPreferences(private val memory: SharedPreferences) : SharedPreferences by memory {
+        data class Write(val values: Map<String, *>, val onMain: Boolean)
+
+        var diskWritable = true
+        var disk: Map<String, *> = emptyMap<String, Any>()
+            private set
+        val writes = mutableListOf<Write>()
+
+        override fun edit(): SharedPreferences.Editor {
+            val pending = memory.edit()
+            return object : SharedPreferences.Editor by pending {
+                override fun putString(key: String?, value: String?): SharedPreferences.Editor =
+                    also { pending.putString(key, value) }
+
+                override fun commit(): Boolean {
+                    pending.apply()
+                    val snapshot = memory.all
+                    writes += Write(snapshot, Looper.myLooper() == Looper.getMainLooper())
+                    if (diskWritable) disk = snapshot
+                    return diskWritable
+                }
+            }
+        }
+
+        fun reopen() = ThemeSetting(object : SharedPreferences by this {
+            override fun getString(key: String?, defValue: String?): String? =
+                (disk[key] as String?) ?: defValue
+        })
+    }
+
+    private fun cachedPrefs() =
+        CachedPreferences(app.getSharedPreferences("cache-test", Context.MODE_PRIVATE))
+
+
+    @Test
+    fun rejectedChoicesDoNotReachDiskOnAnUnrelatedSave() {
+        val prefs = cachedPrefs()
+        prefs.edit().putString(ThemeSetting.KEY_APPEARANCE, Appearance.Light.stored).commit()
+        prefs.edit().putString(ThemeSetting.KEY_DARK, ThemeName.Ink.tokenKey).commit()
+        prefs.edit().also { it.putInt(ThemeSetting.KEY_LIGHT, 7) }.commit()
+        val setting = ThemeSetting(prefs)
+        prefs.diskWritable = false
+
+        setting.setAppearance(Appearance.Dark)
+        setting.pick(ThemeName.Moss)
+        setting.pick(ThemeName.AtomOneLight)
+        setting.awaitThemeSaves()
+
+        prefs.diskWritable = true
+        assertTrue(prefs.edit().putString(ContrastSetting.KEY, "higher").commit())
+        val reopened = prefs.reopen()
+        assertEquals(Appearance.Light, reopened.appearance.value)
+        assertEquals(ThemeName.Ink, reopened.dark.value)
+        assertEquals(7, prefs.disk[ThemeSetting.KEY_LIGHT])
+        assertEquals(ThemeName.Paper, reopened.light.value)
+    }
+
+    @Test
+    fun rejectedChoicesRestoreAbsentKeys() {
+        val prefs = cachedPrefs()
+        val setting = ThemeSetting(prefs)
+        prefs.diskWritable = false
+
+        setting.setAppearance(Appearance.Dark)
+        setting.pick(ThemeName.Moss)
+        setting.awaitThemeSaves()
+
+        prefs.diskWritable = true
+        assertTrue(prefs.edit().putString(ContrastSetting.KEY, "higher").commit())
+        assertFalse("rejected Appearance key reached disk", ThemeSetting.KEY_APPEARANCE in prefs.disk)
+        assertFalse("rejected theme key reached disk", ThemeSetting.KEY_DARK in prefs.disk)
+        assertEquals(Appearance.System, prefs.reopen().appearance.value)
+        assertEquals(ThemeName.Graphite, prefs.reopen().dark.value)
+    }
+
+    @Test
+    fun quickTapsWriteAndPublishInOrder() {
+        val prefs = cachedPrefs()
+        val setting = ThemeSetting(prefs)
+        val notifications = mutableListOf<Appearance>()
+        setting.addAppearanceListener {
+            assertEquals(Looper.getMainLooper(), Looper.myLooper())
+            assertEquals(it, setting.appearance.value)
+            assertEquals("published before save", it.stored, prefs.disk[ThemeSetting.KEY_APPEARANCE])
+            notifications += it
+        }
+
+        setting.setAppearance(Appearance.Dark)
+        setting.setAppearance(Appearance.Light)
+
+        assertEquals("published before the main looper ran", Appearance.System, setting.appearance.value)
+        setting.awaitThemeSaves()
+        assertEquals(listOf("dark", "light"), prefs.writes.map { it.values[ThemeSetting.KEY_APPEARANCE] })
+        assertEquals(listOf(Appearance.Dark, Appearance.Light), notifications)
+        assertEquals(Appearance.Light, prefs.reopen().appearance.value)
+    }
+
+    @Test
+    fun choiceWritesRunOffMain() {
+        val prefs = cachedPrefs()
+        val setting = ThemeSetting(prefs)
+
+        setting.pick(ThemeName.Ink)
+        setting.setAppearance(Appearance.Dark)
+        setting.awaitThemeSaves()
+
+        assertEquals(listOf(false, false), prefs.writes.map { it.onMain })
+        assertEquals(ThemeName.Ink, setting.dark.value)
+        assertEquals(Appearance.Dark, setting.appearance.value)
+        assertEquals(ThemeName.Ink, prefs.reopen().dark.value)
+        assertEquals(Appearance.Dark, prefs.reopen().appearance.value)
+    }
 
     private fun failingWrites(backing: SharedPreferences): SharedPreferences = object : SharedPreferences by backing {
         override fun edit(): SharedPreferences.Editor {
@@ -45,11 +159,13 @@ class ThemeSettingTest {
     fun aFailedAppearanceWriteKeepsTheChoiceAndDoesNotNotifyListeners() {
         val saved = fresh()
         saved.setAppearance(Appearance.Light)
+        saved.awaitThemeSaves()
         val setting = ThemeSetting(failingWrites(prefs()))
         val notifications = mutableListOf<Appearance>()
         setting.addAppearanceListener { notifications += it }
 
         setting.setAppearance(Appearance.Dark)
+        setting.awaitThemeSaves()
 
         assertEquals(Appearance.Light, setting.appearance.value)
         assertEquals(Appearance.Light, fresh().appearance.value)
@@ -58,10 +174,14 @@ class ThemeSettingTest {
 
     @Test
     fun aFailedThemeWriteKeepsTheSavedTheme() {
-        fresh().pick(ThemeName.Ink)
+        fresh().apply {
+            pick(ThemeName.Ink)
+            awaitThemeSaves()
+        }
         val setting = ThemeSetting(failingWrites(prefs()))
 
         setting.pick(ThemeName.Moss)
+        setting.awaitThemeSaves()
 
         assertEquals(ThemeName.Ink, setting.dark.value)
         assertEquals(ThemeName.Ink, fresh().dark.value)
@@ -80,10 +200,16 @@ class ThemeSettingTest {
     // Scenario "Choosing moss for dark mode": kept after a restart.
     @Test
     fun aStoredChoiceSurvivesANewInstance() {
-        fresh().pick(ThemeName.Moss)
+        fresh().apply {
+            pick(ThemeName.Moss)
+            awaitThemeSaves()
+        }
         assertEquals(ThemeName.Moss, fresh().dark.value)
         assertEquals(ThemeName.Paper, fresh().light.value)
-        fresh().pick(ThemeName.Ink)
+        fresh().apply {
+            pick(ThemeName.Ink)
+            awaitThemeSaves()
+        }
         assertEquals(ThemeName.Ink, ThemeSetting.open(app).dark.value)
     }
 
@@ -91,9 +217,11 @@ class ThemeSettingTest {
     fun aPickGoesToItsOwnModesHalf() {
         val setting = fresh()
         setting.pick(ThemeName.AtomOneDark)
+        setting.awaitThemeSaves()
         assertEquals(ThemeName.AtomOneDark, setting.dark.value)
         assertEquals(ThemeName.Paper, setting.light.value)
         setting.pick(ThemeName.Paper)
+        setting.awaitThemeSaves()
         assertEquals(ThemeName.AtomOneDark, setting.dark.value)
         assertEquals(ThemeName.Paper, setting.light.value)
     }
@@ -109,6 +237,7 @@ class ThemeSettingTest {
         assertEquals(ThemeName.Paper, setting.light.value)
         assertEquals("nord", prefs().getString(ThemeSetting.KEY_DARK, null))
         setting.pick(ThemeName.Ink)
+        setting.awaitThemeSaves()
         assertEquals("ink", prefs().getString(ThemeSetting.KEY_DARK, null))
         // A name no version has reads as the default with every theme on offer too.
         prefs().edit().putString(ThemeSetting.KEY_DARK, "midnight").commit()
@@ -122,6 +251,7 @@ class ThemeSettingTest {
         assertEquals(ThemeName.Graphite, ThemeSetting(prefs(), offered = listOf(ThemeName.Graphite, ThemeName.Paper)).dark.value)
         val narrow = ThemeSetting(prefs(), offered = listOf(ThemeName.Graphite, ThemeName.Paper))
         narrow.pick(ThemeName.Ink)
+        narrow.awaitThemeSaves()
         assertEquals(ThemeName.Graphite, narrow.dark.value)
         assertEquals("moss", prefs().getString(ThemeSetting.KEY_DARK, null))
     }
@@ -147,7 +277,9 @@ class ThemeSettingTest {
         assertEquals(ThemeName.Paper, setting.light.value)
         assertEquals(Appearance.System, setting.appearance.value)
         setting.pick(ThemeName.Moss)
+        setting.awaitThemeSaves()
         setting.setAppearance(Appearance.Dark)
+        setting.awaitThemeSaves()
         assertEquals(ThemeName.Moss, fresh().dark.value)
         assertEquals(Appearance.Dark, fresh().appearance.value)
     }
@@ -178,6 +310,7 @@ class ThemeSettingTest {
                 val setting = fresh()
                 NightModeAdapter(platform, setting).start()
                 setting.setAppearance(choice)
+                setting.awaitThemeSaves()
                 assertEquals(choice.stored, prefs().getString(ThemeSetting.KEY_APPEARANCE, null))
                 // A new process: a new instance and adapter over the same file.
                 val reopened = ThemeSetting.open(app)
@@ -264,6 +397,7 @@ class ThemeSettingTest {
         val theme = ThemeSetting.open(app)
         assertEquals(ThemeName.Paper, themed(contrast, theme, phoneDark = false).name)
         theme.pick(ThemeName.Ink)
+        theme.awaitThemeSaves()
         assertEquals(ThemeName.Paper, themed(contrast, theme, phoneDark = false).name)
         assertEquals(ThemeName.Ink, themed(contrast, theme, phoneDark = true).name)
         contrast.toggle()
@@ -277,12 +411,16 @@ class ThemeSettingTest {
         val contrast = ContrastSetting.open(app)
         val theme = ThemeSetting.open(app)
         theme.pick(ThemeName.Moss)
+        theme.awaitThemeSaves()
         theme.setAppearance(Appearance.Dark)
+        theme.awaitThemeSaves()
         assertEquals(ThemeName.Moss, themed(contrast, theme, phoneDark = false).name)
         assertEquals(ThemeName.Moss, themed(contrast, theme, phoneDark = true).name)
         theme.setAppearance(Appearance.Light)
+        theme.awaitThemeSaves()
         assertEquals(ThemeName.Paper, themed(contrast, theme, phoneDark = true).name)
         theme.setAppearance(Appearance.System)
+        theme.awaitThemeSaves()
         assertEquals(ThemeName.Moss, themed(contrast, theme, phoneDark = true).name)
         assertEquals(ThemeName.Paper, themed(contrast, theme, phoneDark = false).name)
     }

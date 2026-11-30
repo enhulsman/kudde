@@ -16,6 +16,7 @@ import dev.kudde.android.ui.theme.Appearance
 import dev.kudde.android.ui.theme.NightModeAdapter
 import dev.kudde.android.ui.theme.NightModePlatform
 import dev.kudde.android.ui.theme.ThemeSetting
+import dev.kudde.android.ui.theme.awaitThemeSaves
 import dev.kudde.android.ui.theme.followAppMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -99,6 +100,7 @@ class MainActivityTest {
     fun leavingAlwaysLightOnADarkPhoneRestoresThePhoneModeAndFollowsLaterChanges() {
         val setting = ThemeSetting(prefs)
         setting.setAppearance(Appearance.Light)
+        setting.awaitThemeSaves()
         val controller = inPlaceActivity(night = false)
         try {
             val activity = controller.get()
@@ -112,7 +114,7 @@ class MainActivityTest {
             assertEquals(lightChrome, activity.lightBarAppearance())
 
             setting.setAppearance(Appearance.System)
-            idle()
+            setting.awaitThemeSaves()
             assertEquals(Configuration.UI_MODE_NIGHT_YES, activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)
             assertEquals(darkChrome, activity.lightBarAppearance())
 
@@ -134,6 +136,7 @@ class MainActivityTest {
     fun darkToLightThroughTheAppearanceChoice() {
         val setting = ThemeSetting(prefs)
         setting.setAppearance(Appearance.Dark)
+        setting.awaitThemeSaves()
         val controller = inPlaceActivity(night = false)
         val activity = controller.get()
         val platform = PlatformAnswering(phoneNight = false) { night -> controller.configurationChange(activity.withNight(night)) }
@@ -143,17 +146,17 @@ class MainActivityTest {
         assertEquals(darkChrome, activity.lightBarAppearance())
 
         setting.setAppearance(Appearance.Light)
-        idle()
+        setting.awaitThemeSaves()
         assertSame(activity, controller.get())
         assertEquals(listOf(UiModeManager.MODE_NIGHT_YES, UiModeManager.MODE_NIGHT_NO), platform.modes)
         assertEquals(lightChrome, activity.lightBarAppearance())
 
         // Back to following a light phone: light chrome stays, bars set again.
         setting.setAppearance(Appearance.System)
-        idle()
+        setting.awaitThemeSaves()
         assertEquals(lightChrome, activity.lightBarAppearance())
         setting.setAppearance(Appearance.Dark)
-        idle()
+        setting.awaitThemeSaves()
         assertEquals(darkChrome, activity.lightBarAppearance())
         controller.pause().stop().destroy()
     }
@@ -166,10 +169,12 @@ class MainActivityTest {
         val activity = controller.get()
         activity.followAppMode(setting)
         setting.setAppearance(Appearance.Dark)
+        setting.awaitThemeSaves()
         assertEquals(darkChrome, activity.lightBarAppearance())
         // A destroyed activity is no longer told.
         controller.pause().stop().destroy()
         setting.setAppearance(Appearance.Light)
+        setting.awaitThemeSaves()
     }
 }
 

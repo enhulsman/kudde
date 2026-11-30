@@ -34,6 +34,7 @@ import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.NightModeAdapter
 import dev.kudde.android.ui.theme.ThemeName
 import dev.kudde.android.ui.theme.ThemeSetting
+import dev.kudde.android.ui.theme.awaitThemeSaves
 import dev.kudde.android.ui.theme.followAppMode
 import dev.kudde.android.ui.theme.kuddeColors
 import dev.kudde.android.ui.themepicker.layout
@@ -81,6 +82,7 @@ class TerminalModeChangeTest {
     private fun changesMode(fromDark: Boolean, toDark: Boolean, selecting: Boolean = false) {
         val setting = ThemeSetting(prefs)
         setting.setAppearance(if (fromDark) Appearance.Dark else Appearance.System)
+        setting.awaitThemeSaves()
         val rig = AgentRouteRig()
         rig.install()
         try {
@@ -127,8 +129,12 @@ class TerminalModeChangeTest {
                 opened.view.calls.clear()
                 opened.view.themes.clear()
 
-                if (fromDark) setting.setAppearance(Appearance.Light)
-                else platform.changePhoneMode(toDark)
+                if (fromDark) {
+                    setting.setAppearance(Appearance.Light)
+                    setting.awaitThemeSaves()
+                } else {
+                    platform.changePhoneMode(toDark)
+                }
                 if (selecting) {
                     // Let the surrounding chrome recompose before the engine sends its recolour.
                     rig.frames()
