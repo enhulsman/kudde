@@ -26,6 +26,47 @@ class ThemeSettingTest {
 
     private fun fresh() = ThemeSetting(prefs())
 
+    private fun failingWrites(backing: SharedPreferences): SharedPreferences = object : SharedPreferences by backing {
+        override fun edit(): SharedPreferences.Editor {
+            val pending = backing.edit()
+            return object : SharedPreferences.Editor by pending {
+                override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                    pending.putString(key, value)
+                    return this
+                }
+
+                override fun commit() = false
+                override fun apply() = Unit
+            }
+        }
+    }
+
+    @Test
+    fun aFailedAppearanceWriteKeepsTheChoiceAndDoesNotNotifyListeners() {
+        val saved = fresh()
+        saved.setAppearance(Appearance.Light)
+        val setting = ThemeSetting(failingWrites(prefs()))
+        val notifications = mutableListOf<Appearance>()
+        setting.addAppearanceListener { notifications += it }
+
+        setting.setAppearance(Appearance.Dark)
+
+        assertEquals(Appearance.Light, setting.appearance.value)
+        assertEquals(Appearance.Light, fresh().appearance.value)
+        assertTrue(notifications.isEmpty())
+    }
+
+    @Test
+    fun aFailedThemeWriteKeepsTheSavedTheme() {
+        fresh().pick(ThemeName.Ink)
+        val setting = ThemeSetting(failingWrites(prefs()))
+
+        setting.pick(ThemeName.Moss)
+
+        assertEquals(ThemeName.Ink, setting.dark.value)
+        assertEquals(ThemeName.Ink, fresh().dark.value)
+    }
+
     // Scenario "A fresh install".
     @Test
     fun aFreshInstallIsGraphitePaperAndFollowsThePhone() {

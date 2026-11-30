@@ -96,13 +96,12 @@ class ThemeSetting(
     fun pick(theme: ThemeName) {
         if (theme !in offered) return
         val (key, state) = if (theme.isDark) KEY_DARK to darkState else KEY_LIGHT to lightState
-        prefs.edit().putString(key, theme.tokenKey).apply()
-        state.value = theme
+        if (prefs.edit().putString(key, theme.tokenKey).commit()) state.value = theme
     }
 
     /** Stores [choice] first (synchronously), then tells the listeners (the night-mode adapter). */
     fun setAppearance(choice: Appearance) {
-        prefs.edit().putString(KEY_APPEARANCE, choice.stored).commit()
+        if (!prefs.edit().putString(KEY_APPEARANCE, choice.stored).commit()) return
         appearanceState.value = choice
         appearanceListeners.toList().forEach { it(choice) }
     }
