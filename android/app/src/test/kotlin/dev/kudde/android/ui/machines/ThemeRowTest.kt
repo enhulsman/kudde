@@ -2,13 +2,19 @@ package dev.kudde.android.ui.machines
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.Density
+import dev.kudde.android.KuddeApp
 import dev.kudde.android.testing.KuddeTestRunner
+import dev.kudde.android.testing.nodeSaying
+import dev.kudde.android.ui.flows.MachineFlows
+import dev.kudde.android.ui.flows.Screen
 import dev.kudde.android.ui.theme.Appearance
 import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.ThemeName
 import dev.kudde.android.ui.theme.themeRowDetail
 import dev.kudde.android.ui.themepicker.ScreenProbe
+import dev.kudde.android.ui.themepicker.ThemeRoute
 import dev.kudde.android.ui.themepicker.clickable
 import dev.kudde.android.ui.themepicker.layout
 import dev.kudde.android.ui.themepicker.texts
@@ -58,11 +64,39 @@ class ThemeRowTest {
         val row = screen.merged().single { it.clickable && "Theme" in it.texts }
         assertEquals(listOf("Theme", "moss in dark mode, paper in light mode"), row.texts)
         assertTrue(row.boundsInRoot.height >= 48 * res.displayMetrics.density)
-        row.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
+        row.config[SemanticsActions.OnClick].action!!.invoke()
         assertEquals(1, opened)
         // Placed after Phone key, before the switches.
         val labels = screen.merged().filter { it.clickable }.mapNotNull { it.texts.firstOrNull() }
         assertEquals(labels.indexOf("Phone key") + 1, labels.indexOf("Theme"))
+    }
+
+    @Test
+    fun theMachinesRouteOpensThePickerAndBackReturnsToMachines() {
+        val app = RuntimeEnvironment.getApplication() as KuddeApp
+        val flows = MachineFlows(app.hubHost)
+        flows.openMachines()
+        val screen = ScreenProbe {
+            KuddeTheme(dark = true) {
+                when (flows.screen) {
+                    Screen.Machines -> MachinesRoute(app, flows, onBack = { flows.back() })
+                    Screen.Theme -> ThemeRoute(app.theme, onBack = { flows.back() })
+                    else -> error("Unexpected screen: ${flows.screen}")
+                }
+            }
+        }.also { probe = it }
+
+        fun themeRow() = screen.merged().single { it.clickable && it.texts.firstOrNull() == "Theme" }
+        assertTrue(themeRow().config[SemanticsActions.OnClick].action!!.invoke())
+        screen.settle()
+        screen.node("Appearance")
+        screen.node("Always light")
+
+        val back = checkNotNull(nodeSaying("Back"))
+        assertTrue(back.config[SemanticsActions.OnClick].action!!.invoke())
+        screen.settle()
+        screen.node("Machines")
+        assertTrue(themeRow().clickable)
     }
 
     // Scenario "Long names in the row".
