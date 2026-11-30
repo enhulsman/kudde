@@ -158,6 +158,69 @@ impl Terminal {
         Ok(t)
     }
 
+    /// Changes engine defaults, preserving program OSC overrides and the viewport.
+    pub fn set_theme(&mut self, fg: u32, bg: u32, ansi: &[u32]) -> Result<(), Failure> {
+        self.set_theme_with(fg, bg, ansi, |terminal, option, value| unsafe {
+            ffi::ghostty_terminal_set(terminal, option, value)
+        })
+    }
+
+    // A narrow call seam lets tests reject palette allocation while all other
+    // operations still go through the real engine.
+    fn set_theme_with(
+        &mut self,
+        fg: u32,
+        bg: u32,
+        ansi: &[u32],
+        mut set: impl FnMut(ffi::Terminal, i32, *const c_void) -> ffi::GhosttyResult,
+    ) -> Result<(), Failure> {
+        if ansi.len() != 16 {
+            return Err(Failure {
+                call: "Terminal::set_theme (ansi must have 16 entries)",
+                code: -2,
+            });
+        }
+        let rgb = |word: u32| ffi::ColorRgb {
+            r: (word >> 16) as u8,
+            g: (word >> 8) as u8,
+            b: word as u8,
+        };
+        let mut palette = [ffi::ColorRgb::default(); 256];
+        // Read defaults, not effective colours: OSC overrides belong to the program.
+        check("ghostty_terminal_get (default palette)", unsafe {
+            ffi::ghostty_terminal_get(
+                self.terminal,
+                ffi::GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT,
+                palette.as_mut_ptr().cast(),
+            )
+        })?;
+        for (slot, color) in palette.iter_mut().zip(ansi) {
+            *slot = rgb(*color);
+        }
+        let foreground = rgb(fg);
+        let background = rgb(bg);
+        // At the pinned engine version, only the palette setter allocates.
+        // It allocates before mutation; the following RGB setters cannot fail.
+        for (option, value) in [
+            (ffi::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette.as_ptr()),
+            (
+                ffi::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
+                &foreground as *const ffi::ColorRgb,
+            ),
+            (
+                ffi::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
+                &background as *const ffi::ColorRgb,
+            ),
+        ] {
+            check(
+                "ghostty_terminal_set",
+                set(self.terminal, option, value.cast()),
+            )?;
+        }
+        self.force_full = true;
+        Ok(())
+    }
+
     /// Feeds program output to the terminal. Any split of the stream is fine.
     pub fn write(&mut self, bytes: &[u8]) {
         unsafe { ffi::ghostty_terminal_vt_write(self.terminal, bytes.as_ptr(), bytes.len()) }
