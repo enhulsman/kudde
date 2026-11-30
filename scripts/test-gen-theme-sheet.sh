@@ -37,6 +37,7 @@ fresh
 run >/dev/null 2>&1 || fail "write: the generator exits non-zero"
 run --check >/dev/null 2>&1 || fail "write then check: --check fails right after writing"
 sheet="$scratch/root/design/renders/themes.html"
+grep -Fq '>website</span>$ git status --short' "$sheet" || fail "prompt: expected website as the working directory"
 
 # Read one panel at a time so a neighbouring theme cannot satisfy a check.
 panel() {

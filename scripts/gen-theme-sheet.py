@@ -245,7 +245,7 @@ def terminal_block():
     cells = [f'<span class="cell" style="color:var(--a{i})">{i:>2}</span>' for i in range(16)]
     blocks = "".join(f'<i style="background:var(--a{i})"></i>' for i in range(16))
     lines = [
-        '<span style="color:var(--a2)">dev@workstation</span>:<span style="color:var(--a4)">~/src/website</span>$ git status --short',
+        '<span style="color:var(--a2)">dev@workstation</span>:<span style="color:var(--a4)">website</span>$ git status --short',
         '<span style="color:var(--a1)"> M</span> src/components/DocsNav.astro',
         '<span style="color:var(--a2)">A </span> tests/docs-nav.test.ts',
         '<span class="sel">selected text in the terminal</span> and the rest',
