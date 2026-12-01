@@ -6,6 +6,8 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.semantics.getOrNull
 import dev.kudde.android.testing.BoundedFrames
 import dev.kudde.android.testing.KuddeTestRunner
 import dev.kudde.android.testing.PopupSafeClock
@@ -13,8 +15,12 @@ import dev.kudde.android.testing.semanticsNodes
 import dev.kudde.android.testing.descriptions
 import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.agents.ProgramIcon
+import dev.kudde.android.ui.chat.ChatImageSource
+import dev.kudde.android.ui.chat.ChatScreen
+import dev.kudde.android.ui.chat.ChatState
 import dev.kudde.android.ui.theme.KuddeTheme
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,9 +59,23 @@ class TitleBarFadeTest {
         BoundedFrames.drain()
     }
 
-    private fun showBar() {
+    private var inChat by mutableStateOf(false)
+
+    private fun showBarIn(chat: Boolean) {
+        inChat = chat
+        val images = object : ChatImageSource {
+            override fun cached(key: String): ImageBitmap? = null
+            override suspend fun load(key: String): ImageBitmap? = null
+        }
         controller.get().setContent {
-            KuddeTheme(dark = true) { TitleBar(shown, actions, subject = subject) }
+            KuddeTheme(dark = true) {
+                if (inChat) {
+                    ChatScreen(shown, actions, null, ChatState(), images, { 0L },
+                        onTerminal = {}, onPick = {}, onSend = {}, animate = false, focusOther = false, subject = subject)
+                } else {
+                    TitleBar(shown, actions, subject = subject)
+                }
+            }
         }
         BoundedFrames.settle(minFrames = 2)
     }
@@ -63,34 +83,86 @@ class TitleBarFadeTest {
     // The title is one reader node, "name, line two" (design D9).
     private fun showing(name: String) = semanticsNodes().any { n -> n.descriptions().any { it.startsWith("$name, ") } }
 
+    private fun opacity(): Float = semanticsNodes().firstNotNullOf { it.config.getOrNull(TitleOpacity) }
+
+    private fun step(to: AgentKey, name: String) {
+        subject = to
+        shown = header(name)
+    }
+
     @Test
     fun aNewTitleOfTheSameTerminalShowsAtOnceWithoutAFade() {
-        showBar()
-        assertTrue(showing("⠋ build"))
-        // A spinner's frames, one after another, faster than the fade takes.
-        for (frame in listOf("⠙ build", "⠹ build", "⠸ build")) {
-            shown = header(frame)
-            BoundedFrames.step(2)
-            assertTrue("$frame shows the frame after it arrives", showing(frame))
+        for (chat in listOf(false, true)) {
+            showBarIn(chat)
+            shown = header("⠋ build")
+            BoundedFrames.settle(minFrames = 2)
+            // A spinner's frames, one after another, faster than the fade takes.
+            for (frame in listOf("⠙ build", "⠹ build", "⠸ build")) {
+                shown = header(frame)
+                repeat(2) {
+                    BoundedFrames.step(1)
+                    assertEquals("chat $chat, $frame: full strength every frame", 1f, opacity())
+                }
+                assertTrue("chat $chat: $frame shows the frame after it arrives", showing(frame))
+            }
         }
     }
 
     @Test
-    fun anotherTerminalStillFadesTheOldTitleOut() {
-        showBar()
-        subject = docs
-        shown = header("docs nav")
+    fun anotherTerminalFadesTheOldTitleOutThenShowsTheNewAtFullStrength() {
+        for (chat in listOf(false, true)) {
+            showBarIn(chat)
+            step(docs, "docs nav")
+            BoundedFrames.step(3)
+            // Mid-fade: the old title is the one fading out, partly.
+            assertTrue("chat $chat", showing("⠋ build"))
+            assertFalse("chat $chat", showing("docs nav"))
+            assertTrue("chat $chat: ${opacity()}", opacity() > 0f && opacity() < 1f)
+            // Once fading, the old title never returns to full strength.
+            repeat(FADE_FRAMES) {
+                BoundedFrames.step(1)
+                assertFalse("chat $chat: the old title back at full strength", showing("⠋ build") && opacity() == 1f)
+            }
+            assertTrue("chat $chat", showing("docs nav"))
+            assertEquals("chat $chat", 1f, opacity())
+            step(build, "⠋ build")
+            BoundedFrames.settle(minFrames = FADE_FRAMES)
+        }
+    }
+
+    @Test
+    fun aStepBackMidFadeReturnsToFullStrengthAtOnce() {
+        showBarIn(false)
+        step(docs, "docs nav")
+        BoundedFrames.step(3)
+        assertTrue(opacity() < 1f)
+        step(build, "⠋ build")
         BoundedFrames.step(2)
-        // Mid-fade: the old title is still the one fading out.
+        assertEquals(1f, opacity())
         assertTrue(showing("⠋ build"))
-        assertFalse(showing("docs nav"))
-        BoundedFrames.settle(minFrames = AgentMotionFrames)
-        assertTrue(showing("docs nav"))
-        assertFalse(showing("⠋ build"))
+    }
+
+    @Test
+    fun aSecondStepMidFadeEndsWithinOneFade() {
+        // Review 125: a step on to a third terminal mid-fade restarted a whole
+        // fade from where it was, so the first title stayed dim for longer.
+        showBarIn(false)
+        step(docs, "docs nav")
+        BoundedFrames.step(3)
+        val third = AgentKey("workstation", "t3")
+        step(third, "api tests")
+        // Within one fade of the first step (7 frames) plus a frame to start and one to
+        // compose the new title unseen.
+        repeat(8) { frame ->
+            BoundedFrames.step(1)
+            assertFalse("frame ${frame + 1}: the old title at full strength", showing("⠋ build") && opacity() == 1f)
+        }
+        assertTrue(showing("api tests"))
+        assertEquals(1f, opacity())
     }
 
     private companion object {
         // Enough frames to cover the 110 ms fade.
-        const val AgentMotionFrames = 12
+        const val FADE_FRAMES = 12
     }
 }

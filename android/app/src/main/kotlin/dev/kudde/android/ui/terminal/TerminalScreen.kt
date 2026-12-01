@@ -75,6 +75,7 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,6 +100,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -385,6 +387,9 @@ interface TerminalInputHandle {
  * out, the gauge gives way first, then the name ([titleBarFit]). Swipes step
  * through the open tab's panes and the agents that want you.
  */
+/** The title's opacity while it fades, for tests (issue 97). */
+internal val TitleOpacity = SemanticsPropertyKey<Float>("TitleOpacity")
+
 @Composable
 internal fun TitleBar(
     header: TerminalHeader,
@@ -412,8 +417,17 @@ internal fun TitleBar(
     SideEffect { if (!fading) heldHeader = header }
     val titleOpacity = remember { Animatable(1f) }
     LaunchedEffect(subject) {
-        if (subject != shownSubject && animationsOn(context)) titleOpacity.animateTo(0f, tween(AgentMotion.titleFadeMs))
+        val fades = subject != shownSubject && animationsOn(context)
+        if (fades) {
+            // A step on while the old title fades finishes that one fade in the time it has
+            // left, so the old title never stays dim longer than one fade (review 125).
+            val left = (AgentMotion.titleFadeMs * titleOpacity.value).toInt()
+            titleOpacity.animateTo(0f, tween(left))
+        }
         shownSubject = subject
+        // The new title composes unseen first: restoring the opacity in the same frame
+        // showed the old title at full strength for one frame.
+        if (fades) withFrameNanos { }
         // Also after a step back mid-fade, which leaves nothing to fade.
         titleOpacity.snapTo(1f)
     }
@@ -476,6 +490,8 @@ internal fun TitleBar(
     Row(
         Modifier
             .fillMaxWidth()
+            // Read by tests only (issue 97): no screen reader speaks a custom key.
+            .semantics { this[TitleOpacity] = titleOpacity.value }
             // Grows with large font sizes, so the place line is never cut (accessibility spec).
             .heightIn(min = KuddeLayout.terminalTitleHeight)
             .background(c.chrome)
