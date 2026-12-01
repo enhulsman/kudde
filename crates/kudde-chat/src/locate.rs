@@ -10,6 +10,8 @@
 //! - Codex holds its rollout file and a per-thread lock file open while it
 //!   runs; after /new it also keeps the old thread's files open, and /resume
 //!   touches the resumed thread's lock without writing to its rollout.
+//!   A rollout's first record identifies subagent threads, which are excluded
+//!   along with their locks.
 
 use serde_json::Value;
 
@@ -30,7 +32,15 @@ for q in $p $(pgrep -P $p 2>/dev/null); do
   for d in /proc/$q/fd/*; do
     t=$(readlink "$d" 2>/dev/null) || continue
     case $t in
-      */sessions/*/rollout-*.jsonl|*/thread-writer-locks/*.lock)
+      */sessions/*/rollout-*.jsonl)
+        echo "fd $(stat -c %Y "$t" 2>/dev/null || echo 0) $t"
+        h=$(head -n 1 "$t" 2>/dev/null)
+        case $h in
+          *'"source":{"subagent"'*) echo "rollout-meta subagent";;
+          *'}') echo "rollout-meta main";;
+          *) echo "rollout-meta partial";;
+        esac;;
+      */thread-writer-locks/*.lock)
         echo "fd $(stat -c %Y "$t" 2>/dev/null || echo 0) $t";;
     esac
   done
@@ -51,7 +61,9 @@ pub struct Probe {
 
 pub fn parse_probe(out: &str) -> Probe {
     let mut p = Probe::default();
-    for line in out.lines() {
+    let mut excluded_threads = Vec::new();
+    let mut lines = out.lines().peekable();
+    while let Some(line) = lines.next() {
         let (k, v) = line.split_once(' ').unwrap_or((line, ""));
         match k {
             "name" => p.name = v.trim().to_owned(),
@@ -63,6 +75,17 @@ pub fn parse_probe(out: &str) -> Probe {
                     .split_once(' ')
                     .filter(|(_, p)| p.ends_with(".jsonl") || p.ends_with(".lock"))
                 {
+                    if path.ends_with(".jsonl")
+                        && let Some(meta) =
+                            lines.peek().and_then(|s| s.strip_prefix("rollout-meta "))
+                    {
+                        lines.next();
+                        if let Some(id) = thread_id(path)
+                            && !eligible_rollout(meta)
+                        {
+                            excluded_threads.push(id);
+                        }
+                    }
                     let entry = (path.to_owned(), m.parse().unwrap_or(0));
                     if !p.codex_open.contains(&entry) {
                         p.codex_open.push(entry);
@@ -72,7 +95,17 @@ pub fn parse_probe(out: &str) -> Probe {
             _ => {}
         }
     }
+    // Drop the whole thread so its writer lock cannot win as an empty session.
+    p.codex_open
+        .retain(|(path, _)| !thread_id(path).is_some_and(|id| excluded_threads.contains(&id)));
     p
+}
+
+/// The probe classifies the rollout's first line on the desk, so its ~30 KB
+/// header (instructions, account ids) never crosses the connection: `subagent`,
+/// `main`, or `partial` while the line is still being written.
+fn eligible_rollout(kind: &str) -> bool {
+    kind.trim() == "main"
 }
 
 /// What the lookup found for a terminal (spec: the lookup's four results).

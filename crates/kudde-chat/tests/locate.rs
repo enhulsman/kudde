@@ -2,6 +2,10 @@
 
 use kudde_chat::Agent;
 use kudde_chat::locate::{self, EmptyGuard, Lookup, Probe};
+use std::fs::{self, File, FileTimes};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, UNIX_EPOCH};
 
 fn claude_probe(pidfile: &str, proc_start: Option<u64>, logs: &[&str]) -> Probe {
     Probe {
@@ -94,6 +98,103 @@ const R1: &str = "/c/.codex/sessions/2026/11/13/rollout-2026-11-13T16-26-14-01a1
 const L1: &str = "/c/.codex/thread-writer-locks/01a1d584-3784-7b73-991e-7e1205e3a546.lock";
 const R2: &str = "/c/.codex/sessions/2026/11/13/rollout-2026-11-13T16-31-13-01a1d588-c7a0-7f61-b91d-7bb85b1693dc.jsonl";
 const L2: &str = "/c/.codex/thread-writer-locks/01a1d588-c7a0-7f61-b91d-7bb85b1693dc.lock";
+
+const CODEX_HEADERS: &str = include_str!("fixtures/codex-locate.jsonl");
+const MAIN_ID: &str = "aaaaaaaa-1111-4111-8111-111111111111";
+
+struct ProbeDir(PathBuf);
+
+impl Drop for ProbeDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn probe_rollouts(case: &str, headers: [(usize, u64); 2]) -> Lookup {
+    let dir =
+        ProbeDir(std::env::temp_dir().join(format!("kudde locate {} {case}", std::process::id())));
+    let sessions = dir.0.join("sessions/day");
+    let locks = dir.0.join("thread-writer-locks");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(&locks).unwrap();
+    let mut paths = Vec::new();
+    for (index, mtime) in headers {
+        let header = CODEX_HEADERS.lines().nth(index).unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(header).unwrap();
+        let id = metadata["payload"]["id"].as_str().unwrap();
+        let rollout = sessions.join(format!("rollout-day-{id}.jsonl"));
+        let lock = locks.join(format!("{id}.lock"));
+        fs::write(&rollout, format!("{header}\n")).unwrap();
+        fs::write(&lock, "").unwrap();
+        for path in [rollout, lock] {
+            File::open(&path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(mtime)))
+                .unwrap();
+            paths.push(path);
+        }
+    }
+    // Give each probe its own process and open files, even in a parallel run.
+    let open_rollouts = r#"
+        exec 3< "$1" 4< "$2" 5< "$3" 6< "$4"
+        exec sh -c "$5" sh "$$"
+    "#;
+    let out = Command::new("sh")
+        .args(["-c", open_rollouts, "sh"])
+        .args(paths)
+        .arg(locate::SCRIPT)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("fd "), "{stdout}");
+    // The desk classifies the header; the header itself never crosses the connection.
+    assert!(!stdout.contains("session_meta"), "{stdout}");
+    locate::lookup(Some(Agent::Codex), Some(&stdout))
+}
+
+#[test]
+fn a_newer_guardian_rollout_does_not_replace_the_main_thread() {
+    let got = probe_rollouts("guardian", [(0, 100), (1, 200)]);
+    assert!(
+        matches!(&got, Lookup::Found { session, .. } if session == MAIN_ID),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_newer_non_guardian_subagent_does_not_replace_the_main_thread() {
+    let got = probe_rollouts("subagent", [(0, 100), (2, 200)]);
+    assert!(
+        matches!(&got, Lookup::Found { session, .. } if session == MAIN_ID),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_guardian_rollout_in_the_same_second_does_not_make_the_main_thread_ambiguous() {
+    let got = probe_rollouts("tie", [(0, 100), (1, 100)]);
+    assert!(
+        matches!(&got, Lookup::Found { session, .. } if session == MAIN_ID),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn only_subagent_rollouts_and_their_locks_leave_no_conversation() {
+    let got = probe_rollouts("subagents only", [(1, 100), (2, 200)]);
+    assert!(matches!(got, Lookup::Missed(_)), "{got:?}");
+}
+
+#[test]
+fn a_rollout_whose_header_is_still_being_written_cannot_win() {
+    let out = format!("name codex\nfd 100 {R1}\nfd 200 {L2}\nfd 200 {R2}\nrollout-meta partial\n");
+    let got = locate::lookup(Some(Agent::Codex), Some(&out));
+    assert!(
+        matches!(&got, Lookup::Found { path, .. } if path == R1),
+        "{got:?}"
+    );
+}
 
 #[test]
 fn codex_log_is_the_rollout_it_holds_open() {
