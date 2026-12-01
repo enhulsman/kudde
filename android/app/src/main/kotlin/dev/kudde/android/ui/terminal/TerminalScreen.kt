@@ -296,7 +296,7 @@ fun TerminalScreen(
     Box(modifier.fillMaxSize().background(c.chrome)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             TitleBar(
-                ui.header, actions,
+                ui.header, actions, ui.key,
                 map = ui.map, onMap = onMap,
                 switch = onChat?.let { toChat -> @Composable { ViewSwitchIcon(toChat = true, toChat) } },
                 menu = listOfNotNull(
@@ -389,6 +389,8 @@ interface TerminalInputHandle {
 internal fun TitleBar(
     header: TerminalHeader,
     actions: TerminalActions,
+    /** The terminal the bar shows: the title fades only when this changes (issue 97). */
+    subject: AgentKey?,
     map: TitleMap? = null,
     onMap: (() -> Unit)? = null,
     gauge: (@Composable () -> Unit)? = null,
@@ -400,14 +402,20 @@ internal fun TitleBar(
     val view = LocalView.current
     val context = LocalContext.current
     val density = LocalDensity.current
-    var shownHeader by remember { mutableStateOf(header) }
+    // A step to another terminal fades the old title out, then shows the new one at full
+    // strength. The same terminal's new title (a spinner frame, a rename) shows at once:
+    // fading on every change kept a spinning agent's title blank most of the time (issue 97).
+    var shownSubject by remember { mutableStateOf(subject) }
+    var heldHeader by remember { mutableStateOf(header) }
+    val fading = subject != shownSubject
+    val shownHeader = if (fading) heldHeader else header
+    SideEffect { if (!fading) heldHeader = header }
     val titleOpacity = remember { Animatable(1f) }
-    LaunchedEffect(header) {
-        if (shownHeader != header) {
-            if (animationsOn(context)) titleOpacity.animateTo(0f, tween(AgentMotion.titleFadeMs))
-            shownHeader = header
-            titleOpacity.snapTo(1f)
-        }
+    LaunchedEffect(subject) {
+        if (subject != shownSubject && animationsOn(context)) titleOpacity.animateTo(0f, tween(AgentMotion.titleFadeMs))
+        shownSubject = subject
+        // Also after a step back mid-fade, which leaves nothing to fade.
+        titleOpacity.snapTo(1f)
     }
     val threshold = with(density) { SWIPE_STEP.toPx() }
     val bounceBy = with(density) { TITLE_BAR_BOUNCE_DISTANCE.toPx() }

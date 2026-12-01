@@ -107,6 +107,7 @@ import dev.kudde.android.ui.terminal.LineIconImage
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalHeader
 import dev.kudde.android.ui.terminal.TitleBar
+import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.theme.KuddeRadius
 import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.KuddeType
@@ -187,6 +188,8 @@ fun ChatScreen(
     onTakeBack: () -> Unit = {},
     /** The terminal's screen copy is live: the waiting line's rows show only then (waiting-rows D3). */
     screenAttachment: Any? = standaloneWaitScreen,
+    /** The agent whose chat this is: the title fades only when it changes (issue 97). */
+    subject: AgentKey? = null,
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
@@ -198,7 +201,7 @@ fun ChatScreen(
             // The gauge keeps its place (spaces spec): as today, text; it gives way first where the bar is narrow.
             val gauge = poll?.takeIf { gaugeLabel(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) != null }
             TitleBar(
-                header, actions,
+                header, actions, subject,
                 map = map, onMap = onMap,
                 gauge = gauge?.let { p -> @Composable { Gauge(p, state) } },
                 switch = { ViewSwitchIcon(toChat = false, onTerminal) },
