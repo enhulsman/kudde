@@ -139,6 +139,7 @@ import uniffi.kudde_mobile.RowKeyTap
 import uniffi.kudde_mobile.TermPhase
 import kotlin.math.floor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 // The terminal screen (renders 3, 4, 4b, 5; terminal-view and terminal-input
@@ -416,20 +417,32 @@ internal fun TitleBar(
     val shownHeader = if (fading) heldHeader else header
     SideEffect { if (!fading) heldHeader = header }
     val titleOpacity = remember { Animatable(1f) }
+    // One outgoing fade on its original clock: a step on to a third terminal neither restarts
+    // nor extends it, and when it ends the bar shows the latest subject (review 133). It runs
+    // in a scope not keyed on the subject, so only a step back to the shown terminal cancels it.
+    val latestSubject by rememberUpdatedState(subject)
+    val fadeScope = rememberCoroutineScope()
+    val fadeJob = remember { arrayOfNulls<Job>(1) }
     LaunchedEffect(subject) {
-        val fades = subject != shownSubject && animationsOn(context)
-        if (fades) {
-            // A step on while the old title fades finishes that one fade in the time it has
-            // left, so the old title never stays dim longer than one fade (review 125).
-            val left = (AgentMotion.titleFadeMs * titleOpacity.value).toInt()
-            titleOpacity.animateTo(0f, tween(left))
+        if (subject == shownSubject) {
+            // A step back mid-fade (or no step at all) leaves nothing to fade.
+            fadeJob[0]?.cancel()
+            fadeJob[0] = null
+            titleOpacity.snapTo(1f)
+        } else if (!animationsOn(context)) {
+            shownSubject = subject
+            titleOpacity.snapTo(1f)
+        } else if (fadeJob[0]?.isActive != true) {
+            fadeJob[0] = fadeScope.launch {
+                titleOpacity.animateTo(0f, tween(AgentMotion.titleFadeMs))
+                shownSubject = latestSubject
+                // The new title composes unseen first: restoring the opacity in the same frame
+                // showed the old title at full strength for one frame.
+                withFrameNanos { }
+                titleOpacity.snapTo(1f)
+                fadeJob[0] = null
+            }
         }
-        shownSubject = subject
-        // The new title composes unseen first: restoring the opacity in the same frame
-        // showed the old title at full strength for one frame.
-        if (fades) withFrameNanos { }
-        // Also after a step back mid-fade, which leaves nothing to fade.
-        titleOpacity.snapTo(1f)
     }
     val threshold = with(density) { SWIPE_STEP.toPx() }
     val bounceBy = with(density) { TITLE_BAR_BOUNCE_DISTANCE.toPx() }

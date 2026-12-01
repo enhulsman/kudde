@@ -161,7 +161,50 @@ class TitleBarFadeTest {
         assertEquals(1f, opacity())
     }
 
+    @Test
+    fun severalEarlyStepsEndTheFadeByTheFirstStepsDeadline() {
+        // Round 3: each step restarted a tween of fade-ms times the current opacity, which does
+        // not recover the time an eased tween has left, so early steps kept prolonging the fade.
+        showBarIn(false)
+        step(docs, "docs nav")
+        BoundedFrames.step(2)
+        step(AgentKey("workstation", "t3"), "api tests")
+        BoundedFrames.step(2)
+        step(AgentKey("workstation", "t4"), "logs")
+        // The fade runs on the first step's clock: 7 frames plus the start and
+        // compose frames; 4 frames are spent already.
+        repeat(FIRST_STEP_DEADLINE_FRAMES - 4) { frame ->
+            BoundedFrames.step(1)
+            assertFalse("frame ${frame + 5}: the old title at full strength",
+                showing("⠋ build") && opacity() == 1f)
+        }
+        assertTrue("the last subject's title shows by the first step's deadline", showing("logs"))
+        assertEquals(1f, opacity())
+        assertFalse(showing("docs nav"))
+        assertFalse(showing("api tests"))
+    }
+
+    @Test
+    fun aStepOnAtAnyFrameOfTheFadeEndsOnTheLastTerminalAtFullStrength() {
+        // A step on while the faded-out bar composes the next title unseen must not
+        // leave the bar at full strength on a terminal it is no longer showing.
+        for (at in 1..FIRST_STEP_DEADLINE_FRAMES + 1) {
+            subject = build
+            shown = header("⠋ build")
+            showBarIn(false)
+            step(docs, "docs nav")
+            BoundedFrames.step(at)
+            step(AgentKey("workstation", "t3"), "api tests")
+            BoundedFrames.settle(minFrames = 2 * FADE_FRAMES)
+            assertTrue("step on at frame $at", showing("api tests"))
+            assertEquals("step on at frame $at", 1f, opacity())
+        }
+    }
+
     private companion object {
+        // 7 frames of 16 ms cover the 110 ms fade, plus a frame to start, one for the tween's
+        // first tick and one to compose the new title unseen (measured: the title shows on the 10th).
+        const val FIRST_STEP_DEADLINE_FRAMES = 10
         // Enough frames to cover the 110 ms fade.
         const val FADE_FRAMES = 12
     }
