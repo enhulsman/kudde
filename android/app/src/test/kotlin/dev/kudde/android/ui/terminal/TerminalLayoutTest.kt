@@ -15,6 +15,20 @@ class TerminalLayoutTest {
     private val phoneFont = 12.2f * density
 
     @Test
+    fun everyKeyRowReserves48DpInThePhoneGrid() {
+        for (rows in 1..3) {
+            assertEquals(
+                phoneGrid(824f, 1600f - rows * 48 * density, padX, padTop, phoneFont),
+                phoneGridWithKeyBar(824f, 1600f, padX, padTop, phoneFont, rows, 0, 48 * density),
+            )
+            assertEquals(
+                phoneGrid(824f, 1600f - rows * 48 * density, padX, padTop, phoneFont),
+                phoneGridWithKeyBar(824f, 1600f - rows * 48 * density, padX, padTop, phoneFont, rows, rows, 48 * density),
+            )
+        }
+    }
+
+    @Test
     fun thePhoneGridIsAbout53ColumnsOn412dp() {
         // Render 4: the area between the queue strip and the keys row with the keyboard up.
         val grid = phoneGrid(824f, 31 * phoneFont * 1.25f + padTop + 5f, padX, padTop, phoneFont)

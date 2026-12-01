@@ -22,8 +22,8 @@ import dev.kudde.android.ui.agents.connected
 import dev.kudde.android.ui.agents.row
 import dev.kudde.android.ui.agents.snapshot
 import dev.kudde.android.ui.terminal.FakeTerminalView
-import dev.kudde.android.ui.terminal.KEY_LINES
-import dev.kudde.android.ui.terminal.RowKey
+import dev.kudde.android.ui.keys.KeyBar
+import dev.kudde.android.ui.terminal.spokenKey
 import dev.kudde.android.ui.terminal.SessionFixture
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalGrid
@@ -69,15 +69,19 @@ class ReadOnceTest {
         val screen = TerminalScreenState().apply { typing = true; inputOpen = true }
         val actions = TerminalActions(onBack = {}, onOpen = {}, onSwipe = { false }, onPhoneGrid = {})
 
-        val nodes = mergedNodes {
-            TerminalScreen(terminalUi(hub, key, res), session, screen, actions, TerminalInputHandle.None)
-        }
-
-        for (tap in KEY_LINES.flatten().filterIsInstance<RowKey.Tap>()) {
-            val name = res.getString(tap.description!!)
-            val node = nodes.singleOrNull { it.descriptions == listOf(name) }
-            assertNotNull("no node reads \"$name\"", node)
-            assertEquals("\"$name\" also reads its label", emptyList<String>(), node!!.texts)
+        val records = KeyBar.standard.saveText(null, "clear", "/clear", true)!!
+            .saveText(null, "status", "git status", false)!!.texts
+        for (offered in (KeyBar.offered + records.map { it.keyId }).chunked(6)) {
+            val bar = KeyBar.repair(listOf(offered), records)
+            val nodes = mergedNodes {
+                TerminalScreen(terminalUi(hub, key, res), session, screen, actions, TerminalInputHandle.None, keyBar = bar)
+            }
+            for (id in offered) {
+                val name = spokenKey(id, bar.text(id), res)
+                val node = nodes.singleOrNull { it.descriptions == listOf(name) }
+                assertNotNull("no node reads \"$name\"", node)
+                assertEquals("\"$name\" also reads its label", emptyList<String>(), node!!.texts)
+            }
         }
     }
 

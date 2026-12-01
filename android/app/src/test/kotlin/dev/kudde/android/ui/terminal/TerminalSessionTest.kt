@@ -11,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.kudde_mobile.ArrowDirection
 import uniffi.kudde_mobile.Armed
 import uniffi.kudde_mobile.PasteOutcome
 import uniffi.kudde_mobile.RowKeyTap
@@ -183,6 +184,28 @@ class TerminalSessionTest {
             listOf("tap Ctrl", "type c", "backspace", "paste a long prompt", "scroll -3", "live", "interrupt", "size 53x31"),
             view.calls,
         )
+    }
+
+    @Test
+    fun textTapUsesOnlyTheOriginatingReadyView() {
+        val nextView = FakeTerminalView()
+        val next = TerminalSession(AgentKey("workstation", "t2"), main).also { it.attach(nextView) }
+        session.listener.onState(TermState(TermPhase.Watching, 53u, 32u))
+        runMain()
+        session.typePlain("/clear", true)
+        session.follow(chat = false)
+        session.typePlain("/clear", true)
+        assertEquals(listOf("lead"), view.calls)
+        session.listener.onState(TermState(TermPhase.Typing, 53u, 32u))
+        runMain()
+        session.typePlain("/clear", true)
+        session.follow(chat = true)
+        session.typePlain("git status", false)
+        session.close()
+        session.typePlain("git status", false)
+        assertEquals(listOf("lead", "plain /clear true", "watch", "detach", "destroy"), view.calls)
+        assertTrue(nextView.calls.isEmpty())
+        next.close()
     }
 
     // Issue #22: compose text with a line break is refused where the program
@@ -430,6 +453,23 @@ class FakeTerminalView : TerminalViewInterface, AutoCloseable {
     }
     override fun tap(key: RowKeyTap): Armed {
         calls += "tap ${key::class.simpleName}"
+        return armedAfterTap
+    }
+    val arrowSteps = mutableListOf<ArrowDirection>()
+    val arrowRepeats = mutableListOf<ArrowDirection>()
+    private var currentDrag: ULong? = null
+
+    override fun beginArrows(): ULong? = if (connected) 1uL.also { currentDrag = it } else null
+    override fun arrow(drag: ULong, direction: ArrowDirection, repeat: Boolean): Armed? {
+        if (!connected || drag != currentDrag) return null
+        (if (repeat) arrowRepeats else arrowSteps) += direction
+        return armedAfterTap
+    }
+    override fun cancelArrowRepeat(drag: ULong) = Unit
+    override fun endArrows(drag: ULong) { if (drag == currentDrag) currentDrag = null }
+
+    override fun typePlain(text: String, enter: Boolean): Armed {
+        calls += "plain $text $enter"
         return armedAfterTap
     }
     override fun typeText(text: String): Armed {

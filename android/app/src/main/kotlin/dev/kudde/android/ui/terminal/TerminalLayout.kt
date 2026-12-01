@@ -27,6 +27,14 @@ fun phoneGrid(widthPx: Float, heightPx: Float, padXPx: Float, padTopPx: Float, f
     return GridSize(cols.coerceAtLeast(1), rows.coerceAtLeast(1))
 }
 
+/** When the bar is hidden, the reported phone grid reserves the strips typing will show. */
+internal fun phoneGridWithKeyBar(
+    widthPx: Float, heightPx: Float, padXPx: Float, padTopPx: Float, fontPx: Float,
+    keyRows: Int, visibleKeyRows: Int, keyRowPx: Float,
+): GridSize = phoneGrid(
+    widthPx, heightPx - (keyRows - visibleKeyRows) * keyRowPx, padXPx, padTopPx, fontPx,
+)
+
 private const val EPSILON = 1e-3f
 
 /** Watching: [zoom] 1 is fit-to-width; the pan moves the scaled grid (0, 0 at its top left). */

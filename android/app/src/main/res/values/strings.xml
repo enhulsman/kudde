@@ -255,6 +255,16 @@
     <string name="key_compose">Compose</string>
     <string name="key_keyboard">Keyboard</string>
     <string name="key_shift_tab">Shift Tab</string>
+    <string name="key_home">Home</string>
+    <string name="key_end">End</string>
+    <string name="key_page_up">Page up</string>
+    <string name="key_page_down">Page down</string>
+    <string name="key_delete">Delete</string>
+    <string name="key_function">F %d</string>
+    <string name="key_ctrl_letter">Control %s</string>
+    <string name="key_arrows">Arrows</string>
+    <string name="key_text">%1$s. Types %2$s</string>
+    <string name="key_text_enter">%1$s. Types %2$s, then Enter</string>
     <!-- The compose sheet (render 5). %1$s is the agent's name. -->
     <string name="compose_title">Compose</string>
     <string name="compose_to">to %1$s</string>

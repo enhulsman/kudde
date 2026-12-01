@@ -38,6 +38,7 @@ enum class LineIcon(val strokeWidth: Float, val paths: List<String>) {
             "M7 16h10",
         ),
     ),
+    Arrows(1.8f, listOf("M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3")),
     // The Agents top bar's "New" (`ico.plus`) and the sheet's Terminal (`ico.shell`).
     Plus(1.8f, listOf("M12 5v14", "M5 12h14")),
     Shell(2f, listOf("M4 17l6-6-6-6", "M12 19h8")),

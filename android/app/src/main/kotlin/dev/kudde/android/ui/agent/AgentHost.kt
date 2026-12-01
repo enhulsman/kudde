@@ -6,7 +6,7 @@ import dev.kudde.android.ui.terminal.TerminalKeyboard
 import dev.kudde.android.ui.terminal.TerminalMetrics
 import dev.kudde.android.ui.terminal.TerminalRenderer
 import dev.kudde.android.ui.terminal.TerminalScreen
-import dev.kudde.android.ui.terminal.phoneGrid
+import dev.kudde.android.ui.terminal.phoneGridWithKeyBar
 import dev.kudde.android.ui.terminal.terminalActions
 import dev.kudde.android.ui.terminal.spokenTitle
 import dev.kudde.android.ui.terminal.terminalUi
@@ -70,13 +70,15 @@ fun AgentHost(
     val density = LocalDensity.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val keyBar by app.keyBar.bar.collectAsState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val estimate = with(density) {
-            phoneGrid(
+            phoneGridWithKeyBar(
                 constraints.maxWidth.toFloat(),
-                constraints.maxHeight - KuddeLayout.terminalTitleHeight.toPx() - 2 * KuddeLayout.keysRowHeight.toPx(),
+                constraints.maxHeight - KuddeLayout.terminalTitleHeight.toPx(),
                 KuddeLayout.terminalPaddingX.toPx(), KuddeLayout.terminalPaddingTop.toPx(),
                 KuddeType.terminalPhone.fontSize.toPx(),
+                keyBar.rows.size, 0, KuddeLayout.keysRowHeight.toPx(),
             )
         }
         val snapshot by app.hubHost.snapshot.collectAsState()
@@ -297,6 +299,7 @@ fun AgentHost(
                         onMap = openOverview,
                         hint = app.titleBarHint,
                         renderer = renderer,
+                        keyBar = keyBar,
                     )
                 }
                 AgentScreen.Chat -> ChatRoute(

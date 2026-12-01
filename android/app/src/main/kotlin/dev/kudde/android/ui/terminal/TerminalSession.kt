@@ -12,9 +12,11 @@ import dev.kudde.android.ui.theme.kuddeColors
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executor
+import uniffi.kudde_mobile.ArrowDirection
 import uniffi.kudde_mobile.Armed
 import uniffi.kudde_mobile.PasteOutcome
 import uniffi.kudde_mobile.RowKeyTap
+import uniffi.kudde_mobile.TermPhase
 import uniffi.kudde_mobile.TermState
 import uniffi.kudde_mobile.TerminalListener
 import uniffi.kudde_mobile.TerminalTheme
@@ -67,7 +69,9 @@ class TerminalSession(
         private set
 
     private var view: TerminalViewInterface? = null
-    private var closed = false
+    private var closed by mutableStateOf(false)
+    private var followingChat by mutableStateOf(false)
+    internal val arrowsReady get() = !closed && !followingChat && state?.phase == TermPhase.Typing
 
     /**
      * Called before input when no view is attached yet (design D5): the route
@@ -149,6 +153,23 @@ class TerminalSession(
     }
 
     fun type(text: String) = send { armed = typeText(text) }
+    fun typePlain(text: String, enter: Boolean) {
+        if (state?.phase == TermPhase.Typing && !followingChat) {
+            control { armed = typePlain(text, enter) }
+        }
+    }
+
+    internal fun beginArrows(): ULong? = if (arrowsReady) view?.beginArrows() else null
+
+    internal fun arrow(drag: ULong, direction: ArrowDirection, repeat: Boolean): Boolean {
+        if (!arrowsReady) return false
+        armed = view?.arrow(drag, direction, repeat) ?: return false
+        return true
+    }
+
+    internal fun cancelArrowRepeat(drag: ULong) = control { cancelArrowRepeat(drag) }
+    internal fun endArrows(drag: ULong) = control { endArrows(drag) }
+
     fun backspace() = send { armed = backspace() }
     fun tap(key: RowKeyTap) = send { armed = tap(key) }
     /**
@@ -180,7 +201,10 @@ class TerminalSession(
      * The terminal takes the phone's size only while it shows: under the chat
      * it watches at the desk's size, and shown again it takes over.
      */
-    fun follow(chat: Boolean) = control { if (chat) watch() else lead() }
+    fun follow(chat: Boolean) {
+        followingChat = chat
+        control { if (chat) watch() else lead() }
+    }
 
     /** A tap on cell ([col], [row]) of the phone's grid; the core clicks a program that takes clicks. */
     fun click(col: Int, row: Int) = send { click(col.coerceIn(0, 0xFFFF).toUShort(), row.coerceIn(0, 0xFFFF).toUShort()) }
