@@ -42,7 +42,8 @@
 /// The most a read spans: 7.5 MB, under `machine.exec`'s output limit.
 pub const READ_MAX: u64 = 7_864_320;
 
-pub const SCRIPT: &str = r#"f=$1; o=$2; e=$3; max=7864320
+pub const SCRIPT: &str = concat!(
+    r#"f=$1; o=$2; e=$3; max=7864320
 [ -r "$f" ] || { echo missing; exit 0; }
 # Pin this file so a rename cannot mix one file's identity with another's bytes.
 exec 3< "$f"
@@ -60,7 +61,9 @@ id=$(stat -Lc '%d:%i' "$f" 2>/dev/null) && echo "file $id"
 n=$((e - o))
 if [ "$n" -le 0 ]; then echo "from $o"; echo "next $o"; exit 0; fi
 HC_TAIL_F=$f; export HC_TAIL_F
-tail -c +$((o + 1)) "$f" | head -c "$n" | LC_ALL=C awk -v start="$o" -v skip="$skip" -v total="$n" -v size="$s" -v nl="$nl" -v max="$max" -v omax=8000000 '
+tail -c +$((o + 1)) "$f" | head -c "$n" | LC_ALL=C awk -v start="$o" -v skip="$skip" -v total="$n" -v size="$s" -v nl="$nl" -v max="$max" -v omax=8000000 '"#,
+    json_awk!(),
+    r#"
 # Recognize only the canonical key order at byte zero, within 400 bytes.
 # Any deviation costs bytes instead of losing a potentially relevant record,
 # except for calls and their outputs: once the envelope names one, anything
@@ -94,20 +97,6 @@ function outhead(h) {
 function hidden(h) {
   return index(h, "{\"type\":\"api-request") == 1 || codex(h) == 1
 }
-# Decode ASCII escapes in keys before deciding whether a value is an image URL.
-function keytext(s,   out,i,c,h,a,b) {
-  out = ""
-  for (i=1; i<=length(s); i++) {
-    c=substr(s,i,1)
-    if (c == "\\" && substr(s,i+1,3) == "u00") {
-      h=tolower(substr(s,i+4,2)); a=index("0123456789abcdef",substr(h,1,1))-1; b=index("0123456789abcdef",substr(h,2,1))-1
-      if (a>=0 && b>=0) { out=out sprintf("%c",a*16+b); i+=5; continue }
-    }
-    if (c == "\\") { i++; c=substr(s,i,1) }
-    out=out c
-  }
-  return out
-}
 function scrub(s,   i,j,k,c,value,key,out,last) {
   last=1; key=""; out=""
   for (i=1; i<=length(s); i++) {
@@ -122,7 +111,7 @@ function scrub(s,   i,j,k,c,value,key,out,last) {
     }
     value=substr(s,k+1,i-k-1)
     j=i+1; while (substr(s,j,1) ~ /[ \t\r\n]/) j++
-    if (substr(s,j,1) == ":") key=keytext(value)
+    if (substr(s,j,1) == ":") key=unesc(value)
     else {
       if (key == "image_url" && value !~ /^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+\/=]+$/) {
         out=out substr(s,last,k-last) "\"\""; last=i+1
@@ -133,31 +122,17 @@ function scrub(s,   i,j,k,c,value,key,out,last) {
   return out substr(s,last)
 }
 # Codex session header: only its working folder and version leave the desk, the
-# phone reads nothing else of it (instructions and account ids stay). Walked by
-# structure: the top-level type decides, payload keys count only at depth 2.
-# Returns the projected record, "" for a record that is no session header, or
-# "-" for a header that does not parse (dropped rather than passed on).
-function meta(s,   n,i,j,k,c,d,key,str,pay,typ,ts,cwd,ver,o) {
-  n=length(s); d=0; key=""; pay=0
-  for (i=1; i<=n; i++) {
-    c=substr(s,i,1)
-    if (c == "{" || c == "[") { if (d == 1 && key == "payload" && c == "{") pay=1; d++; key=""; continue }
-    if (c == "}" || c == "]") { d--; if (d < 0) return "-"; if (d == 1) pay=0; key=""; continue }
-    if (c != "\"") continue
-    k=i
-    for (i++; i<=n; i++) { c=substr(s,i,1); if (c == "\\") i++; else if (c == "\"") break }
-    if (i > n) return "-"
-    str=substr(s,k,i-k+1)
-    j=i+1; while (substr(s,j,1) ~ /[ \t\r]/) j++
-    if (substr(s,j,1) == ":") { key=substr(str,2,length(str)-2); continue }
-    if (d == 1 && key == "type") typ=str
-    else if (d == 1 && key == "timestamp") ts=str
-    else if (d == 2 && pay && key == "cwd") cwd=str
-    else if (d == 2 && pay && key == "cli_version") ver=str
-    key=""
-  }
-  if (typ != "\"session_meta\"") return d == 0 ? "" : "-"
-  if (d != 0) return "-"
+# phone reads nothing else of it (instructions and account ids stay). Read by
+# its grammar and its decoded keys (review 133: an escaped `t\u0079pe` passed
+# the whole header). Returns the projected record, "" for a well-formed
+# record that is no session header, or "-" for one that does not parse
+# cleanly or names its type twice (dropped rather than passed on).
+function plain(v) { return v ~ /^"/ ? v : "" }
+function meta(s,   t,ts,cwd,ver,o) {
+  if (!jwalk(s) || JN["type"] > 1) return "-"
+  t=J["type"]
+  if (t !~ /^"/ || unesc(substr(t,2,length(t)-2)) != "session_meta") return ""
+  ts=plain(J["timestamp"]); cwd=plain(J["payload" SUBSEP "cwd"]); ver=plain(J["payload" SUBSEP "cli_version"])
   o=(cwd != "" ? "\"cwd\":" cwd : "")
   if (ver != "") o=o (o != "" ? "," : "") "\"cli_version\":" ver
   return "{" (ts != "" ? "\"timestamp\":" ts "," : "") "\"type\":\"session_meta\",\"payload\":{" o "}}"
@@ -177,8 +152,9 @@ BEGIN { from = -1 }
   else if (kind == 4) p = "drop " at
   else {
     src = $0
-    # A real "session_meta" token has raw quotes; inside a string they are escaped.
-    if (index(src, "\"session_meta\"")) { src = meta(src); if (src == "-") next; if (src == "") src = $0 }
+    # A header names session_meta plainly or through escapes; either way the
+    # record is read whole, and one that does not parse cleanly is dropped.
+    if (index(src, "session_meta") || index(src, "\\u")) { src = meta(src); if (src == "-") next; if (src == "") src = $0 }
     # Raw log references have no provenance, including escaped keys and values.
     line = (index(src, "image_url") || index(src, "\\u")) ? scrub(src) : src
     out = ""; k = 0
@@ -234,7 +210,8 @@ END {
   if (from < 0) from = start + used
   print "from " from; print "next " (start + used)
 }'
-"#;
+"#
+);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chunk {
