@@ -182,11 +182,17 @@ pub const KEY_BACKSPACE: c_int = 53;
 pub const KEY_ENTER: c_int = 58;
 pub const KEY_SPACE: c_int = 63;
 pub const KEY_TAB: c_int = 64;
+pub const KEY_DELETE: c_int = 68;
+pub const KEY_END: c_int = 69;
+pub const KEY_HOME: c_int = 71;
+pub const KEY_PAGE_DOWN: c_int = 73;
+pub const KEY_PAGE_UP: c_int = 74;
 pub const KEY_ARROW_DOWN: c_int = 75;
 pub const KEY_ARROW_LEFT: c_int = 76;
 pub const KEY_ARROW_RIGHT: c_int = 77;
 pub const KEY_ARROW_UP: c_int = 78;
 pub const KEY_ESCAPE: c_int = 120;
+pub const KEY_F1: c_int = 121;
 
 /// `GhosttyTerminalScrollViewport`: a tag and a 16-byte union.
 #[repr(C)]

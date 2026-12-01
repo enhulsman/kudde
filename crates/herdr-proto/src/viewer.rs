@@ -210,6 +210,26 @@ impl Viewer {
         true
     }
 
+    /// Sizes that can be acknowledged without replacing the attachment.
+    pub fn attachment_sizes(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
+        std::iter::once(self.size).chain(self.pending.iter().copied())
+    }
+
+    /// Writes only on the current typing attach, with a guard checked at
+    /// transport handoff.
+    pub async fn write_current(
+        &self,
+        bytes: &[u8],
+        current: impl FnMut() -> bool + Send + 'static,
+    ) -> bool {
+        if self.mode == Mode::Typing
+            && let Some(stream) = &self.stream
+        {
+            return stream.write_guarded(bytes, current).await;
+        }
+        false
+    }
+
     /// The core's `size` event for this terminal. The phone's own size
     /// change needs nothing; any other means a fresh VT: `Some` after
     /// attaching again, as a watcher.

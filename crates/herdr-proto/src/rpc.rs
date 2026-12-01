@@ -117,8 +117,18 @@ struct Routes {
     discard: HashSet<u32>,
 }
 
+enum OutFrame {
+    Regular(Vec<u8>),
+    Guarded {
+        channel: u32,
+        frame: Vec<u8>,
+        current: Box<dyn FnMut() -> bool + Send>,
+        done: oneshot::Sender<bool>,
+    },
+}
+
 struct Shared {
-    out: mpsc::UnboundedSender<Vec<u8>>,
+    out: mpsc::UnboundedSender<OutFrame>,
     routes: Mutex<Routes>,
     next_id: AtomicU64,
     ended: watch::Sender<Option<Ended>>,
@@ -127,7 +137,9 @@ struct Shared {
 
 impl Shared {
     fn send(&self, channel: u32, kind: u8, payload: &[u8]) {
-        let _ = self.out.send(wire::encode(channel, kind, payload));
+        let _ = self
+            .out
+            .send(OutFrame::Regular(wire::encode(channel, kind, payload)));
     }
 
     /// Ends the connection once: fails waiting calls, tells every stream, and
@@ -380,6 +392,30 @@ impl Stream {
         self.channel
     }
 
+    /// One cancellable terminal write. Success means the transport accepted
+    /// and flushed the frame, without a remote execution receipt.
+    pub(crate) async fn write_guarded(
+        &self,
+        bytes: &[u8],
+        current: impl FnMut() -> bool + Send + 'static,
+    ) -> bool {
+        let (done, result) = oneshot::channel();
+        if self
+            .shared
+            .out
+            .send(OutFrame::Guarded {
+                channel: self.channel,
+                frame: wire::encode(self.channel, wire::DATA, bytes),
+                current: Box::new(current),
+                done,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        result.await.unwrap_or(false)
+    }
+
     pub async fn recv(&mut self) -> StreamItem {
         match self.rx.recv().await {
             Some(StreamItem::Data(d)) => {
@@ -432,15 +468,49 @@ async fn read_frames<R: AsyncRead + Unpin>(mut reader: R, shared: Arc<Shared>) {
 /// transport) alive; frames still queued then are dropped.
 async fn write_frames<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut frames: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut frames: mpsc::UnboundedReceiver<OutFrame>,
     shared: std::sync::Weak<Shared>,
     mut ended: watch::Receiver<Option<Ended>>,
 ) {
     let writing = async {
         while let Some(frame) = frames.recv().await {
             let written = async {
-                writer.write_all(&frame).await?;
-                writer.flush().await
+                match frame {
+                    OutFrame::Regular(frame) => {
+                        writer.write_all(&frame).await?;
+                        writer.flush().await
+                    }
+                    OutFrame::Guarded {
+                        channel,
+                        frame,
+                        mut current,
+                        done,
+                    } => {
+                        // Recheck on each poll until the transport takes the
+                        // first bytes. Finish a started frame to preserve framing.
+                        let first = std::future::poll_fn(|cx| {
+                            let active = shared.upgrade().is_some_and(|shared| {
+                                shared.routes.lock().unwrap().streams.contains_key(&channel)
+                            });
+                            if done.is_closed() || !active || !current() {
+                                return std::task::Poll::Ready(Ok(None));
+                            }
+                            std::pin::Pin::new(&mut writer)
+                                .poll_write(cx, &frame)
+                                .map_ok(Some)
+                        })
+                        .await?;
+                        if let Some(first) = first {
+                            if first == 0 {
+                                return Err(std::io::ErrorKind::WriteZero.into());
+                            }
+                            writer.write_all(&frame[first..]).await?;
+                            writer.flush().await?;
+                        }
+                        let _ = done.send(first.is_some());
+                        Ok(())
+                    }
+                }
             }
             .await;
             if let Err(e) = written {
