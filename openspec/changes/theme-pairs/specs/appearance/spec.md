@@ -58,8 +58,8 @@ and the Machines detail SHALL read this stored choice, never infer it from
 effective configuration or the system night-mode setting. The choice SHALL
 survive process death and updates and SHALL NOT be exported. It SHALL set
 the effective choice through Android's
-per-app night mode, so that the status bar icons, the keyboard, system
-dialogs and the splash screen follow it. While an appearance other than
+per-app night mode, so that the status bar icons and the splash screen
+follow it; the keyboard and the photo picker follow the phone. While an appearance other than
 follow the phone is set, a change of the phone's own mode SHALL NOT change
 the app.
 
