@@ -44,6 +44,44 @@ fn tracker_knowing_wsl() -> Tracker {
     t
 }
 
+#[test]
+fn codex_spinner_frames_leave_the_agent_row_unchanged() {
+    let mut t = tracker_knowing_wsl();
+    let mut terminal = status(
+        agent("t1", Some("working"), 0),
+        json!({"state": "working", "app": "codex"}),
+    );
+    terminal["title"] = json!("⠙ website");
+    t.observe(WSL, &[terminal.clone()], 1);
+    let first = t.rows();
+    terminal["title"] = json!("⠼ website");
+    t.observe(WSL, &[terminal], 2);
+    assert_eq!(t.rows(), first);
+    assert_eq!(first[0].name, "website");
+}
+
+#[test]
+fn only_a_leading_spinner_is_removed_from_an_agent_title() {
+    let mut t = tracker_knowing_wsl();
+    for (title, name) in [
+        ("website", "website"),
+        ("web⠙site", "web⠙site"),
+        ("⠙", "Claude Code"),
+        ("\t⣿  website", "website"),
+    ] {
+        t.observe(
+            WSL,
+            &[with(agent("t1", Some("working"), 0), "title", json!(title))],
+            1,
+        );
+        assert_eq!(t.rows()[0].name, name, "{title:?}");
+    }
+
+    let terminal = with(agent("t1", Some("working"), 0), "title", json!("⠙ website"));
+    t.observe(WSL, &[with(terminal, "name", json!("⠼ docs"))], 1);
+    assert_eq!(t.rows()[0].name, "⠼ docs");
+}
+
 // ---- the spec table ----
 
 #[test]

@@ -510,8 +510,17 @@ fn agent_name_of(t: &Value, address: &str, pane: Option<&str>) -> String {
         .as_str()
         .and_then(clean)
         .or_else(|| pane.and_then(clean))
-        .or_else(|| t["title"].as_str().and_then(clean))
+        .or_else(|| t["title"].as_str().and_then(clean_title))
         .unwrap_or_else(|| name_of(t, address, None))
+}
+
+fn clean_title(title: &str) -> Option<String> {
+    // Codex animates a braille glyph at the start of its working title.
+    let title = title.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    let title = title
+        .strip_prefix(|c| matches!(c, '\u{2800}'..='\u{28ff}'))
+        .unwrap_or(title);
+    clean(title)
 }
 
 /// The terminal's name, else its pane's name, else the program's display
