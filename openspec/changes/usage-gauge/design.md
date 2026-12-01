@@ -217,11 +217,12 @@ or stderr, errors included; a test-only cargo feature injects a failure
 and a panic into the save to prove it. Claude Code's own timeout applies
 to the whole; the sensor adds none.
 
-`/bin/sh -c` is assumed to be how Claude Code runs a status line command
-on Linux: **to verify in task 3.0** (a throwaway status line that prints
-its parent's command line), before any sensor code. If it is another
-shell, the sensor runs the kept command the same way, one constant, and
-this paragraph is corrected. Confidence until then: moderate.
+`/bin/sh -c` is how Claude Code runs a status line command on Linux:
+**verified in task 3.0** (Claude Code 2.1.333, 2026-12-01, with zsh as the
+login shell, a throwaway status line printed its parent's command line
+`/bin/sh -c <command>`), before any sensor code. Should a later Claude
+Code use another shell, the sensor runs the kept command the same way,
+one constant. Confidence: high.
 
 **Cost.** One process start and one small write per draw. With
 `refreshInterval` 2 that is one start every 2 s per Claude Code session.
