@@ -132,6 +132,36 @@ function scrub(s,   i,j,k,c,value,key,out,last) {
   }
   return out substr(s,last)
 }
+# Codex session header: only its working folder and version leave the desk, the
+# phone reads nothing else of it (instructions and account ids stay). Walked by
+# structure: the top-level type decides, payload keys count only at depth 2.
+# Returns the projected record, "" for a record that is no session header, or
+# "-" for a header that does not parse (dropped rather than passed on).
+function meta(s,   n,i,j,k,c,d,key,str,pay,typ,ts,cwd,ver,o) {
+  n=length(s); d=0; key=""; pay=0
+  for (i=1; i<=n; i++) {
+    c=substr(s,i,1)
+    if (c == "{" || c == "[") { if (d == 1 && key == "payload" && c == "{") pay=1; d++; key=""; continue }
+    if (c == "}" || c == "]") { d--; if (d < 0) return "-"; if (d == 1) pay=0; key=""; continue }
+    if (c != "\"") continue
+    k=i
+    for (i++; i<=n; i++) { c=substr(s,i,1); if (c == "\\") i++; else if (c == "\"") break }
+    if (i > n) return "-"
+    str=substr(s,k,i-k+1)
+    j=i+1; while (substr(s,j,1) ~ /[ \t\r]/) j++
+    if (substr(s,j,1) == ":") { key=substr(str,2,length(str)-2); continue }
+    if (d == 1 && key == "type") typ=str
+    else if (d == 1 && key == "timestamp") ts=str
+    else if (d == 2 && pay && key == "cwd") cwd=str
+    else if (d == 2 && pay && key == "cli_version") ver=str
+    key=""
+  }
+  if (typ != "\"session_meta\"") return d == 0 ? "" : "-"
+  if (d != 0) return "-"
+  o=(cwd != "" ? "\"cwd\":" cwd : "")
+  if (ver != "") o=o (o != "" ? "," : "") "\"cli_version\":" ver
+  return "{" (ts != "" ? "\"timestamp\":" ts "," : "") "\"type\":\"session_meta\",\"payload\":{" o "}}"
+}
 BEGIN { from = -1 }
 {
   len = length($0) + 1
@@ -146,8 +176,11 @@ BEGIN { from = -1 }
   if (kind == 3) p = at " " outhead(hd)
   else if (kind == 4) p = "drop " at
   else {
+    src = $0
+    # A real "session_meta" token has raw quotes; inside a string they are escaped.
+    if (index(src, "\"session_meta\"")) { src = meta(src); if (src == "-") next; if (src == "") src = $0 }
     # Raw log references have no provenance, including escaped keys and values.
-    line = (index($0, "image_url") || index($0, "\\u")) ? scrub($0) : $0
+    line = (index(src, "image_url") || index(src, "\\u")) ? scrub(src) : src
     out = ""; k = 0
     while (match(line, /"(data|base64)":"[A-Za-z0-9+\/=]+"|"image_url":"data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+\/=]+"/)) {
       key = substr(line, RSTART + 1, 9) == "image_url" ? "image_url" : (substr(line, RSTART + 1, 4) == "data" ? "data" : "base64")

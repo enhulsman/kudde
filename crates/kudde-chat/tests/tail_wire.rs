@@ -605,3 +605,85 @@ fn wire_a_failed_header_read_keeps_the_cursor_at_the_output() {
     assert!(chunk.text.is_empty(), "{out}");
     assert!(!out.lines().any(|l| l == "partial"), "{out}");
 }
+
+// Codex review 118 (high): the session header carries instructions and
+// account ids the phone never uses. It leaves the desk as its working folder
+// and version only, at its own offset, so later offsets do not move.
+const META: &str = concat!(
+    r#"{"timestamp":"2026-11-13T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"#,
+    r#""creator_account_id":"SENTINEL-ACCOUNT","id":"SENTINEL-ID","cwd":"/work/a\"pi","#,
+    r#""git":{"cwd":"SENTINEL-NESTED","branch":"SENTINEL-BRANCH"},"#,
+    r#""instructions":"SENTINEL-INSTRUCTIONS {\"cwd\":\"SENTINEL-QUOTED\"}","#,
+    r#""cli_version":"0.169.0","base_instructions":{"text":"SENTINEL-BASE"},"source":"cli"}}"#,
+    "\n"
+);
+
+fn json(line: &str) -> serde_json::Value {
+    serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"))
+}
+
+#[test]
+fn session_meta_leaves_the_desk_as_its_folder_and_version_only() {
+    let next = row("event_msg", "{\"type\":\"item_completed\"}");
+    let out = wire("meta", &format!("{META}{next}"));
+    assert!(!out.contains("SENTINEL"), "{out}");
+    let lines: Vec<(u64, &str)> = out
+        .lines()
+        .filter_map(|l| {
+            let (at, text) = l.split_once(' ')?;
+            Some((at.parse().ok()?, text))
+        })
+        .collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert_eq!(lines[0].0, 0);
+    let meta = json(lines[0].1);
+    assert_eq!(meta["type"], "session_meta");
+    assert_eq!(
+        meta["payload"],
+        serde_json::json!({"cwd": "/work/a\"pi", "cli_version": "0.169.0"})
+    );
+    // The next record keeps its real offset, and reading goes on after both.
+    assert_eq!(lines[1].0, META.len() as u64);
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.offsets, vec![0, META.len() as u64]);
+    assert_eq!(chunk.next, (META.len() + next.len()) as u64);
+}
+
+#[test]
+fn session_meta_without_folder_or_version_keeps_only_what_it_has() {
+    let meta = concat!(
+        r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL","cli_version":"0.1.0"}}"#,
+        "\n"
+    );
+    let out = wire("meta-partial", meta);
+    assert!(!out.contains("SENTINEL"), "{out}");
+    let line = records(&out)[0];
+    assert_eq!(json(line)["payload"], serde_json::json!({"cli_version": "0.1.0"}));
+}
+
+#[test]
+fn a_broken_session_meta_is_dropped_not_passed_on() {
+    for (name, meta) in [
+        // An unterminated string, then a closing brace that is not one.
+        ("open", r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL }}"#),
+        // One brace short.
+        ("short", r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL","cwd":"/w""#),
+    ] {
+        let next = row("event_msg", "{\"type\":\"item_completed\"}");
+        let out = wire(name, &format!("{meta}\n{next}"));
+        assert!(!out.contains("SENTINEL"), "{name}: {out}");
+        assert!(!out.contains("session_meta"), "{name}: {out}");
+        let chunk = tail::parse_chunk(&out).unwrap();
+        assert_eq!(chunk.offsets, vec![meta.len() as u64 + 1], "{name}: {out}");
+    }
+}
+
+#[test]
+fn a_record_that_only_mentions_session_meta_passes_unchanged() {
+    let line = row(
+        "response_item",
+        r#"{"type":"custom_tool_call","input":{"type":"session_meta","payload":{"cwd":"/x","note":"kept"}}}"#,
+    );
+    let out = wire("lookalike", &line);
+    assert_eq!(records(&out), vec![line.trim_end()]);
+}
