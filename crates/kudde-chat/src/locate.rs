@@ -23,13 +23,18 @@
 ///   `log <path>` for each log of that session.
 /// - Codex: `rollout <mtime> <path>` for each rollout held open whose first
 ///   record is a main thread's session header, and `lock <mtime> <path>` for
-///   each lock of a thread not excluded. A header is read structurally from at
-///   most 1 MiB and must be one whole line: a subagent's, an unfinished, an
-///   oversized or an unrecognised header excludes its thread, rollout and lock
-///   alike, and none of its paths or ids are printed.
+///   each lock of a thread whose rollout is such a header. A header is read
+///   by its grammar from at most 1 MiB and must be one whole line with a
+///   non-empty string source: a subagent's, an unfinished, an oversized, a
+///   malformed or an unrecognised header excludes its thread, rollout and lock
+///   alike, and none of its paths or ids are printed. A lock whose rollout is
+///   not held open is printed only when no rollout of that thread is on disk
+///   (/new before its first message); one rollout on disk is classified as
+///   above and printed with its lock when main.
 /// - Paths holding a newline are never printed (a line is one fact); other
 ///   bytes, backslashes included, go out as they are.
-pub const SCRIPT: &str = r#"p=$1; a=$2
+pub const SCRIPT: &str = concat!(
+    r#"p=$1; a=$2
 nl='
 '
 n=$(cat /proc/$p/comm 2>/dev/null) || { echo "name ?"; echo end; exit 0; }
@@ -53,36 +58,23 @@ fi
 [ "$a" = claude ] && { echo end; exit 0; }
 kind() {
   [ "$(head -c 1048576 "$1" 2>/dev/null | head -n 1 | tail -c 1 | od -An -c | tr -d ' ')" = '\n' ] || { echo unknown; return; }
-  head -c 1048576 "$1" | head -n 1 | LC_ALL=C awk '{
-    s=$0; n=length(s); d=0; key=""; pay=0; so=0; sa=0; src=""; typ=""; bad=0
-    for (i=1; i<=n; i++) {
-      c=substr(s,i,1)
-      if (c == "{" || c == "[") {
-        if (d == 1 && key == "payload" && c == "{") pay=1
-        if (d == 2 && pay && key == "source" && c == "{") so=1
-        d++; key=""; continue
-      }
-      if (c == "}" || c == "]") { d--; if (d < 0) { bad=1; break }; if (d == 1) pay=0; if (d == 2) so=0; key=""; continue }
-      if (c != "\"") continue
-      k=i
-      for (i++; i<=n; i++) { c=substr(s,i,1); if (c == "\\") i++; else if (c == "\"") break }
-      if (i > n) { bad=1; break }
-      str=substr(s,k,i-k+1)
-      j=i+1; while (substr(s,j,1) ~ /[ \t\r]/) j++
-      if (substr(s,j,1) == ":") { key=substr(str,2,length(str)-2); if (d == 3 && so && key == "subagent") sa=1; continue }
-      if (d == 1 && key == "type") typ=str
-      else if (d == 2 && pay && key == "source") src=str
-      key=""
-    }
-    if (bad || d != 0 || typ != "\"session_meta\"") print "unknown"
-    else if (sa) print "subagent"
-    else if (src != "") print "main"
+  head -c 1048576 "$1" | head -n 1 | LC_ALL=C awk '"#,
+    json_awk!(),
+    r#"
+  # Main only on a clean parse with a non-empty string source (review 133);
+  # a source object holding a subagent key is a subagent; all else unknown.
+  {
+    sp="payload" SUBSEP "source"; ok=jwalk($0); t=J["type"]
+    if (!ok || JN["type"] != 1 || JN[sp] != 1) print "unknown"
+    else if (t !~ /^"/ || unesc(substr(t,2,length(t)-2)) != "session_meta") print "unknown"
+    else if (J[sp] == "{") print ((sp SUBSEP "subagent") in J) ? "subagent" : "unknown"
+    else if (J[sp] ~ /^"/ && unesc(substr(J[sp],2,length(J[sp])-2)) != "") print "main"
     else print "unknown"
     exit
   }'
 }
 last36() { b=${1##*/}; b=${b%.*}; i=${b%????????????????????????????????????}; [ "$i" = "$b" ] && return 1; printf '%s' "${b#"$i"}"; }
-ex=' '; rl=''; lk=''
+ex=' '; mn=' '; rl=''; lk=''
 for q in $p $(pgrep -P $p 2>/dev/null); do
   for d in /proc/$q/fd/*; do
     t=$(readlink "$d" 2>/dev/null) || continue
@@ -91,7 +83,7 @@ for q in $p $(pgrep -P $p 2>/dev/null); do
         id=$(last36 "$t") || continue
         k=unknown
         case $t in *"$nl"*) ;; *) k=$(kind "$t");; esac
-        if [ "$k" = main ]; then rl="${rl}rollout $(stat -c %Y "$t" 2>/dev/null || echo 0) $t$nl"
+        if [ "$k" = main ]; then rl="${rl}rollout $(stat -c %Y "$t" 2>/dev/null || echo 0) $t$nl"; mn="$mn$id "
         else ex="$ex$id "; fi;;
       */thread-writer-locks/*.lock)
         case $t in *"$nl"*) continue;; esac
@@ -102,10 +94,24 @@ done
 printf '%s' "$rl"
 printf '%s' "$lk" | while IFS= read -r l; do
   id=$(last36 "$l") || continue
-  case $ex in *" $id "*) ;; *) printf 'lock %s\n' "$l";; esac
+  case $ex in *" $id "*) continue;; esac
+  case $mn in *" $id "*) printf 'lock %s\n' "$l"; continue;; esac
+  # A lock whose rollout was not seen open needs evidence (review 133): after
+  # /new a thread has no rollout until its first message, so none on disk
+  # admits the lock (an empty chat); one on disk had its descriptor missed and
+  # is classified here; several, or a search that fails, admit nothing.
+  case $id in *[!0-9A-Fa-f-]*) continue;; esac
+  h=${l#* }; h=${h%/thread-writer-locks/*}
+  r=$(find "$h/sessions" -name "rollout-*$id.jsonl" 2>/dev/null) || continue
+  case $r in
+    '') printf 'lock %s\n' "$l";;
+    *"$nl"*) ;;
+    *) [ "$(kind "$r")" = main ] && printf 'rollout %s %s\nlock %s\n' "$(stat -c %Y "$r" 2>/dev/null || echo 0)" "$r" "$l";;
+  esac
 done
 echo end
-"#;
+"#
+);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Probe {

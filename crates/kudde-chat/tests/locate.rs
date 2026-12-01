@@ -7,7 +7,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
-fn claude_probe(session: &str, start: Option<u64>, proc_start: Option<u64>, logs: &[&str]) -> Probe {
+fn claude_probe(
+    session: &str,
+    start: Option<u64>,
+    proc_start: Option<u64>,
+    logs: &[&str],
+) -> Probe {
     Probe {
         name: "claude".into(),
         claude_session: Some(session.into()),
@@ -54,7 +59,12 @@ fn a_reused_pid_does_not_match() {
 fn a_session_with_no_log_yet_is_an_empty_conversation() {
     // Right after start or /clear, before the first message.
     let p = claude_probe(SID, Some(9001), Some(9001), &[]);
-    assert_eq!(locate::decide(&p), Lookup::Empty { session: SID.into() });
+    assert_eq!(
+        locate::decide(&p),
+        Lookup::Empty {
+            session: SID.into()
+        }
+    );
 }
 
 #[test]
@@ -66,8 +76,9 @@ fn two_logs_with_the_same_session_id_are_refused() {
 /// Runs the desk script for a shell standing in for the agent, with `home` as
 /// its home folder, asking for `agent`; returns what the desk printed.
 fn probe_claude_home(case: &str, pidfile: Option<&str>, logs: &[&str], agent: &str) -> String {
-    let dir =
-        ProbeDir(std::env::temp_dir().join(format!("kudde locate claude {} {case}", std::process::id())));
+    let dir = ProbeDir(
+        std::env::temp_dir().join(format!("kudde locate claude {} {case}", std::process::id())),
+    );
     fs::create_dir_all(dir.0.join(".claude/sessions")).unwrap();
     fs::create_dir_all(dir.0.join(".claude/projects/-work-website")).unwrap();
     for log in logs {
@@ -80,7 +91,14 @@ fn probe_claude_home(case: &str, pidfile: Option<&str>, logs: &[&str], agent: &s
     "#;
     let out = Command::new("sh")
         .env("HOME", &dir.0)
-        .args(["-c", script, "sh", locate::SCRIPT, pidfile.unwrap_or(""), agent])
+        .args([
+            "-c",
+            script,
+            "sh",
+            locate::SCRIPT,
+            pidfile.unwrap_or(""),
+            agent,
+        ])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -93,7 +111,12 @@ fn only_the_session_id_and_its_start_leave_the_desk() {
     let file = PIDFILE
         .replace("/work/website", "/SENTINEL-FOLDER")
         .replace("2.1.323", "SENTINEL-VERSION");
-    let out = probe_claude_home("fields", Some(&file), &["aaaaaaaa-1111-4111-8111-111111111111.jsonl"], "claude");
+    let out = probe_claude_home(
+        "fields",
+        Some(&file),
+        &["aaaaaaaa-1111-4111-8111-111111111111.jsonl"],
+        "claude",
+    );
     assert!(!out.contains("SENTINEL"), "{out}");
     assert!(!out.contains("pidfile"), "{out}");
     let p = locate::parse_probe(&out);
@@ -120,15 +143,27 @@ fn an_unreadable_or_idless_session_file_is_missed() {
     ] {
         let out = probe_claude_home(case, Some(file), &[], "claude");
         let got = locate::lookup(Some(Agent::Claude), Some(&out));
-        assert_eq!(got, Lookup::Missed("session file unreadable"), "{case}: {out}");
+        assert_eq!(
+            got,
+            Lookup::Missed("session file unreadable"),
+            "{case}: {out}"
+        );
     }
     let out = probe_claude_home("none", None, &[], "claude");
-    assert_eq!(locate::lookup(Some(Agent::Claude), Some(&out)), Lookup::Missed("no session file"));
+    assert_eq!(
+        locate::lookup(Some(Agent::Claude), Some(&out)),
+        Lookup::Missed("no session file")
+    );
 }
 
 #[test]
 fn a_codex_lookup_sends_nothing_of_claude() {
-    let out = probe_claude_home("codex", Some(PIDFILE), &["aaaaaaaa-1111-4111-8111-111111111111.jsonl"], "codex");
+    let out = probe_claude_home(
+        "codex",
+        Some(PIDFILE),
+        &["aaaaaaaa-1111-4111-8111-111111111111.jsonl"],
+        "codex",
+    );
     assert!(!out.contains(SID), "{out}");
     assert!(!out.contains("log "), "{out}");
 }
@@ -165,10 +200,27 @@ struct Thread<'a> {
     id: &'a str,
     mtime: u64,
     folder: &'a str,
+    rollout: Rollout,
+}
+
+/// Where a thread's rollout is: held open (the usual case), on disk but not
+/// seen open (its descriptor missed), or not written yet (/new before the
+/// first message).
+#[derive(Clone, Copy, PartialEq)]
+enum Rollout {
+    Open,
+    Unseen,
+    None,
 }
 
 fn thread<'a>(header: &str, id: &'a str, mtime: u64) -> Thread<'a> {
-    Thread { text: format!("{header}\n"), id, mtime, folder: "day" }
+    Thread {
+        text: format!("{header}\n"),
+        id,
+        mtime,
+        folder: "day",
+        rollout: Rollout::Open,
+    }
 }
 
 /// Runs the desk script for a shell holding these threads' rollouts and locks
@@ -184,9 +236,17 @@ fn probe_threads(case: &str, threads: &[Thread]) -> String {
         fs::create_dir_all(&sessions).unwrap();
         let rollout = sessions.join(format!("rollout-day-{}.jsonl", t.id));
         let lock = locks.join(format!("{}.lock", t.id));
-        fs::write(&rollout, &t.text).unwrap();
+        let mut held = vec![lock.clone()];
         fs::write(&lock, "").unwrap();
-        for path in [rollout, lock] {
+        if t.rollout != Rollout::None {
+            fs::write(&rollout, &t.text).unwrap();
+            if t.rollout == Rollout::Open {
+                held.insert(0, rollout);
+            } else {
+                set_mtime(&rollout, t.mtime);
+            }
+        }
+        for path in held {
             File::open(&path)
                 .unwrap()
                 .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(t.mtime)))
@@ -212,9 +272,19 @@ fn probe_threads(case: &str, threads: &[Thread]) -> String {
     // Every line is one whole fact: nothing a path could split.
     for line in stdout.lines() {
         let key = line.split(' ').next().unwrap();
-        assert!(["name", "procstart", "rollout", "lock", "end"].contains(&key), "{line:?} in {stdout}");
+        assert!(
+            ["name", "procstart", "rollout", "lock", "end"].contains(&key),
+            "{line:?} in {stdout}"
+        );
     }
     stdout
+}
+
+fn set_mtime(path: &std::path::Path, secs: u64) {
+    File::open(path)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(secs)))
+        .unwrap();
 }
 
 fn probe_rollouts(case: &str, headers: [(usize, u64); 2]) -> Lookup {
@@ -227,7 +297,10 @@ fn probe_rollouts(case: &str, headers: [(usize, u64); 2]) -> Lookup {
         })
         .collect();
     let stdout = probe_threads(case, &threads);
-    assert!(stdout.contains("rollout ") || stdout.contains("lock ") || stdout.contains("end"), "{stdout}");
+    assert!(
+        stdout.contains("rollout ") || stdout.contains("lock ") || stdout.contains("end"),
+        "{stdout}"
+    );
     locate::lookup(Some(Agent::Codex), Some(&stdout))
 }
 
@@ -240,7 +313,9 @@ fn main_header() -> &'static str {
 }
 
 fn header(payload: &str) -> String {
-    format!(r#"{{"timestamp":"2026-11-13T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{payload}}}"#)
+    format!(
+        r#"{{"timestamp":"2026-11-13T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{payload}}}"#
+    )
 }
 
 fn found(stdout: &str) -> Lookup {
@@ -249,9 +324,20 @@ fn found(stdout: &str) -> Lookup {
 
 #[test]
 fn a_subagent_header_with_spaces_is_still_a_subagent() {
-    let sub = header(&format!(r#"{{"id":"{REVIEW_ID}","source": {{ "subagent" : "review"}}}}"#));
-    let out = probe_threads("spaced", &[thread(main_header(), MAIN_ID, 100), thread(&sub, REVIEW_ID, 200)]);
-    assert!(matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID), "{out}");
+    let sub = header(&format!(
+        r#"{{"id":"{REVIEW_ID}","source": {{ "subagent" : "review"}}}}"#
+    ));
+    let out = probe_threads(
+        "spaced",
+        &[
+            thread(main_header(), MAIN_ID, 100),
+            thread(&sub, REVIEW_ID, 200),
+        ],
+    );
+    assert!(
+        matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+        "{out}"
+    );
     // Review 118 (medium): an excluded thread's id and paths stay on the desk.
     assert!(!out.contains(REVIEW_ID), "{out}");
 }
@@ -261,16 +347,28 @@ fn a_subagent_field_deeper_in_a_main_header_does_not_exclude_it() {
     let main = header(&format!(
         r#"{{"id":"{OTHER_ID}","source":"cli","git":{{"source":{{"subagent":"x"}}}},"note":"\"source\":{{\"subagent\""}}"#
     ));
-    let out = probe_threads("nested", &[thread(main_header(), MAIN_ID, 100), thread(&main, OTHER_ID, 200)]);
-    assert!(matches!(found(&out), Lookup::Found { session, .. } if session == OTHER_ID), "{out}");
+    let out = probe_threads(
+        "nested",
+        &[
+            thread(main_header(), MAIN_ID, 100),
+            thread(&main, OTHER_ID, 200),
+        ],
+    );
+    assert!(
+        matches!(found(&out), Lookup::Found { session, .. } if session == OTHER_ID),
+        "{out}"
+    );
 }
 
 #[test]
 fn an_unfinished_or_unknown_header_never_wins() {
-    let unfinished = header(&format!(r#"{{"id":"{OTHER_ID}","source":{{"subagent":"review"}}"#));
+    let unfinished = header(&format!(
+        r#"{{"id":"{OTHER_ID}","source":{{"subagent":"review"}}"#
+    ));
     let whole_no_newline = header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli"}}"#));
     let no_source = header(&format!(r#"{{"id":"{OTHER_ID}"}}"#));
-    let not_meta = format!(r#"{{"type":"response_item","payload":{{"id":"{OTHER_ID}","source":"cli"}}}}"#);
+    let not_meta =
+        format!(r#"{{"type":"response_item","payload":{{"id":"{OTHER_ID}","source":"cli"}}}}"#);
     let oversized = header(&format!(
         r#"{{"id":"{OTHER_ID}","instructions":"{}","source":"cli"}}"#,
         "x".repeat(1_100_000)
@@ -283,7 +381,10 @@ fn an_unfinished_or_unknown_header_never_wins() {
         ("oversized", format!("{oversized}\n")),
         ("empty", String::new()),
     ] {
-        let newer = Thread { text, id: OTHER_ID, mtime: 200, folder: "day" };
+        let newer = Thread {
+            text,
+            ..thread("", OTHER_ID, 200)
+        };
         let out = probe_threads(case, &[thread(main_header(), MAIN_ID, 100), newer]);
         assert!(
             matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
@@ -295,15 +396,27 @@ fn an_unfinished_or_unknown_header_never_wins() {
 
 #[test]
 fn a_path_with_a_newline_is_left_out_whole_and_a_backslash_kept() {
-    let newline = Thread { folder: "da\ny", ..thread(main_header(), OTHER_ID, 200) };
+    let newline = Thread {
+        folder: "da\ny",
+        ..thread(main_header(), OTHER_ID, 200)
+    };
     let out = probe_threads("newline", &[thread(main_header(), MAIN_ID, 100), newline]);
-    assert!(matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID), "{out}");
+    assert!(
+        matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+        "{out}"
+    );
     assert!(!out.contains(OTHER_ID), "{out}");
 
-    let slash = Thread { folder: "d\\a\\ny", ..thread(main_header(), MAIN_ID, 100) };
+    let slash = Thread {
+        folder: "d\\a\\ny",
+        ..thread(main_header(), MAIN_ID, 100)
+    };
     let out = probe_threads("backslash", &[slash]);
     match found(&out) {
-        Lookup::Found { path, .. } => assert!(path.ends_with(&format!("sessions/d\\a\\ny/rollout-day-{MAIN_ID}.jsonl")), "{path}"),
+        Lookup::Found { path, .. } => assert!(
+            path.ends_with(&format!("sessions/d\\a\\ny/rollout-day-{MAIN_ID}.jsonl")),
+            "{path}"
+        ),
         other => panic!("{other:?}: {out}"),
     }
 }
@@ -346,11 +459,20 @@ fn an_answer_cut_short_decides_nothing() {
     // Review 118 (high): output cut after a rollout line, before the end mark,
     // could admit a thread whose classification never arrived.
     let whole = format!("name codex\nprocstart 1\nrollout 100 {R1}\nlock 100 {L1}\nend\n");
-    assert!(matches!(locate::lookup(Some(Agent::Codex), Some(&whole)), Lookup::Found { .. }));
+    assert!(matches!(
+        locate::lookup(Some(Agent::Codex), Some(&whole)),
+        Lookup::Found { .. }
+    ));
     let cut = format!("name codex\nprocstart 1\nrollout 100 {R1}\n");
-    assert_eq!(locate::lookup(Some(Agent::Codex), Some(&cut)), Lookup::Missed("the lookup was cut short"));
+    assert_eq!(
+        locate::lookup(Some(Agent::Codex), Some(&cut)),
+        Lookup::Missed("the lookup was cut short")
+    );
     let cut = format!("name claude\nprocstart 9001\nsession {SID}\nsessionstart 9001\n");
-    assert_eq!(locate::lookup(Some(Agent::Claude), Some(&cut)), Lookup::Missed("the lookup was cut short"));
+    assert_eq!(
+        locate::lookup(Some(Agent::Claude), Some(&cut)),
+        Lookup::Missed("the lookup was cut short")
+    );
 }
 
 #[test]
@@ -444,7 +566,9 @@ fn the_desk_script_output_parses_into_a_probe() {
     assert!(p.complete);
     assert_eq!(p.codex_open, vec![(R1.into(), 100), (L1.into(), 0)]);
 
-    let out = format!("name claude\nprocstart 9001\nsession {SID}\nsessionstart 9001\nlog /x/a b.jsonl\nend\n");
+    let out = format!(
+        "name claude\nprocstart 9001\nsession {SID}\nsessionstart 9001\nlog /x/a b.jsonl\nend\n"
+    );
     let p = locate::parse_probe(&out);
     assert_eq!(p.claude_session.as_deref(), Some(SID));
     assert_eq!(p.claude_start, Some(9001));
@@ -458,7 +582,10 @@ fn a_launcher_wrapped_agent_is_located_as_that_agent() {
     let mut p = claude_probe(SID, Some(9001), Some(9001), &["/x/a.jsonl"]);
     p.name = "node".into();
     assert_eq!(locate::decide(&p), Lookup::None);
-    assert!(matches!(locate::decide_for(Agent::Claude, &p), Lookup::Found { .. }));
+    assert!(matches!(
+        locate::decide_for(Agent::Claude, &p),
+        Lookup::Found { .. }
+    ));
 }
 
 // ---- the four results (spec: the lookup's results)
@@ -469,26 +596,50 @@ fn no_session_file_or_no_rollout_is_missed() {
     p.claude_session = None;
     assert_eq!(locate::decide(&p), Lookup::Missed("no session file"));
     let p = claude_probe("?", None, Some(9001), &[]);
-    assert_eq!(locate::decide(&p), Lookup::Missed("session file unreadable"));
-    assert_eq!(locate::decide(&codex_probe(&[])), Lookup::Missed("no rollout open"));
+    assert_eq!(
+        locate::decide(&p),
+        Lookup::Missed("session file unreadable")
+    );
+    assert_eq!(
+        locate::decide(&codex_probe(&[])),
+        Lookup::Missed("no rollout open")
+    );
 }
 
 #[test]
 fn the_lookup_is_none_without_an_agent_and_missed_when_the_desk_does_not_answer() {
     assert_eq!(locate::lookup(None, Some("name zsh\nend\n")), Lookup::None);
-    assert!(matches!(locate::lookup(Some(Agent::Claude), None), Lookup::Missed(_)));
-    let out = format!("name claude\nprocstart 9001\nsession {SID}\nsessionstart 9001\nlog /x/a.jsonl\nend\n");
+    assert!(matches!(
+        locate::lookup(Some(Agent::Claude), None),
+        Lookup::Missed(_)
+    ));
+    let out = format!(
+        "name claude\nprocstart 9001\nsession {SID}\nsessionstart 9001\nlog /x/a.jsonl\nend\n"
+    );
     assert_eq!(
         locate::lookup(Some(Agent::Claude), Some(&out)),
-        Lookup::Found { path: "/x/a.jsonl".into(), session: SID.into() }
+        Lookup::Found {
+            path: "/x/a.jsonl".into(),
+            session: SID.into()
+        }
     );
 }
 
 #[test]
 fn two_agents_in_one_folder_each_find_their_own_log() {
     let b_sid = "bbbbbbbb-5555-4555-8555-555555555555";
-    let a = claude_probe(SID, Some(9001), Some(9001), &["/u/.claude/projects/-work-website/a.jsonl"]);
-    let b = claude_probe(b_sid, Some(9100), Some(9100), &["/u/.claude/projects/-work-website/b.jsonl"]);
+    let a = claude_probe(
+        SID,
+        Some(9001),
+        Some(9001),
+        &["/u/.claude/projects/-work-website/a.jsonl"],
+    );
+    let b = claude_probe(
+        b_sid,
+        Some(9100),
+        Some(9100),
+        &["/u/.claude/projects/-work-website/b.jsonl"],
+    );
     let session = |l: Lookup| match l {
         Lookup::Found { session, .. } => session,
         other => panic!("{other:?}"),
@@ -594,4 +745,220 @@ fn empty_that_finds_its_log_or_a_new_session_is_not_missed() {
     let mut g = EmptyGuard::default();
     g.turn_ended(&found);
     assert_eq!(g.apply(empty()), empty());
+}
+
+// ---- Review 133 (round 3): main only on a clean header; a lock alone needs evidence.
+
+#[test]
+fn a_malformed_or_sourceless_header_is_never_main() {
+    for (case, h) in [
+        // Astra (133, high): both were classed main.
+        (
+            "missing comma",
+            format!(
+                r#"{{"type":"session_meta","payload":{{"id":"{OTHER_ID}","source":"cli" "cwd":"/w"}}}}"#
+            ),
+        ),
+        (
+            "empty source",
+            header(&format!(r#"{{"id":"{OTHER_ID}","source":""}}"#)),
+        ),
+        (
+            "number source",
+            header(&format!(r#"{{"id":"{OTHER_ID}","source":7}}"#)),
+        ),
+        (
+            "null source",
+            header(&format!(r#"{{"id":"{OTHER_ID}","source":null}}"#)),
+        ),
+        (
+            "object source",
+            header(&format!(r#"{{"id":"{OTHER_ID}","source":{{"cli":true}}}}"#)),
+        ),
+        (
+            "text after",
+            format!(
+                "{} x",
+                header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli"}}"#))
+            ),
+        ),
+        (
+            "trailing comma",
+            header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli",}}"#)),
+        ),
+        (
+            "two sources",
+            header(&format!(
+                r#"{{"id":"{OTHER_ID}","source":{{"subagent":"review"}},"source":"cli"}}"#
+            )),
+        ),
+        (
+            "two types",
+            format!(
+                r#"{{"type":"session_meta","type":"x","payload":{{"id":"{OTHER_ID}","source":"cli"}}}}"#
+            ),
+        ),
+        (
+            "an array",
+            format!(
+                r#"[{}]"#,
+                header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli"}}"#))
+            ),
+        ),
+    ] {
+        let newer = Thread {
+            text: format!("{h}\n"),
+            ..thread("", OTHER_ID, 200)
+        };
+        let out = probe_threads(case, &[thread(main_header(), MAIN_ID, 100), newer]);
+        assert!(
+            matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+            "{case}: {out}"
+        );
+        assert!(!out.contains(OTHER_ID), "{case}: {out}");
+    }
+}
+
+#[test]
+fn an_escaped_spelling_of_a_header_key_is_read_as_that_key() {
+    // Astra (133): an escaped `source` key in a valid main header was ignored.
+    for (case, h) in [
+        (
+            "source key",
+            header(&format!(r#"{{"id":"{OTHER_ID}","s\u006furce":"cli"}}"#)),
+        ),
+        (
+            "type key",
+            format!(
+                r#"{{"t\u0079pe":"session_meta","payload":{{"id":"{OTHER_ID}","source":"cli"}}}}"#
+            ),
+        ),
+        (
+            "type value",
+            format!(
+                r#"{{"type":"session\u005Fmeta","payload":{{"id":"{OTHER_ID}","source":"cli"}}}}"#
+            ),
+        ),
+    ] {
+        let newer = Thread {
+            text: format!("{h}\n"),
+            ..thread("", OTHER_ID, 200)
+        };
+        let out = probe_threads(case, &[thread(main_header(), MAIN_ID, 100), newer]);
+        assert!(
+            matches!(found(&out), Lookup::Found { session, .. } if session == OTHER_ID),
+            "{case}: {out}"
+        );
+    }
+    let sub = header(&format!(
+        r#"{{"id":"{OTHER_ID}","source":{{"sub\u0061gent":"review"}}}}"#
+    ));
+    let newer = Thread {
+        text: format!("{sub}\n"),
+        ..thread("", OTHER_ID, 200)
+    };
+    let out = probe_threads(
+        "escaped subagent",
+        &[thread(main_header(), MAIN_ID, 100), newer],
+    );
+    assert!(
+        matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+        "{out}"
+    );
+    assert!(!out.contains(OTHER_ID), "{out}");
+}
+
+#[test]
+fn a_lock_whose_rollout_was_not_seen_open_is_admitted_only_on_evidence() {
+    // Astra (133, high): a subagent rollout's descriptor missed while its lock
+    // was seen left the lock eligible, and as the newest it became an empty
+    // chat in place of the main one.
+    let sub = header(&format!(
+        r#"{{"id":"{OTHER_ID}","source":{{"subagent":"review"}}}}"#
+    ));
+    let unseen = Thread {
+        rollout: Rollout::Unseen,
+        ..thread(&sub, OTHER_ID, 200)
+    };
+    let out = probe_threads(
+        "unseen subagent",
+        &[thread(main_header(), MAIN_ID, 100), unseen],
+    );
+    assert!(
+        matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+        "{out}"
+    );
+    assert!(!out.contains(OTHER_ID), "{out}");
+
+    // A main rollout not seen open is read from disk: it is that thread's log.
+    let main = header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli"}}"#));
+    let unseen = Thread {
+        rollout: Rollout::Unseen,
+        ..thread(&main, OTHER_ID, 200)
+    };
+    let out = probe_threads(
+        "unseen main",
+        &[thread(main_header(), MAIN_ID, 100), unseen],
+    );
+    match found(&out) {
+        Lookup::Found { path, session } => {
+            assert_eq!(session, OTHER_ID, "{out}");
+            assert!(
+                path.ends_with(&format!("rollout-day-{OTHER_ID}.jsonl")),
+                "{out}"
+            );
+        }
+        other => panic!("{other:?}: {out}"),
+    }
+
+    // A rollout on disk that cannot be classified (unfinished) admits nothing.
+    let broken = Thread {
+        text: header(&format!(r#"{{"id":"{OTHER_ID}""#)),
+        rollout: Rollout::Unseen,
+        ..thread("", OTHER_ID, 200)
+    };
+    let out = probe_threads(
+        "unseen broken",
+        &[thread(main_header(), MAIN_ID, 100), broken],
+    );
+    assert!(
+        matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+        "{out}"
+    );
+    assert!(!out.contains(OTHER_ID), "{out}");
+
+    // /new before its first message: the thread has no rollout anywhere yet,
+    // which is what tells it from a missed one. It stays today's empty chat.
+    let fresh = Thread {
+        rollout: Rollout::None,
+        ..thread("", OTHER_ID, 200)
+    };
+    let out = probe_threads("new thread", &[thread(main_header(), MAIN_ID, 100), fresh]);
+    assert_eq!(
+        found(&out),
+        Lookup::Empty {
+            session: OTHER_ID.into()
+        },
+        "{out}"
+    );
+}
+
+#[test]
+fn a_lock_with_two_rollouts_on_disk_and_none_open_is_not_admitted() {
+    let main = header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli"}}"#));
+    let a = Thread {
+        rollout: Rollout::Unseen,
+        ..thread(&main, OTHER_ID, 200)
+    };
+    let b = Thread {
+        rollout: Rollout::Unseen,
+        folder: "day2",
+        ..thread(&main, OTHER_ID, 200)
+    };
+    let out = probe_threads("two on disk", &[thread(main_header(), MAIN_ID, 100), a, b]);
+    assert!(
+        matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+        "{out}"
+    );
+    assert!(!out.contains(OTHER_ID), "{out}");
 }
