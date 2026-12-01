@@ -60,26 +60,66 @@ fn codex_spinner_frames_leave_the_agent_row_unchanged() {
     assert_eq!(first[0].name, "website");
 }
 
+/// An agent row for a Codex terminal that reports itself working.
+fn codex(address: &str) -> Value {
+    status(
+        agent(address, Some("working"), 0),
+        json!({"state": "working", "app": "codex"}),
+    )
+}
+
+fn name_for(t: &mut Tracker, terminal: Value) -> String {
+    t.observe(WSL, &[terminal], 1);
+    t.rows()[0].name.clone()
+}
+
 #[test]
-fn only_a_leading_spinner_is_removed_from_an_agent_title() {
+fn only_a_leading_codex_spinner_frame_is_removed_from_a_codex_title() {
     let mut t = tracker_knowing_wsl();
+    // Codex's ten spinner frames, each followed by a space, then the title.
+    for frame in ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] {
+        let title = format!("{frame} website");
+        assert_eq!(name_for(&mut t, with(codex("t1"), "title", json!(title))), "website", "{title:?}");
+    }
     for (title, name) in [
         ("website", "website"),
-        ("web⠙site", "web⠙site"),
-        ("⠙", "Claude Code"),
-        ("\t⣿  website", "website"),
+        // Leading whitespace and controls before the frame.
+        ("\t⠙  website", "website"),
+        // A spinner frame alone: the program's name, never a blinking glyph.
+        ("⠙", "Codex"),
+        ("⠙ ", "Codex"),
+        // Real braille stays: a braille word, a glyph that is no spinner frame,
+        // a frame joined to the word, a frame inside the title.
+        ("⠃⠗ website", "⠃⠗ website"),
+        ("⠃⠗", "⠃⠗"),
+        ("⣿ website", "⣿ website"),
+        ("⠙website", "⠙website"),
+        ("web ⠙ site", "web ⠙ site"),
     ] {
-        t.observe(
-            WSL,
-            &[with(agent("t1", Some("working"), 0), "title", json!(title))],
-            1,
-        );
-        assert_eq!(t.rows()[0].name, name, "{title:?}");
+        assert_eq!(name_for(&mut t, with(codex("t1"), "title", json!(title))), name, "{title:?}");
     }
+}
 
-    let terminal = with(agent("t1", Some("working"), 0), "title", json!("⠙ website"));
-    t.observe(WSL, &[with(terminal, "name", json!("⠼ docs"))], 1);
-    assert_eq!(t.rows()[0].name, "⠼ docs");
+#[test]
+fn another_programs_braille_title_is_shown_whole() {
+    let mut t = tracker_knowing_wsl();
+    // agent() is Claude Code: nothing is stripped from its title, frame or not.
+    for (title, name) in [
+        ("⠃⠗", "⠃⠗"),
+        ("⠗", "⠗"),
+        ("⠙ website", "⠙ website"),
+        ("\t⣿  website", "⣿ website"),
+    ] {
+        let terminal = with(agent("t1", Some("working"), 0), "title", json!(title));
+        assert_eq!(name_for(&mut t, terminal), name, "{title:?}");
+    }
+}
+
+#[test]
+fn a_terminal_name_is_never_stripped() {
+    let mut t = tracker_knowing_wsl();
+    let terminal = with(codex("t1"), "title", json!("⠙ website"));
+    assert_eq!(name_for(&mut t, with(terminal, "name", json!("⠼ docs"))), "⠼ docs");
 }
 
 // ---- the spec table ----
