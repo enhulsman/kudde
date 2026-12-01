@@ -1076,6 +1076,135 @@ fn gated_connection_with_rejection(
     )
 }
 
+/// russh's `ChannelTx` with its session queue full (review 139): a frame is
+/// parked before there is room and goes out on the next poll whatever that
+/// poll is given. `full` holds every write; `room` wakes the writer.
+#[derive(Clone, Default)]
+struct SendQueue(Arc<Mutex<(bool, Option<std::task::Waker>)>>);
+
+impl SendQueue {
+    fn full(&self) {
+        self.0.lock().unwrap().0 = true;
+    }
+    fn room(&self) {
+        let waker = {
+            let mut q = self.0.lock().unwrap();
+            q.0 = false;
+            q.1.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+struct ParkingWriter {
+    inner: WriteHalf<DuplexStream>,
+    queue: SendQueue,
+    parked: Option<Vec<u8>>,
+}
+
+impl tokio::io::AsyncWrite for ParkingWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let this = &mut *self;
+        let parked = this.parked.get_or_insert_with(|| bytes.to_vec()).clone();
+        {
+            let mut q = this.queue.0.lock().unwrap();
+            if q.0 {
+                q.1 = Some(cx.waker().clone());
+                return std::task::Poll::Pending;
+            }
+        }
+        let n = std::task::ready!(Pin::new(&mut this.inner).poll_write(cx, &parked))?;
+        assert_eq!(n, parked.len(), "fixture writes whole small frames");
+        this.parked = None;
+        std::task::Poll::Ready(Ok(n))
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+fn parking_connection(rig: &Rig, epoch: u64) -> (Core, SendQueue) {
+    let (app, core) = tokio::io::duplex(1 << 20);
+    let (app_r, app_w) = tokio::io::split(app);
+    let (r, w) = tokio::io::split(core);
+    let queue = SendQueue::default();
+    let client = herdr_proto::rpc::Client::start(
+        app_r,
+        ParkingWriter {
+            inner: app_w,
+            queue: queue.clone(),
+            parked: None,
+        },
+    );
+    rig.hub.publish_conn(
+        WS,
+        Conn {
+            epoch,
+            client,
+            sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+        },
+    );
+    (
+        Core {
+            host: WS.into(),
+            r,
+            w,
+            exit: None,
+            serve_start: false,
+        },
+        queue,
+    )
+}
+
+/// The terminal task got past a write: it left Typing (the link ended) or
+/// finished (its view closed). False when it stayed silent for 5 s.
+async fn released(screen: &mut Screen) -> bool {
+    loop {
+        if screen.states[screen.consumed..]
+            .iter()
+            .any(|s| s.phase != TermPhase::Typing)
+        {
+            return true;
+        }
+        match tokio::time::timeout(Duration::from_secs(5), screen.seen.recv()).await {
+            Ok(Some(Seen::Frame(f))) => screen.apply(&f),
+            Ok(Some(Seen::State(s))) => screen.states.push(s),
+            Ok(Some(Seen::Interrupted(r))) => screen.reports.push(r),
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Every frame the phone sends until it closes the link or goes quiet.
+async fn frames_until_quiet(core: &mut Core) -> (Vec<wire::Frame>, bool) {
+    let mut seen = vec![];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), wire::read_frame(&mut core.r)).await {
+            Ok(Ok(Some(f))) => seen.push(f),
+            Ok(_) => return (seen, true),
+            Err(_) => return (seen, false),
+        }
+    }
+}
+
 async fn typing_plain(rig: &Rig, core: &mut Core, channel: u32) -> (crate::TerminalView, Screen) {
     let Open { cmds, mut screen } = open_with(rig, true);
     core.attach(channel, PHONE).await;
@@ -1305,5 +1434,38 @@ async fn arrows_repeat_is_bounded_and_cancelled_before_handoff() {
         view.type_plain("ok".into(), false);
         step.send(Ok(())).unwrap();
         plain_bytes(&mut core, &mut confirmations, 5, "ok").await;
+    }
+}
+
+// Review 139 (high and medium): a key parked by a full transport and then
+// cancelled (its tap expired, the view closed) must never reach the core, and
+// the terminal must not stay waiting on the write while output keeps coming.
+#[tokio::test(start_paused = true)]
+async fn a_parked_key_cancelled_by_expiry_or_close_never_goes_out_and_frees_the_terminal() {
+    for case in ["expiry", "close"] {
+        let rig = rig(&format!("parked-{case}"));
+        let (mut core, queue) = parking_connection(&rig, 1);
+        let (view, mut screen) = typing_plain(&rig, &mut core, 5).await;
+        queue.full();
+        view.type_plain("x".into(), true);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        core.send(5, wire::DATA, b"output keeps coming").await;
+        match case {
+            "expiry" => tokio::time::advance(Duration::from_secs(2)).await,
+            _ => view.close(),
+        }
+        assert!(
+            released(&mut screen).await,
+            "{case}: the terminal still waits on the parked write; saw {:?}",
+            screen.states
+        );
+        queue.room();
+        let (frames, _) = frames_until_quiet(&mut core).await;
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f.channel == 5 && f.kind == wire::DATA),
+            "{case}: the cancelled key reached the core: {frames:?}"
+        );
     }
 }

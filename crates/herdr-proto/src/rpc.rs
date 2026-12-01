@@ -33,6 +33,8 @@ const EARLY_LIMIT: usize = 4 << 20;
 const EARLY_ITEM_COST: usize = 64;
 /// How long a closing connection waits for the transport to shut down.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
+/// How often a guarded write the transport holds rechecks its guard.
+const GUARD_RECHECK: Duration = Duration::from_millis(50);
 
 pub fn timeout_for(method: &str) -> Duration {
     if method == "terminal.interrupt" {
@@ -488,16 +490,42 @@ async fn write_frames<W: AsyncWrite + Unpin>(
                     } => {
                         // Recheck on each poll until the transport takes the
                         // first bytes. Finish a started frame to preserve framing.
+                        //
+                        // Review 139: russh's ChannelTx copies the frame and
+                        // parks it before its session queue has room, answers
+                        // Pending, and sends the parked frame on its next
+                        // poll_write whatever that is given. So once the
+                        // transport answered Pending the frame may be
+                        // committed: a cancellation from then on ends the
+                        // connection rather than reuse a writer that holds
+                        // the cancelled bytes. While the transport holds the
+                        // write, a tick rechecks the guard, so an expiry or a
+                        // closed view is seen without the transport waking;
+                        // the tick exists only while a guarded write waits.
+                        let mut offered = false;
+                        let mut tick = tokio::time::interval(GUARD_RECHECK);
+                        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                         let first = std::future::poll_fn(|cx| {
                             let active = shared.upgrade().is_some_and(|shared| {
                                 shared.routes.lock().unwrap().streams.contains_key(&channel)
                             });
                             if done.is_closed() || !active || !current() {
-                                return std::task::Poll::Ready(Ok(None));
+                                return std::task::Poll::Ready(if offered {
+                                    Err(std::io::Error::other(
+                                        "a cancelled terminal write was already offered to the transport",
+                                    ))
+                                } else {
+                                    Ok(None)
+                                });
                             }
-                            std::pin::Pin::new(&mut writer)
-                                .poll_write(cx, &frame)
-                                .map_ok(Some)
+                            match std::pin::Pin::new(&mut writer).poll_write(cx, &frame) {
+                                std::task::Poll::Pending => {
+                                    offered = true;
+                                    while tick.poll_tick(cx).is_ready() {}
+                                    std::task::Poll::Pending
+                                }
+                                ready => ready.map_ok(Some),
+                            }
                         })
                         .await?;
                         if let Some(first) = first {
