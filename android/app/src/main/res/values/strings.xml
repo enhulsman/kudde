@@ -221,6 +221,7 @@
     <string name="phone_key_clip_label">authorized_keys line</string>
     <!-- %1$s is why, from KeyManager. -->
     <string name="phone_key_unavailable">The phone key is not available: %1$s</string>
+    <string name="phone_key_invalidated">The phone key was deleted because the screen lock was removed. Set a screen lock, then repair each machine so it takes the new key.</string>
 
     <!-- The terminal screen (renders 3, 4, 4b, 5). -->
     <!-- The queue strip: how many other agents need you, then the next one. -->

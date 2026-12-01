@@ -24,8 +24,8 @@ class KeyManagerTest {
 
     @Test
     fun theKeyIsCreatedOnceInStrongBoxAndReusedAfterARestart() {
-        val first = KeyManager(backend).publicKey()
-        val afterRestart = KeyManager(backend).publicKey()
+        val first = testKeyManager(backend).publicKey()
+        val afterRestart = testKeyManager(backend).publicKey()
         assertEquals(listOf(Generate(KeyManager.ALIAS, strongBox = true)), backend.generated)
         assertArrayEquals(first, afterRestart)
     }
@@ -33,8 +33,8 @@ class KeyManagerTest {
     @Test
     fun withoutStrongBoxTheKeyGoesToTheTeeOnce() {
         backend.strongBox = false
-        KeyManager(backend).publicKey()
-        KeyManager(backend).publicKey()
+        testKeyManager(backend).publicKey()
+        testKeyManager(backend).publicKey()
         assertEquals(
             listOf(Generate(KeyManager.ALIAS, strongBox = true), Generate(KeyManager.ALIAS, strongBox = false)),
             backend.attempts,
@@ -44,10 +44,10 @@ class KeyManagerTest {
 
     @Test
     fun anUnreadableExistingKeyIsReportedNeverReplaced() {
-        KeyManager(backend).publicKey()
+        testKeyManager(backend).publicKey()
         backend.readFails = true
-        val e = assertThrows(KeyUnavailableException::class.java) { KeyManager(backend).publicKey() }
-        assertTrue(e.message!!.isNotEmpty())
+        val e = assertThrows(KeyUnavailableException::class.java) { testKeyManager(backend).publicKey() }
+        assertEquals("The phone key could not be read: cannot read", e.message)
         assertEquals(1, backend.generated.size)
         assertEquals(0, backend.deleted)
     }
@@ -55,7 +55,8 @@ class KeyManagerTest {
     @Test
     fun aKeystoreThatCannotBeOpenedIsReportedWithoutCreatingAKey() {
         backend.containsFails = true
-        assertThrows(KeyUnavailableException::class.java) { KeyManager(backend).publicKey() }
+        val e = assertThrows(KeyUnavailableException::class.java) { testKeyManager(backend).publicKey() }
+        assertEquals("The phone's key store could not be opened: AndroidKeyStore not found", e.message)
         assertEquals(emptyList<Generate>(), backend.attempts)
     }
 
@@ -64,7 +65,8 @@ class KeyManagerTest {
         // Only a missing StrongBox falls back to the TEE (as in the spike); any
         // other failure, such as no screen lock, is surfaced.
         backend.generateFails = true
-        assertThrows(KeyUnavailableException::class.java) { KeyManager(backend).publicKey() }
+        val e = assertThrows(KeyUnavailableException::class.java) { testKeyManager(backend).publicKey() }
+        assertEquals("The phone key could not be created: Secure lock screen must be enabled", e.message)
         assertEquals(listOf(Generate(KeyManager.ALIAS, strongBox = true)), backend.attempts)
     }
 
@@ -77,9 +79,9 @@ class KeyManagerTest {
         backend.keys[KeyManager.ALIAS] = P256_SPKI_PREFIX + point
         assertEquals(
             "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU= kudde",
-            KeyManager(backend).publicKeyLine(),
+            testKeyManager(backend).publicKeyLine(),
         )
-        assertEquals(expectedLine(point, "kudde"), KeyManager(backend).publicKeyLine())
+        assertEquals(expectedLine(point, "kudde"), testKeyManager(backend).publicKeyLine())
     }
 
     @Test
@@ -88,12 +90,12 @@ class KeyManagerTest {
         val public = pair.public as ECPublicKey
         backend.keys[KeyManager.ALIAS] = public.encoded
         val point = byteArrayOf(4) + public.w.affineX.toFixed32() + public.w.affineY.toFixed32()
-        assertEquals(expectedLine(point, "kudde"), KeyManager(backend).publicKeyLine())
+        assertEquals(expectedLine(point, "kudde"), testKeyManager(backend).publicKeyLine())
     }
 
     @Test
     fun theAuthorizedKeysLineRestrictsThePublicKeyToHerdrCore() {
-        val manager = KeyManager(backend)
+        val manager = testKeyManager(backend)
         val line = manager.authorizedKeysLine()
         assertTrue(line, line.startsWith("restrict,command=\""))
         assertTrue(line, line.endsWith("\" " + manager.publicKeyLine()))
@@ -101,14 +103,14 @@ class KeyManagerTest {
 
     @Test
     fun theSignerReturnsTheKeystoreSignature() {
-        val manager = KeyManager(backend)
+        val manager = testKeyManager(backend)
         manager.publicKey()
         assertArrayEquals(byteArrayOf(1, 2, 3) + "data".toByteArray(), manager.signer().sign("data".toByteArray()))
     }
 
     @Test
     fun anExpiredAuthenticationWindowAsksForTheUser() {
-        val manager = KeyManager(backend)
+        val manager = testKeyManager(backend)
         manager.publicKey()
         backend.signFailure = KeyNeedsUserAuthException()
         assertThrows(SignException.NeedsUserAuth::class.java) { manager.signer().sign(byteArrayOf(0)) }
@@ -116,11 +118,11 @@ class KeyManagerTest {
 
     @Test
     fun anInvalidatedKeyFailsToSignAndIsKept() {
-        val manager = KeyManager(backend)
+        val manager = testKeyManager(backend)
         manager.publicKey()
         backend.signFailure = KeyInvalidatedException(IllegalStateException("lock screen removed"))
         val e = assertThrows(SignException.Failed::class.java) { manager.signer().sign(byteArrayOf(0)) }
-        assertTrue(e.detail, e.detail.contains("can no longer be used"))
+        assertEquals(PHONE_KEY_INVALIDATED, e.detail)
         assertEquals(1, backend.generated.size)
         assertEquals(0, backend.deleted)
         assertTrue(backend.keys.containsKey(KeyManager.ALIAS))
@@ -128,16 +130,25 @@ class KeyManagerTest {
 
     @Test
     fun anyOtherSigningErrorFailsWithItsDetail() {
-        val manager = KeyManager(backend)
+        val manager = testKeyManager(backend)
         manager.publicKey()
         backend.signFailure = IllegalStateException("keystore busy")
         val e = assertThrows(SignException.Failed::class.java) { manager.signer().sign(byteArrayOf(0)) }
-        assertTrue(e.detail, e.detail.contains("keystore busy"))
+        assertEquals("keystore busy", e.detail)
+    }
+
+    @Test
+    fun aMissingPrivateKeyKeepsItsOwnSigningDetail() {
+        val manager = testKeyManager(backend)
+        manager.publicKey()
+        backend.signFailure = java.security.UnrecoverableKeyException("no private key for the alias")
+        val e = assertThrows(SignException.Failed::class.java) { manager.signer().sign(byteArrayOf(0)) }
+        assertEquals("no private key for the alias", e.detail)
     }
 
     @Test
     fun theSignerIsOneObject() {
-        val manager = KeyManager(backend)
+        val manager = testKeyManager(backend)
         assertSame(manager.signer(), manager.signer())
     }
 
@@ -159,6 +170,11 @@ class KeyManagerTest {
         return "ecdsa-sha2-nistp256 ${Base64.getEncoder().encodeToString(out.toByteArray())} $comment"
     }
 }
+
+internal const val PHONE_KEY_INVALIDATED =
+    "The phone key was deleted because the screen lock was removed. Set a screen lock, then repair each machine so it takes the new key."
+
+internal fun testKeyManager(backend: KeyBackend) = KeyManager(backend, PHONE_KEY_INVALIDATED)
 
 private val P256_SPKI_PREFIX = (
     "3059301306072a8648ce3d020106082a8648ce3d030107034200"

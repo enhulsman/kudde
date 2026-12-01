@@ -16,9 +16,13 @@ import uniffi.kudde_mobile.authorizedKeysLine as restrictedLine
  * repaired: a lost or replaced key would lock the phone out of every machine,
  * so this class never deletes or re-creates a key that exists.
  */
-class KeyManager(private val backend: KeyBackend, private val alias: String = ALIAS) {
+class KeyManager(
+    private val backend: KeyBackend,
+    invalidatedKeyMessage: String,
+    private val alias: String = ALIAS,
+) {
     private var cached: ByteArray? = null
-    private val signer = KeystoreSigner(backend, alias)
+    private val signer = KeystoreSigner(backend, alias, invalidatedKeyMessage)
 
     /** The public key (SubjectPublicKeyInfo DER); creates the key if there is none yet. */
     @Synchronized
@@ -67,13 +71,17 @@ class KeyManager(private val backend: KeyBackend, private val alias: String = AL
 }
 
 /** Reports an expired authentication window as NeedsUserAuth, as the hub expects. */
-private class KeystoreSigner(private val backend: KeyBackend, private val alias: String) : SshSigner {
+private class KeystoreSigner(
+    private val backend: KeyBackend,
+    private val alias: String,
+    private val invalidatedKeyMessage: String,
+) : SshSigner {
     override fun sign(data: ByteArray): ByteArray = try {
         backend.sign(alias, data)
     } catch (e: KeyNeedsUserAuthException) {
         throw SignException.NeedsUserAuth()
     } catch (e: KeyInvalidatedException) {
-        throw SignException.Failed("the phone key can no longer be used: ${e.describe()}")
+        throw SignException.Failed(invalidatedKeyMessage)
     } catch (e: Exception) {
         throw SignException.Failed(e.describe())
     }
