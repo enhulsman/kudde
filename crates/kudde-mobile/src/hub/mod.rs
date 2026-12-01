@@ -152,6 +152,11 @@ pub struct MachineView {
     /// Last desk read in this run, retained across connection loss.
     #[uniffi(default = None)]
     pub desk: Option<DeskView>,
+    /// Every live child terminal in this connection's terminal list, with a
+    /// desk pane or without: a peek ends only when its child is missing here.
+    /// None while not connected, when the list kept from before may be stale.
+    #[uniffi(default = None)]
+    pub live_children: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -1314,11 +1319,18 @@ impl HubCore {
 
 fn build_snapshot(st: &State) -> HubSnapshot {
     let mut children: HashMap<(String, String), Vec<SubAgent>> = HashMap::new();
+    let mut live_children: HashMap<&str, Vec<String>> = HashMap::new();
     for (machine, child) in st.tracker.child_terminals() {
+        live_children
+            .entry(machine)
+            .or_default()
+            .push(child.address.clone());
+        // Offered only when the desk proves it has no pane: an unread or
+        // unreadable desk may well give it one.
         let Some(desk) = st.desks.get(machine) else {
             continue;
         };
-        if desk.contains_pane(&child.address) {
+        if desk.has_pane(&child.address) != Some(false) {
             continue;
         }
         children
@@ -1346,6 +1358,10 @@ fn build_snapshot(st: &State) -> HubSnapshot {
                 let state = live.map_or(MachineState::Paused, |l| l.state.clone());
                 MachineView {
                     desk: st.desks.get(&m.name).map(desk::HeldDesk::view),
+                    // Connected is set with the terminal list it was read from.
+                    live_children: live
+                        .filter(|l| matches!(l.state, MachineState::Connected { .. }))
+                        .map(|_| live_children.remove(m.name.as_str()).unwrap_or_default()),
                     name: m.name.clone(),
                     host: m.host.clone(),
                     port: m.port,

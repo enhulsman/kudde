@@ -61,8 +61,29 @@ pub enum DeskNoteView {
     Unreadable,
 }
 
-use herdr_proto::layout::{self, Desk, DeskNote, DeskPane};
+use std::collections::BTreeSet;
+
+use herdr_proto::layout::{self, Desk, DeskNote, DeskPane, Layout};
 use serde_json::Value;
+
+// Counts placement checks while a snapshot is built, for the regression test.
+#[cfg(test)]
+thread_local! {
+    pub(super) static PLACEMENT_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every terminal the document gives a pane, in any tab, including tabs the
+/// phone cannot draw; None when the document could not be read, so no
+/// terminal is known to be without one. No document assigns no panes.
+pub(super) fn assigned(doc: &Value) -> Option<BTreeSet<String>> {
+    if doc.is_null() {
+        return Some(BTreeSet::new());
+    }
+    match layout::placed(doc) {
+        Layout::Placed(placed) => Some(placed),
+        Layout::Unreadable(_) => None,
+    }
+}
 
 /// Kept outside Live so a lost connection keeps the last seated view.
 pub(super) struct HeldDesk {
@@ -72,11 +93,15 @@ pub(super) struct HeldDesk {
     /// Read on the connection there is now, and no read failed since: only
     /// then is Rename offered (rename-from-phone D4).
     pub fresh: bool,
+    /// Read once per document, so snapshots look children up instead of
+    /// walking the desk for each.
+    assigned: Option<BTreeSet<String>>,
 }
 impl HeldDesk {
     pub fn new(
         version: u64,
         read: Result<Desk, DeskNote>,
+        assigned: Option<BTreeSet<String>>,
         terminals: &[Value],
         fresh: bool,
     ) -> Self {
@@ -86,6 +111,7 @@ impl HeldDesk {
             read,
             seated,
             fresh,
+            assigned,
         }
     }
     pub fn reseat(&mut self, terminals: &[Value]) {
@@ -109,16 +135,12 @@ impl HeldDesk {
         view
     }
 
-    pub fn contains_pane(&self, address: &str) -> bool {
-        // Seating makes child panes vacant for Spaces. Peek needs to know
-        // whether a pane was assigned in the document before seating.
-        self.read.as_ref().is_ok_and(|desk| {
-            desk.spaces
-                .iter()
-                .flat_map(|s| &s.tabs)
-                .flat_map(|t| &t.cells)
-                .any(|c| matches!(&c.pane, DeskPane::Terminal { address: a } if a == address))
-        })
+    /// Whether the document assigns this terminal a pane, before seating
+    /// (which empties child panes for Spaces); None when that is unknown.
+    pub fn has_pane(&self, address: &str) -> Option<bool> {
+        #[cfg(test)]
+        PLACEMENT_WORK.with(|w| w.set(w.get() + 1));
+        self.assigned.as_ref().map(|set| set.contains(address))
     }
 }
 fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {

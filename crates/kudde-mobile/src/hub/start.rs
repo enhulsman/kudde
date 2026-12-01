@@ -197,7 +197,8 @@ pub(super) async fn read_layout_with(
             let read = parse(&got["value"]);
             // The pane names follow the layout read (rename-from-phone D3).
             let titles = read.as_ref().map(layout::pane_titles).unwrap_or_default();
-            (spaces, Some((version, read, titles)))
+            let assigned = super::desk::assigned(&got["value"]);
+            (spaces, Some((version, read, titles, assigned)))
         }
         Err(CallError::Lost) => return,
         Err(e) => {
@@ -212,7 +213,7 @@ pub(super) async fn read_layout_with(
         // The start sheet retains its existing behavior even for a late read.
         live.places.spaces = Some(spaces);
         let (newer, keep) = match (&read, st.desks.get(&name)) {
-            (Some((version, read, _)), held) => (
+            (Some((version, read, ..)), held) => (
                 held.is_none_or(|h| version.unwrap_or(0) >= h.version),
                 // An unreadable document does not replace a readable desk.
                 matches!(read, Err(layout::DeskNote::Unreadable))
@@ -221,18 +222,24 @@ pub(super) async fn read_layout_with(
             (None, _) => (false, true),
         };
         match read {
-            Some((version, read, titles)) if newer && !keep => {
+            Some((version, read, titles, assigned)) if newer && !keep => {
                 st.tracker.set_pane_titles(&name, titles);
                 // A read whose connection has since gone is not this
                 // connection's (rename-from-phone D4).
                 let fresh = version.is_some() && !client.is_ended();
                 st.desks.insert(
                     name,
-                    super::desk::HeldDesk::new(version.unwrap_or(0), read, &live.terminals, fresh),
+                    super::desk::HeldDesk::new(
+                        version.unwrap_or(0),
+                        read,
+                        assigned,
+                        &live.terminals,
+                        fresh,
+                    ),
                 );
             }
             // An earlier version, overtaken by a later read.
-            Some((Some(_), _, _)) if !newer => {}
+            Some((Some(_), ..)) if !newer => {}
             // The read failed, was unreadable or had no version: the held
             // layout stays, Rename is not offered.
             _ => {

@@ -153,6 +153,146 @@ async fn pane_less_sub_agents_are_grouped_under_their_parent() {
         ]
     );
 }
+fn sub_agent(address: &str, parent: &str) -> Value {
+    let mut record = agent(address, "working", 1);
+    record["parent"] = json!(parent);
+    record
+}
+fn offered(s: &HubSnapshot) -> Vec<&str> {
+    s.agents
+        .iter()
+        .flat_map(|row| &row.sub_agents)
+        .map(|child| child.address.as_str())
+        .collect()
+}
+fn live_children(s: &HubSnapshot) -> Option<Vec<&str>> {
+    view(s, WS)
+        .live_children
+        .as_ref()
+        .map(|all| all.iter().map(String::as_str).collect())
+}
+
+/// A peek follows the child's lifetime, not its place in the parent's list:
+/// a child given a pane leaves the list but stays live, and a list kept from
+/// before a lost connection says nothing either way.
+#[tokio::test(start_paused = true)]
+async fn live_children_cover_placed_children_and_are_unknown_while_disconnected() {
+    let mut r = rig("desk-live-children");
+    let mut c = connect(
+        &mut r,
+        vec![
+            agent("t1", "working", 1),
+            sub_agent("t2", "t1"), // Placed by doc("website").
+            sub_agent("t3", "t1"),
+        ],
+    )
+    .await;
+    let s = ready(&mut r, &mut c, doc("website")).await;
+    assert_eq!(offered(&s), ["t3"]);
+    assert_eq!(live_children(&s), Some(vec!["t2", "t3"]));
+    barrier(&r, &mut c).await;
+
+    r.dialer.fail(WS, Some(Fail::Unreachable));
+    c.exit(0, "");
+    let s = r
+        .until_state(WS, |s| matches!(s, MachineState::Unreachable { .. }))
+        .await;
+    assert_eq!(live_children(&s), None, "a stale list is no proof");
+
+    r.dialer.fail(WS, None);
+    r.hub.retry();
+    let mut c = r.core().await;
+    c.serve_start = true;
+    // Both the parent and t2 ended while the phone was away.
+    c.connect("0.1.15", vec![sub_agent("t3", "t1")]).await;
+    let s = r.until_state(WS, connected).await;
+    assert_eq!(live_children(&s), Some(vec!["t3"]));
+    let req = read(&mut c).await;
+    answer(&mut c, &req, doc("website"), 2).await;
+    barrier(&r, &mut c).await;
+}
+
+/// Only a document that was read can prove a child has no pane: an unreadable
+/// one, or a tab the phone cannot draw, may still assign it one.
+#[tokio::test(start_paused = true)]
+async fn children_are_offered_only_when_the_document_proves_them_pane_less() {
+    let mut r = rig("desk-placement-unknown");
+    let mut c = connect(
+        &mut r,
+        vec![
+            agent("t1", "working", 1),
+            sub_agent("t2", "t1"),
+            sub_agent("t3", "t1"),
+        ],
+    )
+    .await;
+    // One tab over the 64-cell limit, with t2 in its last pane.
+    let mut blocks: Vec<Value> = (0..64)
+        .map(|i| json!({"content":{"terminal":format!("p{i}")}}))
+        .collect();
+    blocks.push(json!({"content":{"terminal":"t2"}}));
+    let wide = json!({"spaces":[{"id":"s1","name":"website","tabs":[
+        {"id":"wide","root":{"type":"row","children":blocks}}]}]});
+    let s = ready(&mut r, &mut c, wide).await;
+    assert_eq!(held(&s).spaces[0].unreadable_tabs, 1);
+    assert_eq!(offered(&s), ["t3"], "t2 has a pane in the rejected tab");
+
+    c.event(1, "doc", "", json!({"name":"herdr-app"})).await;
+    let req = read(&mut c).await;
+    answer(&mut c, &req, json!({"spaces":3}), 2).await;
+    let s = r
+        .until("unreadable", |s| {
+            held(s).note == Some(DeskNoteView::Unreadable)
+        })
+        .await;
+    assert!(
+        offered(&s).is_empty(),
+        "placement unknown: {:?}",
+        offered(&s)
+    );
+
+    c.event(2, "doc", "", json!({"name":"herdr-app"})).await;
+    let req = read(&mut c).await;
+    answer(&mut c, &req, Value::Null, 3).await;
+    let s = r
+        .until("no document", |s| {
+            held(s).note == Some(DeskNoteView::NoDocument)
+        })
+        .await;
+    assert_eq!(offered(&s), ["t2", "t3"], "no document: no panes at all");
+    barrier(&r, &mut c).await;
+}
+
+/// Building a snapshot looks each pane-less child up once; it does not walk
+/// the desk again per child.
+#[tokio::test(start_paused = true)]
+async fn snapshots_do_not_rescan_a_large_desk_per_child() {
+    let mut r = rig("desk-placement-work");
+    let children: Vec<_> = (0..8).map(|i| format!("c{i}")).collect();
+    let mut terminals = vec![agent("t1", "working", 1)];
+    terminals.extend(children.iter().map(|a| sub_agent(a, "t1")));
+    let mut c = connect(&mut r, terminals).await;
+    let tab = |n: usize| {
+        let blocks: Vec<Value> = (0..64)
+            .map(|i| json!({"content":{"terminal":format!("p{n}-{i}")}}))
+            .collect();
+        json!({"id":format!("tab{n}"),"root":{"type":"row","children":blocks}})
+    };
+    let big = json!({"spaces":[{"id":"s1","name":"website","tabs":(0..20).map(tab).collect::<Vec<_>>()}]});
+    let s = ready(&mut r, &mut c, big).await;
+    assert_eq!(offered(&s).len(), children.len());
+    let work = r.hub.with(|_, st| {
+        super::super::desk::PLACEMENT_WORK.with(|w| w.set(0));
+        let _ = super::super::build_snapshot(st);
+        super::super::desk::PLACEMENT_WORK.with(|w| w.get())
+    });
+    assert!(
+        work <= children.len(),
+        "{work} placement checks for {} children on a 1280-pane desk",
+        children.len()
+    );
+    barrier(&r, &mut c).await;
+}
 fn places(s: &HubSnapshot, value: &Value) {
     let expected = herdr_proto::layout::spaces(value);
     let start = view(s, WS).start.as_ref().unwrap();
