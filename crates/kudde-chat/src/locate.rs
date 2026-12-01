@@ -13,99 +13,141 @@
 //!   A rollout's first record identifies subagent threads, which are excluded
 //!   along with their locks.
 
-use serde_json::Value;
-
-/// `sh -c SCRIPT sh <pid>`: one fact per line (see [`parse_probe`]).
-pub const SCRIPT: &str = r#"p=$1
-n=$(cat /proc/$p/comm 2>/dev/null) || { echo "name ?"; exit 0; }
-echo "name $n"
-echo "procstart $(sed 's/.*) //' /proc/$p/stat | cut -d' ' -f20)"
+/// `sh -c SCRIPT sh <pid> [claude|codex]`: one fact per line (see
+/// [`parse_probe`]), `end` last. With an agent named, only what that agent's
+/// lookup needs leaves the desk.
+///
+/// - `name <comm>` and `procstart <n>` (field 22 of /proc/<pid>/stat).
+/// - Claude: `session <id>` and `sessionstart <n>` read from the pid file
+///   (`session ?` when it holds no usable id; nothing else of it is sent), and
+///   `log <path>` for each log of that session.
+/// - Codex: `rollout <mtime> <path>` for each rollout held open whose first
+///   record is a main thread's session header, and `lock <mtime> <path>` for
+///   each lock of a thread not excluded. A header is read structurally from at
+///   most 1 MiB and must be one whole line: a subagent's, an unfinished, an
+///   oversized or an unrecognised header excludes its thread, rollout and lock
+///   alike, and none of its paths or ids are printed.
+/// - Paths holding a newline are never printed (a line is one fact); other
+///   bytes, backslashes included, go out as they are.
+pub const SCRIPT: &str = r#"p=$1; a=$2
+nl='
+'
+n=$(cat /proc/$p/comm 2>/dev/null) || { echo "name ?"; echo end; exit 0; }
+printf 'name %s\n' "$n"
+printf 'procstart %s\n' "$(sed 's/.*) //' /proc/$p/stat | cut -d' ' -f20)"
 f=$HOME/.claude/sessions/$p.json
-if [ -r "$f" ]; then
-  printf 'pidfile '; tr -d '\n' < "$f"; echo
-  sid=$(sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p' "$f" | head -n 1)
+if [ "$a" != codex ] && [ -r "$f" ]; then
+  sid=$(sed -n 's/.*"sessionId"[ ]*:[ ]*"\([A-Za-z0-9-]*\)".*/\1/p' "$f" | head -n 1)
+  st=$(sed -n 's/.*"procStart"[ ]*:[ ]*"\{0,1\}\([0-9][0-9]*\)"\{0,1\}[ ]*[,}].*/\1/p' "$f" | head -n 1)
   if [ -n "$sid" ]; then
-    for l in "$HOME"/.claude/projects/*/"$sid".jsonl; do [ -e "$l" ] && echo "log $l"; done
+    printf 'session %s\n' "$sid"
+    [ -n "$st" ] && printf 'sessionstart %s\n' "$st"
+    for l in "$HOME"/.claude/projects/*/"$sid".jsonl; do
+      case $l in *"$nl"*) continue;; esac
+      [ -e "$l" ] && printf 'log %s\n' "$l"
+    done
+  else
+    echo 'session ?'
   fi
 fi
+[ "$a" = claude ] && { echo end; exit 0; }
+kind() {
+  [ "$(head -c 1048576 "$1" 2>/dev/null | head -n 1 | tail -c 1 | od -An -c | tr -d ' ')" = '\n' ] || { echo unknown; return; }
+  head -c 1048576 "$1" | head -n 1 | LC_ALL=C awk '{
+    s=$0; n=length(s); d=0; key=""; pay=0; so=0; sa=0; src=""; typ=""; bad=0
+    for (i=1; i<=n; i++) {
+      c=substr(s,i,1)
+      if (c == "{" || c == "[") {
+        if (d == 1 && key == "payload" && c == "{") pay=1
+        if (d == 2 && pay && key == "source" && c == "{") so=1
+        d++; key=""; continue
+      }
+      if (c == "}" || c == "]") { d--; if (d < 0) { bad=1; break }; if (d == 1) pay=0; if (d == 2) so=0; key=""; continue }
+      if (c != "\"") continue
+      k=i
+      for (i++; i<=n; i++) { c=substr(s,i,1); if (c == "\\") i++; else if (c == "\"") break }
+      if (i > n) { bad=1; break }
+      str=substr(s,k,i-k+1)
+      j=i+1; while (substr(s,j,1) ~ /[ \t\r]/) j++
+      if (substr(s,j,1) == ":") { key=substr(str,2,length(str)-2); if (d == 3 && so && key == "subagent") sa=1; continue }
+      if (d == 1 && key == "type") typ=str
+      else if (d == 2 && pay && key == "source") src=str
+      key=""
+    }
+    if (bad || d != 0 || typ != "\"session_meta\"") print "unknown"
+    else if (sa) print "subagent"
+    else if (src != "") print "main"
+    else print "unknown"
+    exit
+  }'
+}
+last36() { b=${1##*/}; b=${b%.*}; i=${b%????????????????????????????????????}; [ "$i" = "$b" ] && return 1; printf '%s' "${b#"$i"}"; }
+ex=' '; rl=''; lk=''
 for q in $p $(pgrep -P $p 2>/dev/null); do
   for d in /proc/$q/fd/*; do
     t=$(readlink "$d" 2>/dev/null) || continue
     case $t in
       */sessions/*/rollout-*.jsonl)
-        echo "fd $(stat -c %Y "$t" 2>/dev/null || echo 0) $t"
-        h=$(head -n 1 "$t" 2>/dev/null)
-        case $h in
-          *'"source":{"subagent"'*) echo "rollout-meta subagent";;
-          *'}') echo "rollout-meta main";;
-          *) echo "rollout-meta partial";;
-        esac;;
+        id=$(last36 "$t") || continue
+        k=unknown
+        case $t in *"$nl"*) ;; *) k=$(kind "$t");; esac
+        if [ "$k" = main ]; then rl="${rl}rollout $(stat -c %Y "$t" 2>/dev/null || echo 0) $t$nl"
+        else ex="$ex$id "; fi;;
       */thread-writer-locks/*.lock)
-        echo "fd $(stat -c %Y "$t" 2>/dev/null || echo 0) $t";;
+        case $t in *"$nl"*) continue;; esac
+        lk="$lk$(stat -c %Y "$t" 2>/dev/null || echo 0) $t$nl";;
     esac
   done
 done
-exit 0
+printf '%s' "$rl"
+printf '%s' "$lk" | while IFS= read -r l; do
+  id=$(last36 "$l") || continue
+  case $ex in *" $id "*) ;; *) printf 'lock %s\n' "$l";; esac
+done
+echo end
 "#;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Probe {
     /// The foreground process's name (`claude`, `codex`, `zsh`).
     pub name: String,
-    pub claude_pidfile: Option<String>,
     pub proc_start: Option<u64>,
+    /// The Claude pid file's session id; `?` when it holds no usable one.
+    pub claude_session: Option<String>,
+    /// The Claude pid file's process start.
+    pub claude_start: Option<u64>,
     pub claude_logs: Vec<String>,
-    /// Codex rollout and lock files held open, with their mtime.
+    /// Codex rollouts of main threads and the locks of threads not excluded,
+    /// held open, with their mtime.
     pub codex_open: Vec<(String, u64)>,
+    /// The desk's answer reached its end mark: nothing was cut off.
+    pub complete: bool,
 }
 
 pub fn parse_probe(out: &str) -> Probe {
     let mut p = Probe::default();
-    let mut excluded_threads = Vec::new();
-    let mut lines = out.lines().peekable();
-    while let Some(line) = lines.next() {
+    for line in out.lines() {
         let (k, v) = line.split_once(' ').unwrap_or((line, ""));
         match k {
             "name" => p.name = v.trim().to_owned(),
             "procstart" => p.proc_start = v.trim().parse().ok(),
-            "pidfile" => p.claude_pidfile = Some(v.to_owned()),
+            "session" => p.claude_session = Some(v.trim().to_owned()),
+            "sessionstart" => p.claude_start = v.trim().parse().ok(),
             "log" => p.claude_logs.push(v.to_owned()),
-            "fd" => {
-                if let Some((m, path)) = v
-                    .split_once(' ')
-                    .filter(|(_, p)| p.ends_with(".jsonl") || p.ends_with(".lock"))
-                {
-                    if path.ends_with(".jsonl")
-                        && let Some(meta) =
-                            lines.peek().and_then(|s| s.strip_prefix("rollout-meta "))
-                    {
-                        lines.next();
-                        if let Some(id) = thread_id(path)
-                            && !eligible_rollout(meta)
-                        {
-                            excluded_threads.push(id);
-                        }
-                    }
+            "rollout" | "lock" => {
+                let suffix = if k == "rollout" { ".jsonl" } else { ".lock" };
+                if let Some((m, path)) = v.split_once(' ').filter(|(_, p)| p.ends_with(suffix)) {
                     let entry = (path.to_owned(), m.parse().unwrap_or(0));
                     if !p.codex_open.contains(&entry) {
                         p.codex_open.push(entry);
                     }
                 }
             }
+            "end" => p.complete = true,
             _ => {}
         }
     }
-    // Drop the whole thread so its writer lock cannot win as an empty session.
-    p.codex_open
-        .retain(|(path, _)| !thread_id(path).is_some_and(|id| excluded_threads.contains(&id)));
     p
-}
-
-/// The probe classifies the rollout's first line on the desk, so its ~30 KB
-/// header (instructions, account ids) never crosses the connection: `subagent`,
-/// `main`, or `partial` while the line is still being written.
-fn eligible_rollout(kind: &str) -> bool {
-    kind.trim() == "main"
 }
 
 /// What the lookup found for a terminal (spec: the lookup's four results).
@@ -123,8 +165,8 @@ pub enum Lookup {
 
 pub fn decide(p: &Probe) -> Lookup {
     match p.name.as_str() {
-        "claude" => claude(p),
-        "codex" => codex(p),
+        "claude" => decide_for(crate::Agent::Claude, p),
+        "codex" => decide_for(crate::Agent::Codex, p),
         _ => Lookup::None,
     }
 }
@@ -205,6 +247,11 @@ impl EmptyGuard {
 /// [`decide`] for an agent already known by other means (a launcher-wrapped
 /// install runs as `node`, so its process name says nothing).
 pub fn decide_for(agent: crate::Agent, p: &Probe) -> Lookup {
+    // Review 118: an answer cut off before its end mark may lack the line that
+    // excluded a thread, so it decides nothing.
+    if !p.complete {
+        return Lookup::Missed("the lookup was cut short");
+    }
     match agent {
         crate::Agent::Claude => claude(p),
         crate::Agent::Codex => codex(p),
@@ -212,20 +259,14 @@ pub fn decide_for(agent: crate::Agent, p: &Probe) -> Lookup {
 }
 
 fn claude(p: &Probe) -> Lookup {
-    let Some(file) = p.claude_pidfile.as_deref() else {
+    let Some(session) = p.claude_session.as_deref() else {
         return Lookup::Missed("no session file");
     };
-    let Ok(v) = serde_json::from_str::<Value>(file) else {
+    if session.is_empty() || session == "?" {
         return Lookup::Missed("session file unreadable");
-    };
-    let Some(session) = v["sessionId"].as_str() else {
-        return Lookup::Missed("session file unreadable");
-    };
-    // Claude Code writes it as a string ("756754"); accept a number too.
-    let start = v["procStart"]
-        .as_u64()
-        .or_else(|| v["procStart"].as_str().and_then(|s| s.trim().parse().ok()));
-    if start.is_none() || start != p.proc_start {
+    }
+    // The desk reads procStart as Claude Code writes it: a string ("756754") or a number.
+    if p.claude_start.is_none() || p.claude_start != p.proc_start {
         return Lookup::Missed("process start differs");
     }
     match p.claude_logs.as_slice() {

@@ -7,22 +7,26 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
-fn claude_probe(pidfile: &str, proc_start: Option<u64>, logs: &[&str]) -> Probe {
+fn claude_probe(session: &str, start: Option<u64>, proc_start: Option<u64>, logs: &[&str]) -> Probe {
     Probe {
         name: "claude".into(),
-        claude_pidfile: Some(pidfile.into()),
+        claude_session: Some(session.into()),
+        claude_start: start,
         proc_start,
         claude_logs: logs.iter().map(|s| s.to_string()).collect(),
         codex_open: vec![],
+        complete: true,
     }
 }
 
+const SID: &str = "aaaaaaaa-1111-4111-8111-111111111111";
 const PIDFILE: &str = r#"{"pid":4242,"sessionId":"aaaaaaaa-1111-4111-8111-111111111111","cwd":"/work/website","procStart":9001,"version":"2.1.323","kind":"interactive"}"#;
 
 #[test]
 fn claude_log_comes_from_the_pid_file() {
     let p = claude_probe(
-        PIDFILE,
+        SID,
+        Some(9001),
         Some(9001),
         &["/u/.claude/projects/-work-website/aaaaaaaa-1111-4111-8111-111111111111.jsonl"],
     );
@@ -31,66 +35,110 @@ fn claude_log_comes_from_the_pid_file() {
         Lookup::Found {
             path: "/u/.claude/projects/-work-website/aaaaaaaa-1111-4111-8111-111111111111.jsonl"
                 .into(),
-            session: "aaaaaaaa-1111-4111-8111-111111111111".into(),
+            session: SID.into(),
         }
     );
-}
-
-#[test]
-fn claude_writes_proc_start_as_a_string() {
-    // As Claude Code 2.1.322-2.1.323 write it: "procStart":"9001".
-    let file = PIDFILE.replace("\"procStart\":9001", "\"procStart\":\"9001\"");
-    let p = claude_probe(
-        &file,
-        Some(9001),
-        &["/x/aaaaaaaa-1111-4111-8111-111111111111.jsonl"],
-    );
-    assert!(
-        matches!(locate::decide(&p), Lookup::Found { .. }),
-        "{:?}",
-        locate::decide(&p)
-    );
-    let p = claude_probe(&file, Some(9002), &["/x/a.jsonl"]);
-    assert_eq!(locate::decide(&p), Lookup::Missed("process start differs"));
 }
 
 #[test]
 fn a_reused_pid_does_not_match() {
     // The file names a process that started at another time: a stale file whose
     // pid now belongs to someone else.
-    let p = claude_probe(
-        PIDFILE,
-        Some(1234),
-        &["/x/aaaaaaaa-1111-4111-8111-111111111111.jsonl"],
-    );
+    let p = claude_probe(SID, Some(9001), Some(1234), &["/x/a.jsonl"]);
+    assert_eq!(locate::decide(&p), Lookup::Missed("process start differs"));
+    let p = claude_probe(SID, None, Some(1234), &["/x/a.jsonl"]);
     assert_eq!(locate::decide(&p), Lookup::Missed("process start differs"));
 }
 
 #[test]
 fn a_session_with_no_log_yet_is_an_empty_conversation() {
     // Right after start or /clear, before the first message.
-    let p = claude_probe(PIDFILE, Some(9001), &[]);
-    assert_eq!(
-        locate::decide(&p),
-        Lookup::Empty {
-            session: "aaaaaaaa-1111-4111-8111-111111111111".into()
-        }
-    );
+    let p = claude_probe(SID, Some(9001), Some(9001), &[]);
+    assert_eq!(locate::decide(&p), Lookup::Empty { session: SID.into() });
 }
 
 #[test]
 fn two_logs_with_the_same_session_id_are_refused() {
-    let p = claude_probe(PIDFILE, Some(9001), &["/a/x.jsonl", "/b/x.jsonl"]);
+    let p = claude_probe(SID, Some(9001), Some(9001), &["/a/x.jsonl", "/b/x.jsonl"]);
     assert_eq!(locate::decide(&p), Lookup::Missed("several logs"));
+}
+
+/// Runs the desk script for a shell standing in for the agent, with `home` as
+/// its home folder, asking for `agent`; returns what the desk printed.
+fn probe_claude_home(case: &str, pidfile: Option<&str>, logs: &[&str], agent: &str) -> String {
+    let dir =
+        ProbeDir(std::env::temp_dir().join(format!("kudde locate claude {} {case}", std::process::id())));
+    fs::create_dir_all(dir.0.join(".claude/sessions")).unwrap();
+    fs::create_dir_all(dir.0.join(".claude/projects/-work-website")).unwrap();
+    for log in logs {
+        fs::write(dir.0.join(".claude/projects/-work-website").join(log), "").unwrap();
+    }
+    // The pid file is named after the shell that runs the script ($$).
+    let script = r#"
+        [ -n "$2" ] && printf '%s' "$2" > "$HOME/.claude/sessions/$$.json"
+        exec sh -c "$1" sh "$$" "$3"
+    "#;
+    let out = Command::new("sh")
+        .env("HOME", &dir.0)
+        .args(["-c", script, "sh", locate::SCRIPT, pidfile.unwrap_or(""), agent])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn only_the_session_id_and_its_start_leave_the_desk() {
+    // Review 118: the whole pid file (folder, version, kind) crossed the connection.
+    let file = PIDFILE
+        .replace("/work/website", "/SENTINEL-FOLDER")
+        .replace("2.1.323", "SENTINEL-VERSION");
+    let out = probe_claude_home("fields", Some(&file), &["aaaaaaaa-1111-4111-8111-111111111111.jsonl"], "claude");
+    assert!(!out.contains("SENTINEL"), "{out}");
+    assert!(!out.contains("pidfile"), "{out}");
+    let p = locate::parse_probe(&out);
+    assert_eq!(p.claude_session.as_deref(), Some(SID));
+    assert_eq!(p.claude_start, Some(9001));
+    assert_eq!(p.claude_logs.len(), 1, "{out}");
+    assert!(p.complete, "{out}");
+}
+
+#[test]
+fn claude_writes_proc_start_as_a_string() {
+    // As Claude Code 2.1.322-2.1.323 write it: "procStart":"9001".
+    let file = PIDFILE.replace("\"procStart\":9001", "\"procStart\":\"9001\"");
+    let p = locate::parse_probe(&probe_claude_home("string", Some(&file), &[], "claude"));
+    assert_eq!(p.claude_start, Some(9001));
+}
+
+#[test]
+fn an_unreadable_or_idless_session_file_is_missed() {
+    for (case, file) in [
+        ("no id", r#"{"pid":4242,"procStart":9001}"#),
+        ("not json", r#"{"pid":42"#),
+        ("odd id", r#"{"sessionId":"../../x","procStart":9001}"#),
+    ] {
+        let out = probe_claude_home(case, Some(file), &[], "claude");
+        let got = locate::lookup(Some(Agent::Claude), Some(&out));
+        assert_eq!(got, Lookup::Missed("session file unreadable"), "{case}: {out}");
+    }
+    let out = probe_claude_home("none", None, &[], "claude");
+    assert_eq!(locate::lookup(Some(Agent::Claude), Some(&out)), Lookup::Missed("no session file"));
+}
+
+#[test]
+fn a_codex_lookup_sends_nothing_of_claude() {
+    let out = probe_claude_home("codex", Some(PIDFILE), &["aaaaaaaa-1111-4111-8111-111111111111.jsonl"], "codex");
+    assert!(!out.contains(SID), "{out}");
+    assert!(!out.contains("log "), "{out}");
 }
 
 fn codex_probe(open: &[(&str, u64)]) -> Probe {
     Probe {
         name: "codex".into(),
-        claude_pidfile: None,
-        proc_start: None,
-        claude_logs: vec![],
         codex_open: open.iter().map(|(p, m)| (p.to_string(), *m)).collect(),
+        complete: true,
+        ..Probe::default()
     }
 }
 
@@ -110,47 +158,154 @@ impl Drop for ProbeDir {
     }
 }
 
-fn probe_rollouts(case: &str, headers: [(usize, u64); 2]) -> Lookup {
+/// One Codex thread on the desk: its rollout's text, thread id, mtime and the
+/// folder under `sessions/` it sits in.
+struct Thread<'a> {
+    text: String,
+    id: &'a str,
+    mtime: u64,
+    folder: &'a str,
+}
+
+fn thread<'a>(header: &str, id: &'a str, mtime: u64) -> Thread<'a> {
+    Thread { text: format!("{header}\n"), id, mtime, folder: "day" }
+}
+
+/// Runs the desk script for a shell holding these threads' rollouts and locks
+/// open, and returns what it printed.
+fn probe_threads(case: &str, threads: &[Thread]) -> String {
     let dir =
         ProbeDir(std::env::temp_dir().join(format!("kudde locate {} {case}", std::process::id())));
-    let sessions = dir.0.join("sessions/day");
     let locks = dir.0.join("thread-writer-locks");
-    fs::create_dir_all(&sessions).unwrap();
     fs::create_dir_all(&locks).unwrap();
     let mut paths = Vec::new();
-    for (index, mtime) in headers {
-        let header = CODEX_HEADERS.lines().nth(index).unwrap();
-        let metadata: serde_json::Value = serde_json::from_str(header).unwrap();
-        let id = metadata["payload"]["id"].as_str().unwrap();
-        let rollout = sessions.join(format!("rollout-day-{id}.jsonl"));
-        let lock = locks.join(format!("{id}.lock"));
-        fs::write(&rollout, format!("{header}\n")).unwrap();
+    for t in threads {
+        let sessions = dir.0.join("sessions").join(t.folder);
+        fs::create_dir_all(&sessions).unwrap();
+        let rollout = sessions.join(format!("rollout-day-{}.jsonl", t.id));
+        let lock = locks.join(format!("{}.lock", t.id));
+        fs::write(&rollout, &t.text).unwrap();
         fs::write(&lock, "").unwrap();
         for path in [rollout, lock] {
             File::open(&path)
                 .unwrap()
-                .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(mtime)))
+                .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(t.mtime)))
                 .unwrap();
             paths.push(path);
         }
     }
     // Give each probe its own process and open files, even in a parallel run.
     let open_rollouts = r#"
-        exec 3< "$1" 4< "$2" 5< "$3" 6< "$4"
-        exec sh -c "$5" sh "$$"
+        script=$1; shift; i=3
+        for f do eval "exec $i<\"\$f\""; i=$((i + 1)); done
+        exec sh -c "$script" sh "$$" codex
     "#;
     let out = Command::new("sh")
-        .args(["-c", open_rollouts, "sh"])
+        .args(["-c", open_rollouts, "sh", locate::SCRIPT])
         .args(paths)
-        .arg(locate::SCRIPT)
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.contains("fd "), "{stdout}");
     // The desk classifies the header; the header itself never crosses the connection.
     assert!(!stdout.contains("session_meta"), "{stdout}");
+    // Every line is one whole fact: nothing a path could split.
+    for line in stdout.lines() {
+        let key = line.split(' ').next().unwrap();
+        assert!(["name", "procstart", "rollout", "lock", "end"].contains(&key), "{line:?} in {stdout}");
+    }
+    stdout
+}
+
+fn probe_rollouts(case: &str, headers: [(usize, u64); 2]) -> Lookup {
+    let threads: Vec<Thread> = headers
+        .iter()
+        .map(|&(index, mtime)| {
+            let header = CODEX_HEADERS.lines().nth(index).unwrap();
+            let id = [MAIN_ID, GUARDIAN_ID, REVIEW_ID][index];
+            thread(header, id, mtime)
+        })
+        .collect();
+    let stdout = probe_threads(case, &threads);
+    assert!(stdout.contains("rollout ") || stdout.contains("lock ") || stdout.contains("end"), "{stdout}");
     locate::lookup(Some(Agent::Codex), Some(&stdout))
+}
+
+const GUARDIAN_ID: &str = "bbbbbbbb-5b5b-4b4b-8b8b-bbbbbbbbbbbb";
+const REVIEW_ID: &str = "cccccccc-3333-4333-8333-333333333333";
+const OTHER_ID: &str = "dddddddd-4444-4444-8444-444444444444";
+
+fn main_header() -> &'static str {
+    CODEX_HEADERS.lines().next().unwrap()
+}
+
+fn header(payload: &str) -> String {
+    format!(r#"{{"timestamp":"2026-11-13T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{payload}}}"#)
+}
+
+fn found(stdout: &str) -> Lookup {
+    locate::lookup(Some(Agent::Codex), Some(stdout))
+}
+
+#[test]
+fn a_subagent_header_with_spaces_is_still_a_subagent() {
+    let sub = header(&format!(r#"{{"id":"{REVIEW_ID}","source": {{ "subagent" : "review"}}}}"#));
+    let out = probe_threads("spaced", &[thread(main_header(), MAIN_ID, 100), thread(&sub, REVIEW_ID, 200)]);
+    assert!(matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID), "{out}");
+    // Review 118 (medium): an excluded thread's id and paths stay on the desk.
+    assert!(!out.contains(REVIEW_ID), "{out}");
+}
+
+#[test]
+fn a_subagent_field_deeper_in_a_main_header_does_not_exclude_it() {
+    let main = header(&format!(
+        r#"{{"id":"{OTHER_ID}","source":"cli","git":{{"source":{{"subagent":"x"}}}},"note":"\"source\":{{\"subagent\""}}"#
+    ));
+    let out = probe_threads("nested", &[thread(main_header(), MAIN_ID, 100), thread(&main, OTHER_ID, 200)]);
+    assert!(matches!(found(&out), Lookup::Found { session, .. } if session == OTHER_ID), "{out}");
+}
+
+#[test]
+fn an_unfinished_or_unknown_header_never_wins() {
+    let unfinished = header(&format!(r#"{{"id":"{OTHER_ID}","source":{{"subagent":"review"}}"#));
+    let whole_no_newline = header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli"}}"#));
+    let no_source = header(&format!(r#"{{"id":"{OTHER_ID}"}}"#));
+    let not_meta = format!(r#"{{"type":"response_item","payload":{{"id":"{OTHER_ID}","source":"cli"}}}}"#);
+    let oversized = header(&format!(
+        r#"{{"id":"{OTHER_ID}","instructions":"{}","source":"cli"}}"#,
+        "x".repeat(1_100_000)
+    ));
+    for (case, text) in [
+        ("unfinished", unfinished.clone()),
+        ("no newline", whole_no_newline),
+        ("no source", format!("{no_source}\n")),
+        ("not meta", format!("{not_meta}\n")),
+        ("oversized", format!("{oversized}\n")),
+        ("empty", String::new()),
+    ] {
+        let newer = Thread { text, id: OTHER_ID, mtime: 200, folder: "day" };
+        let out = probe_threads(case, &[thread(main_header(), MAIN_ID, 100), newer]);
+        assert!(
+            matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+            "{case}: {out}"
+        );
+        assert!(!out.contains(OTHER_ID), "{case}: {out}");
+    }
+}
+
+#[test]
+fn a_path_with_a_newline_is_left_out_whole_and_a_backslash_kept() {
+    let newline = Thread { folder: "da\ny", ..thread(main_header(), OTHER_ID, 200) };
+    let out = probe_threads("newline", &[thread(main_header(), MAIN_ID, 100), newline]);
+    assert!(matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID), "{out}");
+    assert!(!out.contains(OTHER_ID), "{out}");
+
+    let slash = Thread { folder: "d\\a\\ny", ..thread(main_header(), MAIN_ID, 100) };
+    let out = probe_threads("backslash", &[slash]);
+    match found(&out) {
+        Lookup::Found { path, .. } => assert!(path.ends_with(&format!("sessions/d\\a\\ny/rollout-day-{MAIN_ID}.jsonl")), "{path}"),
+        other => panic!("{other:?}: {out}"),
+    }
 }
 
 #[test]
@@ -187,13 +342,15 @@ fn only_subagent_rollouts_and_their_locks_leave_no_conversation() {
 }
 
 #[test]
-fn a_rollout_whose_header_is_still_being_written_cannot_win() {
-    let out = format!("name codex\nfd 100 {R1}\nfd 200 {L2}\nfd 200 {R2}\nrollout-meta partial\n");
-    let got = locate::lookup(Some(Agent::Codex), Some(&out));
-    assert!(
-        matches!(&got, Lookup::Found { path, .. } if path == R1),
-        "{got:?}"
-    );
+fn an_answer_cut_short_decides_nothing() {
+    // Review 118 (high): output cut after a rollout line, before the end mark,
+    // could admit a thread whose classification never arrived.
+    let whole = format!("name codex\nprocstart 1\nrollout 100 {R1}\nlock 100 {L1}\nend\n");
+    assert!(matches!(locate::lookup(Some(Agent::Codex), Some(&whole)), Lookup::Found { .. }));
+    let cut = format!("name codex\nprocstart 1\nrollout 100 {R1}\n");
+    assert_eq!(locate::lookup(Some(Agent::Codex), Some(&cut)), Lookup::Missed("the lookup was cut short"));
+    let cut = format!("name claude\nprocstart 9001\nsession {SID}\nsessionstart 9001\n");
+    assert_eq!(locate::lookup(Some(Agent::Claude), Some(&cut)), Lookup::Missed("the lookup was cut short"));
 }
 
 #[test]
@@ -281,106 +438,63 @@ fn a_shell_or_another_program_has_no_log() {
 
 #[test]
 fn the_desk_script_output_parses_into_a_probe() {
-    let out = format!("name codex\nfd 0 {L1}\nfd 100 {R1}\nfd 0 /dev/pts/3\n");
+    let out = format!("name codex\nprocstart 7\nrollout 100 {R1}\nlock 0 {L1}\nend\n");
     let p = locate::parse_probe(&out);
     assert_eq!(p.name, "codex");
-    assert_eq!(p.codex_open, vec![(L1.into(), 0), (R1.into(), 100)]);
+    assert!(p.complete);
+    assert_eq!(p.codex_open, vec![(R1.into(), 100), (L1.into(), 0)]);
 
-    let out = format!("name claude\npidfile {PIDFILE}\nprocstart 9001\nlog /x/a.jsonl\n");
+    let out = format!("name claude\nprocstart 9001\nsession {SID}\nsessionstart 9001\nlog /x/a b.jsonl\nend\n");
     let p = locate::parse_probe(&out);
-    assert_eq!(p.claude_pidfile.as_deref(), Some(PIDFILE));
+    assert_eq!(p.claude_session.as_deref(), Some(SID));
+    assert_eq!(p.claude_start, Some(9001));
     assert_eq!(p.proc_start, Some(9001));
-    assert_eq!(p.claude_logs, vec!["/x/a.jsonl".to_string()]);
+    assert_eq!(p.claude_logs, vec!["/x/a b.jsonl".to_string()]);
 }
 
 #[test]
 fn a_launcher_wrapped_agent_is_located_as_that_agent() {
     // An npm install runs as `node .../cli.js`: the process name is node.
-    let mut p = claude_probe(
-        PIDFILE,
-        Some(9001),
-        &["/x/aaaaaaaa-1111-4111-8111-111111111111.jsonl"],
-    );
+    let mut p = claude_probe(SID, Some(9001), Some(9001), &["/x/a.jsonl"]);
     p.name = "node".into();
     assert_eq!(locate::decide(&p), Lookup::None);
-    assert!(matches!(
-        locate::decide_for(Agent::Claude, &p),
-        Lookup::Found { .. }
-    ));
+    assert!(matches!(locate::decide_for(Agent::Claude, &p), Lookup::Found { .. }));
 }
 
 // ---- the four results (spec: the lookup's results)
 
 #[test]
-fn an_unreadable_session_file_or_none_at_all_is_missed() {
-    let p = claude_probe("{\"pid\":4242,\"procStart\":9001}", Some(9001), &[]);
-    assert!(
-        matches!(locate::decide(&p), Lookup::Missed(_)),
-        "no id: {:?}",
-        locate::decide(&p)
-    );
-    let p = claude_probe("{\"pid\":42", Some(9001), &[]);
-    assert!(matches!(locate::decide(&p), Lookup::Missed(_)), "not JSON");
-    let mut p = claude_probe(PIDFILE, Some(9001), &[]);
-    p.claude_pidfile = None;
-    assert!(
-        matches!(locate::decide(&p), Lookup::Missed(_)),
-        "no session file"
-    );
-    assert!(
-        matches!(locate::decide(&codex_probe(&[])), Lookup::Missed(_)),
-        "no rollout open"
-    );
+fn no_session_file_or_no_rollout_is_missed() {
+    let mut p = claude_probe(SID, Some(9001), Some(9001), &[]);
+    p.claude_session = None;
+    assert_eq!(locate::decide(&p), Lookup::Missed("no session file"));
+    let p = claude_probe("?", None, Some(9001), &[]);
+    assert_eq!(locate::decide(&p), Lookup::Missed("session file unreadable"));
+    assert_eq!(locate::decide(&codex_probe(&[])), Lookup::Missed("no rollout open"));
 }
 
 #[test]
 fn the_lookup_is_none_without_an_agent_and_missed_when_the_desk_does_not_answer() {
-    assert_eq!(locate::lookup(None, Some("name zsh\n")), Lookup::None);
-    assert!(matches!(
-        locate::lookup(Some(Agent::Claude), None),
-        Lookup::Missed(_)
-    ));
-    let out = format!("name claude\npidfile {PIDFILE}\nprocstart 9001\nlog /x/a.jsonl\n");
+    assert_eq!(locate::lookup(None, Some("name zsh\nend\n")), Lookup::None);
+    assert!(matches!(locate::lookup(Some(Agent::Claude), None), Lookup::Missed(_)));
+    let out = format!("name claude\nprocstart 9001\nsession {SID}\nsessionstart 9001\nlog /x/a.jsonl\nend\n");
     assert_eq!(
         locate::lookup(Some(Agent::Claude), Some(&out)),
-        Lookup::Found {
-            path: "/x/a.jsonl".into(),
-            session: "aaaaaaaa-1111-4111-8111-111111111111".into()
-        }
+        Lookup::Found { path: "/x/a.jsonl".into(), session: SID.into() }
     );
 }
 
 #[test]
 fn two_agents_in_one_folder_each_find_their_own_log() {
-    let other = PIDFILE
-        .replace(
-            "aaaaaaaa-1111-4111-8111-111111111111",
-            "bbbbbbbb-5555-4555-8555-555555555555",
-        )
-        .replace("4242", "4343")
-        .replace("9001", "9100");
-    let a = claude_probe(
-        PIDFILE,
-        Some(9001),
-        &["/u/.claude/projects/-work-website/aaaaaaaa-1111-4111-8111-111111111111.jsonl"],
-    );
-    let b = claude_probe(
-        &other,
-        Some(9100),
-        &["/u/.claude/projects/-work-website/bbbbbbbb-5555-4555-8555-555555555555.jsonl"],
-    );
+    let b_sid = "bbbbbbbb-5555-4555-8555-555555555555";
+    let a = claude_probe(SID, Some(9001), Some(9001), &["/u/.claude/projects/-work-website/a.jsonl"]);
+    let b = claude_probe(b_sid, Some(9100), Some(9100), &["/u/.claude/projects/-work-website/b.jsonl"]);
     let session = |l: Lookup| match l {
         Lookup::Found { session, .. } => session,
         other => panic!("{other:?}"),
     };
-    assert_eq!(
-        session(locate::decide(&a)),
-        "aaaaaaaa-1111-4111-8111-111111111111"
-    );
-    assert_eq!(
-        session(locate::decide(&b)),
-        "bbbbbbbb-5555-4555-8555-555555555555"
-    );
+    assert_eq!(session(locate::decide(&a)), SID);
+    assert_eq!(session(locate::decide(&b)), b_sid);
 }
 
 #[test]
