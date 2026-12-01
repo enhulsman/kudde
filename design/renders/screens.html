@@ -12,7 +12,7 @@
   --bg:#17191d; --chrome:#101114; --canvas:#131518; --popover:#25272b; --raised:#2c2e31;
   --hover:#ffffff0e; --selected:#ffffff17; --border:#ffffff18; --input:#ffffff24;
   --fg:#eeeeef; --term-fg:#d2d4d9; --muted:#98999b; --dim:#696a6d; --idle:#696a6d; --ring:#aeaeb0;
-  --accent:#96b2d7; --solid:#eeeeef; --solid-fg:#111215; --selection:#394454;
+  --accent:#96b2d7; --solid:#eeeeef; --solid-fg:#111215; --halo:#a6bd912e; --selection:#394454;
   --working:#e5c07b; --blocked:#f0705f; --done:#76a8ff;
   --a0:#45484f;--a1:#dc8c95;--a2:#a6bd91;--a3:#d8be87;--a4:#96b2d7;--a5:#b5a2ce;--a6:#8cbdc3;--a7:#d2d4d9;
   --a8:#818793;--a9:#f0a5ad;--a10:#bad5a2;--a11:#ead2a1;--a12:#b0cbef;--a13:#cbb7e6;--a14:#a4d5db;--a15:#f0f0f2;
@@ -22,7 +22,7 @@
   --bg:#ffffff; --chrome:#f1f1ee; --canvas:#fafaf9; --popover:#ffffff; --raised:#f6f6f6;
   --hover:#0000000c; --selected:#00000012; --border:#00000017; --input:#00000026;
   --fg:#1b1b1e; --term-fg:#25272c; --muted:#69696a; --dim:#969698; --idle:#a8a8aa; --ring:#5f5f62;
-  --accent:#1f62d0; --solid:#1b1b1e; --solid-fg:#ffffff; --selection:#cfdcf5;
+  --accent:#1f62d0; --solid:#1b1b1e; --solid-fg:#ffffff; --halo:#1a7f372e; --selection:#cfdcf5;
   --working:#9a6700; --blocked:#c93c2c; --done:#2f6fe4;
   --a0:#25272c;--a1:#c62a2a;--a2:#1a7f37;--a3:#8f5d00;--a4:#1f62d0;--a5:#7a45c8;--a6:#0f6f74;--a7:#5f6068;
   --a8:#7b7e87;--a9:#d1242f;--a10:#1f883d;--a11:#9a6700;--a12:#0969da;--a13:#8250df;--a14:#1b7c83;--a15:#111214;
@@ -216,6 +216,211 @@ button{font-family:inherit;color:inherit}
 .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:0 40px;text-align:center}
 .empty .t{font-size:17px;font-weight:500}
 .empty .s{font-size:14px;color:var(--muted);line-height:1.45}
+/* spaces-navigation (2026-11, task 4.1): Spaces view, tab map, the quieter title bar, tab overview */
+.hswitch{display:flex;align-items:baseline;gap:18px}
+.hswitch span{color:var(--dim)}
+.hswitch span.on{color:var(--fg)}
+.hswitch b{font-size:13px;font-weight:500;color:var(--blocked);margin-left:6px;letter-spacing:0}
+.tmap{position:relative;display:block;flex:none}
+.tmap i{position:absolute;box-sizing:border-box;border:1px solid var(--border);border-radius:2px}
+.tmap i.blocked{background:var(--blocked);border-color:var(--blocked)}
+.tmap i.done{background:var(--done);border-color:var(--done)}
+.tmap i.working{border-color:var(--working)}
+.tmap i.ph{border-style:dashed}
+.tmap i.mark{background:var(--fg);border-color:var(--fg)}
+.shdr{display:flex;align-items:center;gap:12px;min-height:48px;padding:6px 12px 0;font-size:16px;font-weight:500}
+.shdr .grow{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st .blocked{width:9px;height:9px;border-radius:50%;background:var(--blocked)}
+.tline{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 12px;font-size:13px;color:var(--muted);border-radius:12px}
+.orow-ic{width:20px;height:20px;flex:none;color:var(--muted)}
+.orow-ic svg{width:20px;height:20px;display:block}
+.qbar{flex:none;display:flex;align-items:center;min-height:64px;padding:6px 4px;background:var(--chrome);color:var(--fg);font-size:calc(16px * var(--fs,1))}
+.qbar .qmark{width:20px;height:20px;margin:0 12px 0 6px;flex:none}
+.qbar .txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.qbar .name{font-size:calc(17px * var(--fs,1));font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qbar .sub{font-size:calc(13px * var(--fs,1));color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qbar .qgauge{font-size:calc(13px * var(--fs,1));color:var(--dim);flex:none;padding:8px 6px;margin-left:6px}
+.qbtn{width:48px;height:48px;flex:none;border:0;background:transparent;border-radius:12px;display:flex;align-items:center;justify-content:center;color:var(--muted);padding:0}
+.qbtn svg{width:22px;height:22px}
+.qbtn.open{background:var(--selected);color:var(--fg)}
+.qbar .qbtn.map{margin-left:6px}
+.qmenu{position:absolute;right:8px;top:62px;min-width:184px;background:var(--popover);border:1px solid var(--border);border-radius:12px;box-shadow:0 6px 20px #00000066;padding:4px 0;z-index:2}
+.qitem{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 16px;font-size:calc(16px * var(--fs,1));color:var(--fg)}
+.qitem svg{width:20px;height:20px;color:var(--muted);flex:none}
+.board{display:grid;grid-template-columns:412px 412px;gap:28px 40px;padding:32px;background:#0b0c0e;width:max-content}
+.board .cell{display:flex;flex-direction:column;gap:8px}
+.board .lab{font:500 12.5px Geist,sans-serif;color:#98999b}
+.board .strip{position:relative;overflow:hidden;border-radius:4px}
+.board .wide{grid-column:1/-1}
+.icset{display:flex;gap:24px;align-items:center;padding:16px 20px;background:var(--chrome);color:var(--muted);border-radius:4px}
+.icset span{display:flex;flex-direction:column;align-items:center;gap:8px;font:500 12px Geist,sans-serif;color:var(--dim)}
+.icset .big svg{width:48px;height:48px}
+.icset .small svg{width:22px;height:22px}
+.otabs{display:flex;gap:8px;padding:8px 16px 12px;flex:none}
+.otab{min-height:48px;display:flex;align-items:center;gap:10px;padding:0 14px;border-radius:12px;border:1px solid var(--input);font-size:14.5px;color:var(--muted)}
+.otab.on{background:var(--selected);border-color:var(--ring);color:var(--fg)}
+.otiles{position:relative;margin:4px 16px 0;flex:none}
+.otile{position:absolute;box-sizing:border-box;background:var(--popover);border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;flex-direction:column;justify-content:space-between}
+.otile .ohead{display:flex;align-items:center;justify-content:space-between}
+.otile .ohead img{width:20px;height:20px}
+.otile .nm{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.otile.ph{background:transparent;border:1px dashed var(--input);align-items:center;justify-content:center;color:var(--dim);font-size:13px}
+.omap{margin:4px 16px 8px;padding:12px;border-radius:12px;background:var(--canvas);border:1px solid var(--border);flex:none}
+/* First-run sign-off drafts; reuse the existing chrome, fields, buttons and dialog. */
+
+.fr-hint-wrap{position:absolute;left:12px;right:12px;top:8px;z-index:3}
+.fr-hint{background:var(--popover);border:1px solid var(--border);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px;font-size:14px;line-height:1.5;color:var(--muted)}
+.fr-hint b{font-weight:500;color:var(--fg);font-size:15px}
+.fr-hint p{margin:0}
+.fr-chat{flex:1;padding:14px 16px;display:flex;flex-direction:column;justify-content:flex-end;gap:12px;background:var(--bg);font-size:15px;line-height:1.5;overflow:hidden}
+.fr-chat p{margin:0;color:var(--fg)}
+.fr-chat .fr-you{color:var(--muted)}
+
+.fd-bar{display:flex;gap:6px;align-self:stretch}
+.fd-bar i{flex:1;height:3px;border-radius:2px;background:var(--border)}
+.fd-bar i.on{background:var(--fg)}
+.fd-bar.b{gap:5px}
+.fd-bar.b i{height:6px;border-radius:3px}
+.fd-bar.b i.cur{flex:2.2}
+.fd-b h2{font-size:27px;letter-spacing:-.015em}
+.fd-b{gap:20px}
+.fin .fd-bar.b i{height:3px;border-radius:2px}
+.fr-body.fin h2{font-size:27px;letter-spacing:-.015em;line-height:1.2}
+.fr-body.fin{gap:20px}
+.fin .fd-list{gap:18px}
+.fd-choices{display:flex;flex-direction:column;gap:12px}
+.fd-card{position:relative;display:flex;flex-direction:column;gap:6px;padding:16px;border-radius:14px;border:1px solid var(--input)}
+.fd-card b{font-weight:500;font-size:16px;line-height:1.3}
+.fd-card span{font-size:14px;line-height:1.45;color:var(--muted)}
+.fd-card.fill{background:var(--solid);border-color:var(--solid);color:var(--solid-fg)}
+.fd-card.fill span{color:var(--solid-fg);opacity:.74}
+.fd-card.b{padding:18px 44px 18px 18px;border-radius:20px}
+.fd-card em{position:absolute;right:14px;top:50%;transform:translateY(-50%);display:flex;opacity:.7}
+.fd-card.fill em{color:var(--solid-fg)}
+.fd-list{display:flex;flex-direction:column;gap:18px}
+.fd-row{display:flex;gap:12px;align-items:flex-start;font-size:16px;line-height:24px;color:var(--dim)}
+.fd-row.done,.fd-row.now,.fd-row.fail{color:var(--fg)}
+.fd-row p{margin:6px 0 0;font-size:14px;line-height:1.5;color:var(--muted)}
+.fd-row .fd-err b{font-weight:500;color:var(--fg)}
+.fd-mark{flex:none;width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid var(--border);box-sizing:border-box}
+.fd-row.done .fd-mark{border-color:var(--fg);color:var(--fg)}
+.fd-row.now .fd-mark{border-color:var(--border);border-top-color:var(--fg)}
+.fd-row.fail .fd-mark{border-color:var(--blocked);color:var(--blocked)}
+.fd-mark.b{width:26px;height:26px}
+.fd-row.done .fd-mark.b{background:var(--a2);border-color:var(--a2);color:var(--solid-fg)}
+.fd-ok{display:flex;align-items:center;gap:12px;padding:14px;border:1px solid var(--border);background:var(--canvas);border-radius:12px;font-size:15px}
+.fd-ok.a>span{display:flex;width:22px;height:22px;border-radius:50%;border:2px solid var(--a2);color:var(--a2);align-items:center;justify-content:center;box-sizing:border-box}
+.fd-ok.b{flex-direction:column;align-items:center;text-align:center;gap:18px;padding:28px 14px;border-radius:20px}
+.fd-halo{display:flex;width:104px;height:104px;border-radius:50%;background:var(--halo);align-items:center;justify-content:center}
+.fd-disc{display:flex;width:68px;height:68px;border-radius:50%;background:var(--a2);color:var(--solid-fg);align-items:center;justify-content:center}
+.fd-disc svg{width:30px;height:30px}
+.fd-okt b{font-weight:500;font-size:17px}
+.fd-okt p{margin:4px 0 0}
+.fc-tiles{display:flex;gap:10px}
+.fc-tile{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;padding:14px 12px;border:1px solid var(--border);background:var(--canvas);border-radius:14px}
+.fc-tile b{font-size:22px;font-weight:600;letter-spacing:-.01em;line-height:1.15;color:var(--fg)}
+.fc-tile span{font-size:13px;line-height:1.35;color:var(--muted)}
+.fc-tiles.stack{flex-direction:column}
+.fc-tiles.stack .fc-tile{flex-direction:row;align-items:center;gap:12px;padding:14px}
+.fc-mid{flex:1;display:flex;flex-direction:column;justify-content:center;gap:20px}
+.fc-top{display:flex;flex-direction:column;gap:20px}
+.fr-set{display:flex;align-items:flex-start;gap:24px;flex-wrap:wrap}
+.fr-variant{display:flex;flex-direction:column;gap:10px}
+.fr-label{font-size:13px;font-weight:500;color:#98999b}
+.fr-body{flex:1;min-height:0;overflow:auto;padding:16px 20px 20px;display:flex;flex-direction:column;gap:16px}
+.fr-body h2{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
+.fr-body p{margin:0;font-size:14px;line-height:1.5;color:var(--muted)}
+.fr-step{font-size:13px;color:var(--muted)}
+.fr-footer{padding:12px 20px 8px;display:flex;flex-direction:column;gap:8px;flex:none}
+.fr-link{color:var(--muted);text-decoration:underline;text-underline-offset:3px;font-size:14px;min-height:44px;display:flex;align-items:center;justify-content:center}
+.fr-field{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--muted)}
+.fr-field .field{min-height:0;color:var(--fg)}
+.fr-field small{font-size:13px;line-height:1.45}
+.fr-fields{display:flex;flex-direction:column;gap:14px}
+.fr-notice{padding:14px;border:1px solid var(--border);background:var(--canvas);border-radius:12px;display:flex;flex-direction:column;gap:8px;font-size:14px;line-height:1.5}
+.fr-notice p{font-size:14px}
+.fr-steps{display:flex;flex-direction:column;gap:18px}
+.fr-steps b{display:block;font-size:16px;font-weight:500;margin-bottom:4px}
+.fr-actions{display:flex;gap:10px}
+.fr-actions>.btn{flex:1;padding:0 10px}
+.fr-choices{display:flex;gap:10px}
+.fr-choice{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px}
+.fr-choice .btn{height:auto;min-height:52px;white-space:normal;padding:8px 10px;font-size:14px;text-align:center}
+.fr-choice p{font-size:13px}
+.fr-command{white-space:pre;word-break:normal;overflow-wrap:normal;margin:0;max-height:260px;overflow:auto;flex:none}
+.fr-home-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px 32px;text-align:center}
+.fr-home-empty h2{font-size:20px;font-weight:600;margin:0}
+.fr-home-empty p{font-size:14px;color:var(--muted);line-height:1.5;margin:0}
+
+/* Keys editor */
+.keys-editor .top{height:auto;min-height:60px;padding-left:4px}
+.keys-editor .top h1{font-size:calc(20px * var(--fs))}
+.keys-list{flex:1;min-height:0;overflow:auto;padding-bottom:12px;scrollbar-width:none}
+.keys-preview .keys{display:grid;grid-template-columns:repeat(var(--places),minmax(0,1fr))}
+.keys-preview .key{container-type:inline-size;min-width:0}
+.keys-preview .key span{font-size:min(calc(13.5px * var(--fs)),calc((100cqw - 6px) / var(--chars) / .6))}
+.keys-preview .wide-key{grid-column:span 2}
+.keys-editor h2,.keys-add h3{margin:0;padding:14px 20px 8px;font-size:calc(13px * var(--fs));font-weight:500;color:var(--muted)}
+.keys-row-header{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.keys-target{margin:0 16px 14px;padding:12px 16px;border:1px dashed var(--border);border-radius:16px;color:var(--muted)}
+.keys-editor .keys-target h2{padding:0}
+.keys-target p{margin:6px 0 0;font-size:calc(13px * var(--fs))}
+.keys-editor .mcard{overflow:visible}
+.keys-edit-row{position:relative;display:grid;grid-template-columns:48px 1fr 48px;align-items:center;min-height:48px}
+.keys-edit-row + .keys-edit-row{border-top:1px solid var(--border)}
+.keys-editor .keys-grip{color:var(--dim);cursor:grab}
+.keys-editor .keys-grip svg{width:24px;height:24px}
+.keys-edit-copy{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;min-width:0;padding:8px 4px}
+.keys-edit-copy .mono{min-width:calc(48px * var(--fs));font-size:calc(13.5px * var(--fs))}
+.keys-edit-copy svg{display:block;width:18px;height:18px}
+.keys-edit-copy small{flex:1;min-width:0;font-size:calc(13px * var(--fs));line-height:1.35;color:var(--muted)}
+.keys-editor .qmenu{top:calc(100% - 4px);right:4px}
+.keys-drag-slot{grid-column:1/-1;height:49px;background:var(--canvas);border:1px dashed var(--border)}
+.keys-edit-row.keys-dragged{position:absolute;inset:0 -6px auto;transform:translate(4px,14px);z-index:1;border:1px solid var(--border);border-radius:12px;background:var(--raised);box-shadow:0 6px 20px #00000066}
+.keys-add>.keys-add-title{font-size:22px;color:var(--fg);font-weight:600}
+.keys-add .mrow{min-height:48px}
+.keys-add .mrow:first-child{border-top:0}
+.keys-add .keys-edit-copy{padding:0}
+.keys-add .mrow>svg{margin-left:auto;color:var(--muted);flex:none}
+.keys-dialog{top:50%;transform:translateY(-50%)}
+.keys-dialog .mrow{padding:0;border:0;justify-content:space-between}
+.keys-toggle-on{background:var(--solid)}
+.keys-toggle-on::after{left:21px;background:var(--solid-fg)}
+.keys-dialog-actions{display:flex;justify-content:flex-end;gap:8px}
+
+/* Usage in the chat */
+.qbar .context-ring svg{width:18px;height:18px;display:block}
+.chat-render .fr-chat{font-size:calc(15px * var(--chat-fs,1))}
+.chat-render .fr-chat .fr-you{align-self:flex-end;max-width:320px;padding:10px 14px;border-radius:18px;background:var(--raised);color:var(--fg)}
+.chat-render-compose{flex:none;background:var(--chrome)}
+.chat-message{display:flex;align-items:center;gap:6px;margin:12px;padding:6px;border-radius:24px;background:var(--raised);font-size:calc(15px * var(--chat-fs,1))}
+.chat-message-text{flex:1;min-width:0;line-height:1.5;padding:8px 0}
+.chat-message-text.placeholder{color:var(--dim)}
+.chat-message button{width:40px;height:40px;flex:none;border:0;border-radius:50%;background:transparent;font-size:calc(17px * var(--chat-fs,1))}
+.chat-message .chat-send{background:var(--solid);color:var(--solid-fg)}
+.chat-message .chat-send:disabled{background:var(--hover);color:var(--dim)}
+.usage-sheet{border-radius:28px 28px 0 0;max-height:calc(100% - 36px)}
+.paper .usage-sheet{background:var(--canvas)}
+.usage-sheet-content{min-height:0;overflow:auto;padding:6px 20px 16px;font-size:calc(16px * var(--chat-fs));line-height:1.4}
+.usage-sheet h2,.usage-sheet h3,.usage-sheet p{margin:0}
+.usage-sheet h2{font-size:calc(18px * var(--chat-fs));font-weight:600}
+.usage-sheet h3{font-size:1em;font-weight:600}
+.usage-sheet section{margin-top:16px;padding-top:16px;border-top:1px solid var(--border)}
+.usage-sheet section>div{margin-top:10px}
+.usage-secondary{color:var(--muted);font-size:calc(13px * var(--chat-fs))}
+.usage-detail .usage-secondary,.usage-detail ~ .usage-secondary:not(.usage-note){color:var(--dim)}
+.usage-detail{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
+.usage-meter{height:6px;overflow:hidden;border-radius:3px;background:var(--raised);margin:6px 0}
+.usage-meter span{display:block;height:100%;border-radius:inherit}
+
+/* Chat text keys */
+.chat-shortcuts{display:flex;gap:4px;margin:0 12px;overflow-x:auto;scrollbar-width:none}
+.chat-shortcuts button{flex:none;min-width:48px;min-height:48px;padding:4px 0;border:0;background:transparent}
+.chat-shortcuts .key{height:40px;padding:0 12px;white-space:nowrap}
+.chat-shortcuts + .chat-message{margin-top:4px}
+.chat-caret{border-left:2px solid var(--fg);margin-left:2px}
+.keys-chat-setting .keys-edit-copy{display:block}
+.keys-chat-setting small{display:block;margin-top:3px}
 </style>
 </head>
 <body>
@@ -251,6 +456,7 @@ const row = (a) => `
       ${a.pr!=null?`<div class="bar"><i style="width:${a.pr}%"></i></div>`:''}
     </div>
     ${a.off?'<span class="offline">offline</span>':''}
+    ${a.asof?`<span class="offline">${a.asof}</span>`:''}
     <span class="when">${a.w}</span>
     ${st(a.s)}
   </div>`;
@@ -586,6 +792,8 @@ function newOff(){
 // ---------- changes-view: the Changes button and screen ----------
 ico.changes = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 10.5v5M9.5 13h5M9.5 17.5h5"/></svg>';
 // The terminal and chat title bar as it is since chat-view, with the Changes button before the switch.
+// Superseded by terminal-map (spaces-navigation, decisions 7 and 8): Changes moves into the
+// overflow menu and the switch becomes an icon. Kept unchanged for render 13, which is retired.
 const ctitle = (view, hint=false) => `
   <div class="ttop">
     <button class="iconbtn" aria-label="Back" style="color:var(--fg)">${ico.back}</button>
@@ -745,6 +953,581 @@ function changesSmall(){
   </div>`;
 }
 
+// ---------- spaces-navigation: Spaces view, tab map, quieter title bar, tab overview (task 4.1) ----------
+// Proposed line icons, lucide (ISC) in the style of the set above: the menu's three dots
+// (ellipsis-vertical), the chat (message-square-text) and the terminal (square-terminal) for the switch.
+ico.more = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>';
+ico.chat = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M13 8H7M17 12H7"/></svg>';
+ico.term = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 11 2-2-2-2M11 13h4"/></svg>';
+// A tab map: cells as [x, y, w, h, kind] in fractions of the tab, kind one of
+// blocked | done | working | none (outlined in the border colour) | ph (placeholder, dashed) | mark (the open terminal).
+const tmap = (cells, W=28, H=20) => `<span class="tmap" style="width:${W}px;height:${H}px">${cells.map(([x,y,w,h,k])=>
+  `<i class="${k}" style="left:${(x*W+.5).toFixed(2)}px;top:${(y*H+.5).toFixed(2)}px;width:${(w*W-1).toFixed(2)}px;height:${(h*H-1).toFixed(2)}px"></i>`).join('')}</span>`;
+// website / main: Pricing page copy on the left; og tags, a shell and a mod pane (placeholder) stacked on the right.
+const MAIN = (a='blocked', b='working', c='none') => [[0,0,.5,1,a],[.5,0,.5,1/3,b],[.5,1/3,.5,1/3,c],[.5,2/3,.5,1/3,'ph']];
+const homeTop = (view, need=0) => `<div class="top"><h1 class="hswitch">
+      <span class="${view==='agents'?'on':''}">Agents${need&&view!=='agents'?`<b>${need}</b>`:''}</span>
+      <span class="${view==='spaces'?'on':''}">Spaces</span></h1>
+      <button class="iconbtn" aria-label="New terminal">${ico.plus}</button>
+      <button class="iconbtn" aria-label="Machines">${ico.server}<span class="badge"></span></button>
+    </div>`;
+const shdr = (name, s) => `<div class="shdr"><span class="grow">${name}</span>${s?st(s):''}</div>`;
+const tline = (cells, name) => `<div class="tline">${tmap(cells)}<span>${name}</span></div>`;
+const orow = (o) => `
+  <div class="row">
+    <span class="orow-ic">${ico.shell}</span>
+    <div class="txt"><span class="name">${o.n}</span><span class="sub">${o.space} · ${o.m}</span></div>
+    ${o.asof?`<span class="offline">${o.asof}</span>`:''}
+  </div>`;
+function spaces(theme){
+  return `<div class="phone ${theme}">
+    ${sysbar()}
+    ${homeTop('spaces', 1)}
+    <div class="notice"><span class="ring"></span><span style="flex:1"><span style="color:var(--fg)">server</span> unreachable · last connected 2h ago</span>${ico.right}</div>
+    <div class="list">
+      ${sec('workstation','muted','')}
+      ${shdr('website','blocked')}
+      ${tline(MAIN(),'main')}
+      ${card({p:'claude',n:'Pricing page copy',space:'website / main',m:'workstation',w:'<1m',kind:'Permission',msg:'Bash: npm run build'})}
+      ${row({p:'codex',n:'og tags',space:'website / main',m:'workstation',w:'2m',s:'working',pr:60})}
+      ${orow({n:'zsh',space:'website / main',m:'workstation'})}
+      ${sec('Not in a space','dim','')}
+      ${row({p:'codex',n:'changelog',space:'docs',m:'workstation',w:'9m',s:'working'})}
+      ${sec('server','muted','')}
+      ${shdr('infra','idle')}
+      ${tline([[0,0,1,1,'none']],'1')}
+      ${row({p:'claude',n:'backup notes',space:'infra / 1',m:'server',w:'2h',s:'idle',asof:'as of 12:05'})}
+    </div>
+    ${navbar()}
+  </div>`;
+}
+
+// The quieter title bar (decisions 7, 8 and 10): back, mark, name over its line, then the gauge (chat
+// only, text as today, in the place kept for it), the tab's map (only in a tab of more than one pane),
+// the view switch as an icon, and the menu button last. fs = the phone's font scale.
+const qbar = (o) => `<div class="qbar" style="--fs:${o.fs||1}">
+    <button class="qbtn" aria-label="Back" style="color:var(--fg)">${ico.back}</button>
+    <img class="qmark" src="icons/${o.p}.svg" alt="">
+    <div class="txt"><span class="name">${o.n}</span><span class="sub">${o.sub}</span></div>
+    ${o.contextRing || (o.gauge?`<span class="qgauge">${o.gauge}</span>`:'')}
+    ${o.map?`<button class="qbtn map" aria-label="${o.mapSays}">${tmap(o.map)}</button>`:''}
+    <button class="qbtn" aria-label="${o.view==='chat'?'Terminal':'Chat'}">${o.view==='chat'?ico.term:ico.chat}</button>
+    <button class="qbtn${o.open?' open':''}" aria-label="More options">${ico.more}</button>
+  </div>`;
+const TERM = {p:'claude', n:'Pricing page copy', sub:'website / main · workstation', view:'terminal',
+  map:[[0,0,.5,1,'mark'],[.5,0,.5,.5,'working'],[.5,.5,.5,.5,'none']], mapSays:'Tab overview, terminal 1 of 3'};
+const CODEX = {p:'codex', n:'api tests', sub:'api / 2 · workstation', view:'chat', gauge:'47%',
+  map:[[0,0,.5,1,'none'],[.5,0,.5,1,'mark']], mapSays:'Tab overview, terminal 2 of 2'};
+const CLAUDE = {...TERM, view:'chat', gauge:'283k'};
+const strip = (theme, w, inner, lab) => `<div class="cell"><span class="lab">${lab}</span>
+    <div class="strip phone ${theme}" style="width:${w}px;height:auto;display:block">${inner}</div></div>`;
+const menuOpen = (o) => `${qbar({...o, open:true})}
+    <div style="height:200px;background:var(--bg);overflow:hidden">${terminal(53,12.2)}</div>
+    <div class="qmenu" role="menu"><div class="qitem" role="menuitem">${ico.changes}<span>Changes</span></div></div>`;
+const icset = (theme) => `<div class="cell"><span class="lab">Icons: more options, chat, terminal (22 and 48 dp)</span>
+    <div class="icset ${theme}">${['more','chat','term'].map(k=>`<span class="small">${ico[k]}</span>`).join('')}
+      ${['more','chat','term'].map(k=>`<span class="big">${ico[k]}</span>`).join('')}</div></div>`;
+function terminalMap(){
+  const col = (t) => [
+    strip(t, 412, qbar({...TERM, fs:1.3}), `Terminal · ${t} · 412 dp, 130% font · tab map, second pane working`),
+    strip(t, 412, qbar({...CODEX, fs:1.3}), `Chat, Codex · ${t} · 412 dp, 130% · gauge as today`),
+    strip(t, 412, qbar({...CLAUDE, fs:1.3}), `Chat, Claude Code · ${t} · 412 dp, 130% · gauge as today`),
+    strip(t, 412, `<div style="position:relative">${menuOpen({...TERM, fs:1.3})}</div>`, `Menu open · ${t} · 412 dp, 130%`),
+    strip(t, 360, qbar({...TERM, fs:2}), `Terminal · ${t} · 360 dp, 2x font`),
+    strip(t, 360, qbar({...CLAUDE, gauge:null, fs:2}), `Chat · ${t} · 360 dp, 2x · gauge hidden, map kept, name shrinks`),
+    icset(t),
+  ];
+  const g = col('graphite'), p = col('paper');
+  return `<div class="board">${g.map((x,i)=>x+p[i]).join('')}</div>`;
+}
+
+// Tab overview: a sub-screen with the Changes screen's back bar, titled with the space's name.
+const otab = (cells, name, on=false) => `<span class="otab${on?' on':''}">${tmap(cells)}<span>${name}</span></span>`;
+const TAB2 = [[0,0,1,1,'done']];
+const BUILD = [0,1,2,3,4,5].map(i=>[i/6,0,1/6,1,['working','none','none','done','none','none'][i]]);
+const otabs = (on) => `<div class="otabs">${otab(MAIN(),'main',on==='main')}${otab(TAB2,'2',on==='2')}${otab(BUILD,'build',on==='build')}</div>`;
+function otiles(W, H, tiles){
+  const g = 8;
+  return `<div class="otiles" style="width:${W}px;height:${H}px">${tiles.map(([x,y,w,h,t])=>{
+    const pos = `left:${x*W+g/2}px;top:${y*H+g/2}px;width:${w*W-g}px;height:${h*H-g}px`;
+    if (t.ph) return `<div class="otile ph" style="${pos}">Desk only</div>`;
+    return `<div class="otile" style="${pos}"><div class="ohead">${t.p==='shell'?`<span class="orow-ic">${ico.shell}</span>`:`<img src="icons/${t.p}.svg" alt="">`}${t.s?st(t.s):'<span class="st"></span>'}</div><span class="nm">${t.n}</span></div>`;
+  }).join('')}</div>`;
+}
+function tabOverview(){
+  const tiles = `<div class="phone graphite">
+    ${sysbar()}
+    ${ctop('website','workstation')}
+    ${otabs('main')}
+    ${otiles(380, 520, [
+      [0,0,.5,1,{p:'claude',n:'Pricing page copy',s:'blocked'}],
+      [.5,0,.5,1/3,{p:'codex',n:'og tags',s:'working'}],
+      [.5,1/3,.5,1/3,{p:'shell',n:'zsh'}],
+      [.5,2/3,.5,1/3,{ph:true}],
+    ])}
+    <div style="flex:1"></div>
+    ${navbar()}
+  </div>`;
+  const rows = `<div class="phone graphite">
+    ${sysbar()}
+    ${ctop('website','workstation')}
+    ${otabs('build')}
+    <div class="omap">${tmap(BUILD, 354, 72)}</div>
+    <div class="list">
+      ${row({p:'claude',n:'build fixes',space:'website / build',m:'workstation',w:'1m',s:'working'})}
+      ${orow({n:'npm run dev',space:'website / build',m:'workstation'})}
+      ${orow({n:'npm test',space:'website / build',m:'workstation'})}
+      ${row({p:'codex',n:'flaky test',space:'website / build',m:'workstation',w:'5m',s:'done'})}
+      ${orow({n:'htop',space:'website / build',m:'workstation'})}
+      ${orow({n:'zsh',space:'website / build',m:'workstation'})}
+    </div>
+    ${navbar()}
+  </div>`;
+  return `<div style="display:flex;gap:40px">${tiles}${rows}</div>`;
+}
+
+// ---------- first-run-walkthrough: drafts for owner sign-off ----------
+const frCommand = "(\n  umask 077\n  mkdir -p ~/.ssh && chmod 700 ~/.ssh &&\n  touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys &&\n  cat >> ~/.ssh/authorized_keys <<'KUDDE_KEY' &&\n\nrestrict,command=\"sh -c '…'\" ecdsa-sha2-nistp256 AAAA… kudde\nKUDDE_KEY\n  ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\n)";
+const frEscape = text => text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const frTop = () => `<div class="top" style="padding-left:4px"><button class="iconbtn" style="color:var(--fg)" aria-label="Back">${ico.back}</button><h1 style="font-size:20px">Set up a machine</h1></div>`;
+const frGuide = () => `<a class="fr-link" href="../../README.md#setting-up">Setup guide</a>`;
+const frButton = (text, solid=true) => `<button class="btn${solid?' solid':''}">${text}</button>`;
+const frPhone = (theme,body,footer='',top=frTop()) => `<div class="phone ${theme}">${sysbar()}${top}${body}${footer?`<div class="fr-footer">${footer}</div>`:''}${navbar()}</div>`;
+const frBody = (n,title,body) => `<div class="fr-body fin fd-b">${n?fdBar('b',n):''}<h2>${title}</h2>${body}</div>`;
+const frBoth = variants => `<div class="fr-set">${variants.flatMap(([label,fn])=>['graphite','paper'].map(theme=>`<div class="fr-variant"><div class="fr-label">${label} · ${theme}</div>${fn(theme)}</div>`)).join('')}</div>`;
+// Final look (task 052): two stacked cards at every text size; the first filled, the second plain.
+const frChoices = () => fdChoices('b');
+function frWelcome(theme){
+  return frPhone(theme,`<div class="fr-body" style="padding-top:28px;gap:22px">
+    <img src="../brand/kudde-tag-A1.svg" alt="kudde" width="64" height="64">
+    <h2>Set up your first machine</h2>
+    <p>See which agents need you, read their work and reply on your own machines.</p>
+    <div style="font-size:16px;font-weight:500">Set up in four steps</div>
+    <div class="fr-steps">
+      <div><b>1 · Find your machine</b><p>Linux or WSL running herdr-core and OpenSSH, on the same Wi-Fi or VPN as your phone.</p></div>
+      <div><b>2 · Add this phone's key</b><p>kudde uses your password once, or you run one command yourself.</p></div>
+      <div><b>3 · Connect</b><p>kudde checks the machine and shows how many agents run there.</p></div>
+      <div><b>4 · Turn on alerts (optional)</b><p>Hear when an agent needs you, also with kudde closed.</p></div>
+    </div>
+  </div>`,frButton('Set up a machine')+frGuide(),'');
+}
+function frLock(theme){
+  return frPhone(theme,frBody(0,'Set a screen lock first',`<p>kudde keeps its SSH key in the phone's secure hardware. Android allows that only on a phone with a PIN, pattern or password.</p>`),frButton('Set a screen lock'));
+}
+function frLockHome(theme){
+  return frPhone(theme,`<div class="mcard" style="padding:16px;display:flex;flex-direction:column;gap:14px"><h2 style="font-size:20px;margin:0">Set a screen lock first</h2><p style="font-size:14px;line-height:1.5;color:var(--muted);margin:0">kudde keeps its SSH key in the phone's secure hardware. Android allows that only on a phone with a PIN, pattern or password.</p>${frButton('Set a screen lock')}</div><div style="flex:1"></div>`,'',agentsTop(true));
+}
+const frField = (label,value,help='') => `<div class="fr-field"><span>${label}</span><div class="field">${value}</div>${help?`<small>${help}</small>`:''}</div>`;
+function frAddress(theme,failed=false){
+  return frPhone(theme,frBody(1,'Where is it?',`<div class="fr-fields">
+    ${frField('Address','workstation',"The machine's name on your network or VPN, or its IP address.")}
+    ${frField('User','dev')}
+    ${frField('Port','22')}
+    ${frField('Name','<span style="color:var(--dim)">optional</span>','How kudde lists this machine. Leave it empty to use the address.')}
+    </div><p>Tailscale SSH does not work with the phone key: use an address and port where OpenSSH answers.</p>
+    ${failed?`<div class="fr-notice"><b style="font-weight:500">No answer from workstation.</b><p>Check that the phone is on the same Wi-Fi or VPN as the machine, and that the address is right.</p></div>`:`<div class="fr-notice"><span>Connecting to workstation…</span><p>Still no answer. This can take 20 seconds.</p></div>`}`),failed?frButton('Try again'):`<button class="btn solid" disabled style="opacity:.38">Continue</button>`);
+}
+function frManual(theme){
+  return frPhone(theme,frBody(2,"This phone's key",`<p>On workstation, signed in as dev, paste this into a terminal and press Enter:</p>
+    <pre class="fp fr-command" tabindex="0" aria-label="Setup command">${frEscape(frCommand)}</pre>
+    <div class="fr-actions">${frButton('Copy',false)}${frButton('Share',false)}</div>
+    <p>Sending it to yourself in a note or a message is fine: nothing in it is secret.</p>
+    <p>It adds this phone's key, then prints the machine's host key. With this key, SSH runs only herdr-core: no terminal session, no forwarding. herdr-core can still run commands as that user, so treat the key like a shell login.</p>
+    <p>For sh, bash and zsh.</p>
+    ${frChoices()}`),frButton('Compare the fingerprint'));
+}
+function frRefused(theme){
+  return frPhone(theme,frBody(2,"This phone's key",`<div class="fr-notice"><b style="font-weight:500">workstation did not accept the phone key.</b><p>Choose how to add it, signed in as dev. If you already ran the command, check that its quotes arrived unchanged, then try again.</p></div>
+    ${frChoices()}<p>Both ways add only this phone's public key, limited to herdr-core. Existing keys stay in place.</p>`),frButton('Try again')+frButton('Change the address',false));
+}
+function frConnected(theme,first=true,large=false){
+  return frConnectedV(theme,'v1',first,large);
+}
+function frAlerts(theme,state='received'){
+  const missed=state==='missed';
+  return frPhone(theme,frBody(4,'Alerts (optional)',`<p>kudde can tell you when an agent needs you or has finished, also while the app is closed.</p>
+    <p>It needs two things: a UnifiedPush app such as ntfy on this phone, and kudde-push running on workstation. The setup guide shows how to install kudde-push.</p>
+    ${frGuide()}
+    ${state==='before'?'':`<div class="fr-notice">${missed?`<span>No test alert from workstation within 30 seconds.</span><p>Check that kudde-push runs there; the setup guide shows how.</p>`:`<span style="display:flex;align-items:center;gap:10px"><span class="dot" style="background:var(--a2)"></span>Alerts reach this phone.</span>`}</div>`}`),
+    state==='before'?frButton('Turn on alerts')+frButton('Show my agents',false):missed?frButton('Try again')+frButton('Show my agents',false):frButton('Show my agents'));
+}
+function frTrust(theme){
+  const behind=frManual(theme);
+  return behind.replace(/(<div class="phone [^"]+">)/,`$1<div class="scrim" style="z-index:1"></div><div class="dialog" style="z-index:2">
+    <h3>Trust this machine?</h3>
+    <p>First connection to <span style="color:var(--fg)">workstation:22</span>. The command you ran there printed its host key. Trust it only if the fingerprint is the same:</p>
+    <div class="fp">ED25519<br>SHA256:q3Vb8m2N4sR7tK0yL9wE1aZ5cX6vB3nM8jH2gF4dS0p</div>
+    <p>Not the same? Do not trust it. Something else answered at that address: Tailscale SSH, or another SSH server on that port.</p>
+    <p style="font-size:13px">After this, a different key stops the connection.</p>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:4px">${frButton('Cancel',false)}${frButton('Trust and connect')}</div>
+  </div>`);
+}
+function frHome(theme,empty=false){
+  return frPhone(theme,empty?`<div class="fr-home-empty"><h2>No machines yet</h2><p>Add a machine that runs herdr-core to see its agents here.</p>${frButton('Set up a machine')}</div>`:`<div class="notice"><span class="ring"></span><span style="flex:1;color:var(--fg)">workstation · finish setup</span>${ico.right}</div>
+    <div class="fr-notice" style="margin:12px 16px"><span>workstation is not connected yet</span><p>Its setup is not finished.</p>${frButton('Continue setup',false)}</div>
+    <div class="fr-home-empty"><h2>No agents yet</h2>${frButton('New terminal',false)}</div>`,'',agentsTop(!empty));
+}
+
+
+// ---------- first-run-walkthrough: title bar hint (1.4) and the key-install choices (1.7) ----------
+// Texts are design.md "Texts": G1 to G6, R1 to R19. Names are invented.
+const frHintPhone = (theme, o, body, below) => `<div class="phone ${theme}">${sysbar()}${qbar(o)}${body}${below}${navbar()}</div>`;
+const frHintBox = (tb) => `<div class="fr-hint" role="status"><b>Move around from this bar</b>${tb
+  ? `<p>With TalkBack, the title bar's actions move around: Next terminal, Previous terminal, Next agent that needs you, Previous agent that needs you. Double tap the map for every pane of the tab.</p>`
+  : `<p>Swipe sideways for other panes in this tab. At either end it bounces; with one pane it only bounces.</p><p>Swipe up: the next agent that needs you. Down: back.</p><p>Tap the map: every pane of the tab.</p>`}
+  <button class="btn" style="align-self:flex-start">Got it</button></div>`;
+const frChatBody = () => `<div class="fr-chat"><p class="fr-you">Make the pricing table scan faster.</p><p>I moved the plan names into the first column and shortened the footnotes. The page builds without warnings.</p><p class="fr-you">Good, now the same for the docs page.</p></div>`;
+const frChatBox = () => `<div style="padding:8px 12px 10px;background:var(--chrome)"><div class="field" style="min-height:0;color:var(--dim)">Message</div></div>`;
+const frTermBody = () => `<div style="flex:1;display:flex;flex-direction:column;position:relative;background:var(--bg);overflow:hidden"><div style="position:absolute;inset:auto 0 0 0">${terminal(53, 12.2)}</div>${'' }</div>`;
+function frHint(theme, kind, tb=false, oneCell=false){
+  const base = kind === 'chat' ? {...CLAUDE, gauge:'283k'} : TERM;
+  const o = oneCell ? {...base, map:[[0,0,1,1,'mark']], mapSays:'Tab overview, terminal 1 of 1'} : base;
+  // The hint sits under the bar, over the content only: the keys and the message box stay uncovered.
+  const body = `<div style="position:relative;flex:1;display:flex;flex-direction:column;min-height:0">${kind === 'chat' ? frChatBody() : frTermBody()}<div class="fr-hint-wrap">${frHintBox(tb)}</div></div>`;
+  return frHintPhone(theme, o, body, kind === 'chat' ? frChatBox() : keysrow());
+}
+
+const frStackStyle = 'zoom:1.45';
+function frKeyChoices(theme, large=false){
+  const body = frBody(2, "This phone's key", `<p>Choose how to add it to workstation, signed in as dev.</p>${frChoices()}<p>Both ways add only this phone's public key, limited to herdr-core. Existing keys stay in place.</p>`);
+  return frPhone(theme, large ? body.replace('class="fr-body ', `style="${frStackStyle}" class="fr-body `) : body, '');
+}
+const frPwDialog = (theme) => frKeyChoices(theme).replace(/(<div class="phone [^"]+">)/, `$1<div class="scrim" style="z-index:1"></div><div class="dialog" style="z-index:2">
+    <h3>Trust this machine?</h3>
+    <p>First connection to <span style="color:var(--fg)">workstation:22</span>. If this key is not your machine's, whoever answered gets the password, and setup can still look as if it worked. Trust it only if you are sure.</p>
+    <div class="fp">ED25519<br>SHA256:q3Vb8m2N4sR7tK0yL9wE1aZ5cX6vB3nM8jH2gF4dS0p</div>
+    <p>To compare, run this at workstation:</p>
+    <div class="fp">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</div>
+    <p style="font-size:13px">After this, a different key stops the connection.</p>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:4px">${frButton('Cancel',false)}${frButton('Trust and continue')}</div>
+  </div>`);
+const frPwOutcomes = {
+  field: null,
+  working: ['Adding the key on workstation…', ''],
+  wrong: ['workstation did not accept the password for dev.', 'Check it and try again. Nothing was changed there.'],
+  again: ['workstation refused the password again.', 'Some machines lock an account after a few wrong tries. To be safe, choose "Add it yourself" to run the command at the machine.'],
+  none: ['workstation does not take a password over SSH.', 'Choose "Add it yourself" to run the command at the machine: it needs none.'],
+  more: ['workstation asks for more than a password, such as a code.', 'Choose "Add it yourself" to run the command at the machine.'],
+  dropped: ['The connection to workstation dropped while the key was being added.', 'kudde cannot tell whether it went in. Try again: adding it twice does no harm.'],
+  code: ['The setup on workstation ended with code 3.', 'Choose "Add it yourself" to run the command at the machine to see why.'],
+  refused: ['kudde added the key, but workstation still refuses it.', "The SSH server may read keys from another file, or refuse the home directory's permissions (StrictModes). The setup guide's check script finds out which."],
+};
+// Checklist labels are approved: "Signing in as dev", "Adding the key", "Signing out".
+// state: [mark of each row, failed row, show the field, footer]
+const frPwRows = {
+  working: [['done','now','todo'], null],
+  wrong: [['fail','todo','todo'], 0],
+  again: [['fail','todo','todo'], 0],
+  none: [['fail','todo','todo'], 0],
+  more: [['fail','todo','todo'], 0],
+  dropped: [['done','fail','todo'], 1],
+  code: [['done','fail','todo'], 1],
+  refused: [['done','done','done'], null],
+};
+function frPassword(theme, state='field'){
+  const out = frPwOutcomes[state];
+  const showField = !['none','more','code','refused','working'].includes(state);
+  const field = showField ? `<div class="fr-field"><span>Password for dev on workstation</span><div class="field">${state==='field'?'••••••••':'<span style="opacity:0">•</span>'}</div></div>` : '';
+  const footer = state === 'working' ? frButton('Add it yourself', false) + frButton('Cancel', false)
+    : state === 'refused' ? frButton('Try again') + frButton('Add it yourself', false)
+    : showField ? frButton('Add the key') + frButton('Add it yourself', false) + frButton('Cancel', false)
+    : frButton('Add it yourself');
+  let inner;
+  if (state === 'field') inner = `<p>kudde signs in once as dev with that account's password, adds the same key and signs out. The password is not stored.</p>${field}`;
+  else {
+    const [marks, failed] = frPwRows[state];
+    const labels = ['Signing in as dev','Adding the key','Signing out'];
+    const err = out ? `<p class="fd-err"><b>${out[0]}</b>${out[1]?`<br>${out[1]}`:''}</p>` : '';
+    const rows = labels.map((l,k)=>fdRow('b',marks[k],l,k===failed?err:'')).join('');
+    inner = `<div class="fd-list b" role="status">${rows}</div>${state==='refused'?`<div class="fr-notice"><b style="font-weight:500">${out[0]}</b>${out[1]?`<p>${out[1]}</p>`:''}</div>`:''}${field}`;
+  }
+  return frPhone(theme, frBody(2, "This phone's key", inner), footer);
+}
+function frMachinesKeyChoices(theme, variant='listed'){
+  const sub = variant === 'imported' ? 'Host key not confirmed yet' : 'Phone key not accepted · retrying in 12 s';
+  const label = variant === 'previous' ? 'Phone key not accepted · last connected 3d ago' : sub;
+  return frPhone(theme, `<div class="mcard">
+      <div class="mhead"><span class="ring" style="align-self:flex-start;margin-top:9px"></span>
+        <div class="txt"><span class="name">workstation</span><span class="sub">${label}</span></div></div>
+      <div class="mrow" style="flex-direction:column;align-items:stretch;gap:10px"><div class="lab">workstation did not accept the phone key.<small>Choose how to add it, signed in as dev.</small></div>${frChoices(true)}<small style="font-size:13px;color:var(--muted)">Both ways add only this phone's public key, limited to herdr-core. Existing keys stay in place.</small></div>
+      <div class="mrow"><div class="lab">Remove machine</div></div>
+    </div>
+    <div style="padding:2px 16px 0"><button class="btn" style="width:100%">Add machine</button></div>
+    <div style="flex:1"></div>`, '', `<div class="top" style="padding-left:4px"><button class="iconbtn" style="color:var(--fg)" aria-label="Back">${ico.back}</button><h1 style="font-size:20px">Machines</h1></div>`);
+}
+
+
+// ---------- first-run design directions (task 049): A restrained, B warmer. Existing tokens only. ----------
+const fdCheck = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5l3 3 6-7"/></svg>';
+const fdCross = '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l8 8M11 3l-8 8"/></svg>';
+const fdBar = (d, n) => `<div class="fd-bar ${d}" role="img" aria-label="Step ${n} of 4">${[1,2,3,4].map(i=>`<i class="${i<=n?'on':''}${d==='b'&&i===n?' cur':''}"></i>`).join('')}</div>`;
+const fdBody = (d, n, title, body) => `<div class="fr-body fd-${d}">${fdBar(d,n)}<h2>${title}</h2>${body}</div>`;
+const fdCard = (d, title, text, fill) => `<div class="fd-card ${d}${fill?' fill':''}"><b>${title}</b><span>${text}</span>${d==='b'?`<em>${ico.right}</em>`:''}</div>`;
+const fdChoices = d => `<div class="fd-choices">${fdCard(d,'kudde adds it for you',"kudde signs in once as dev with that account's password, adds the same key and signs out. The password is not stored.",true)}${fdCard(d,'Add it yourself','Run one command at the machine. kudde never sees a password.',false)}</div>`;
+function fdKeyChoices(d, big){
+  const body = fdBody(d, 2, "This phone's key", `<p>Choose how to add it to workstation, signed in as dev.</p>${fdChoices(d)}<p>Both ways add only this phone's public key, limited to herdr-core. Existing keys stay in place.</p>`);
+  return t => frPhone(t, big ? body.replace('class="fr-body ', `style="zoom:1.45" class="fr-body `) : body, '');
+}
+function fdPassword(d){
+  return t => frPhone(t, fdBody(d, 2, "This phone's key", `<p>kudde signs in once as dev with that account's password, adds the same key and signs out. The password is not stored.</p>
+    <div class="fr-field"><span>Password for dev on workstation</span><div class="field">••••••••</div></div>`), frButton('Add the key') + frButton('Add it yourself', false) + frButton('Cancel', false));
+}
+// Draft step labels (for Ezra): "Signing in as dev", "Adding the key", "Signing out".
+const fdRow = (d, state, label, extra='') => `<div class="fd-row ${state}"><span class="fd-mark ${d}">${state==='done'?fdCheck:state==='fail'?fdCross:''}</span><div><span class="fd-lab">${label}</span>${extra}</div></div>`;
+function fdWorking(d, fail){
+  return t => frPhone(t, fdBody(d, 2, "This phone's key", `<div class="fd-list ${d}" role="status">
+    ${fail ? fdRow(d,'fail','Signing in as dev',`<p class="fd-err"><b>workstation did not accept the password for dev.</b><br>Check it and try again. Nothing was changed there.</p>`)
+           : fdRow(d,'done','Signing in as dev')}
+    ${fdRow(d, fail?'todo':'now','Adding the key')}
+    ${fdRow(d,'todo','Signing out')}
+  </div>${fail ? `<div class="fr-field"><span>Password for dev on workstation</span><div class="field">\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022</div></div>` : ''}`), fail ? frButton('Add the key') + frButton('Add it yourself', false) + frButton('Cancel', false) : frButton('Add it yourself', false) + frButton('Cancel', false));
+}
+// Draft success line for B only: "Your first machine is set up."
+function fdSuccess(d, first=true){
+  const mark = d === 'a'
+    ? `<div class="fd-ok a"><span>${fdCheck}</span><b>workstation is connected.</b></div>`
+    : `<div class="fd-ok b"><span class="fd-halo"><span class="fd-disc">${fdCheck}</span></span><div class="fd-okt"><b>workstation is connected.</b>${first?'<p>Your first machine is set up.</p>':''}</div></div>`;
+  return t => frPhone(t, (d==='b'?frBody:((n,h,b)=>fdBody(d,n,h,b)))(3, 'Connected', `${mark}<p>herdr-core 0.1.16</p><p>3 agents are running there.</p>`), frButton('Continue'));
+}
+
+
+// ---------- Connected screen variants (task 059): stat tiles under the success card ----------
+// Tile labels are drafts for Ezra: "herdr-core", "agents running" / "agent running", "terminals open" / "terminal open".
+function frConnectedV(theme, variant, first, large){
+  const agents = first ? 3 : 1, terms = first ? 5 : 2;
+  const tile = (v, l) => `<div class="fc-tile"><b>${v}</b><span>${l}</span></div>`;
+  const tiles = `<div class="fc-tiles${large?' stack':''}">${tile('0.1.16','herdr-core')}${tile(agents, agents===1?'agent running':'agents running')}${tile(terms, terms===1?'terminal open':'terminals open')}</div>`;
+  const card = fdSuccess('b',first)(theme).match(/<div class="fd-ok b">[\s\S]*?<\/div><\/div>/)[0];
+  const inner = variant === 'v2' ? `<div class="fc-mid">${card}${tiles}</div>` : `<div class="fc-top">${card}${tiles}</div>`;
+  const body = frBody(3, 'Connected', inner);
+  return frPhone(theme, large ? body.replace('class="fr-body ', 'style="zoom:1.45" class="fr-body ') : body, frButton('Continue'));
+}
+
+// ---------- key-bar-editor: drafts for owner sign-off ----------
+const gripIcon = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="5" r="1.5"/><circle cx="15" cy="5" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="19" r="1.5"/><circle cx="15" cy="19" r="1.5"/></svg>';
+const arrowsIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/></svg>';
+const keyNames = {
+  esc:'Escape', ctrl:'Control', alt:'Alt', tab:'Tab', '⇧⇥':'Shift Tab', '⏎':'Enter',
+  keyboard:'Keyboard', compose:'Compose', '↑':'Up', '↓':'Down', '←':'Left', '→':'Right',
+  arrows:'Arrows, one key you drag', '-':'Dash', '/':'Slash', '~':'Tilde', '\\':'Backslash', '|':'Pipe',
+  home:'Home', end:'End', pgup:'Page up', pgdn:'Page down', del:'Delete', '^C':'Control C',
+};
+const keyIcons = {keyboard:ico.kb, compose:ico.pen, arrows:arrowsIcon};
+const standardKeys = [
+  ['esc','ctrl','alt','tab','keyboard','-','/','↑','~'],
+  ['^C','⇧⇥','\\','⏎','compose','|','←','↓','→'],
+];
+const sampleTextKeys = {clear:{text:'/clear', enter:true}, yes:{text:'yes, go ahead', enter:false}};
+const oneKeyRow = [['esc','ctrl','alt','tab','keyboard','⏎','compose','arrows','/']];
+const customKeys = [
+  ['esc','clear','ctrl','alt','keyboard','tab'],
+  ['^C','⏎','compose','yes','arrows'],
+];
+const threeKeyRows = [...customKeys, ['home','end','pgup','pgdn','del']];
+const dragKeys = [['esc','ctrl','clear','alt','keyboard','tab'], customKeys[1]];
+const keyPlaces = row => row.reduce((used,key)=>used+(sampleTextKeys[key]?2:1),0);
+const keyWords = key => {
+  const saved = sampleTextKeys[key];
+  if (saved) return `Types ${saved.text}${saved.enter?', then Enter':''}`;
+  return keyNames[key] || `F ${key.slice(1)}`;
+};
+const keyPreview = rows => `<div class="keys-preview" aria-hidden="true">${rows.map(row=>
+  `<div class="keys" style="--places:${keyPlaces(row)}">${row.map(key=>`<span class="key${key==='compose'?' compose':''}${sampleTextKeys[key]?' wide-key':''}">${keyIcons[key] ||
+    `<span style="--chars:${key.length}">${key}</span>`}</span>`).join('')}</div>`).join('')}</div>`;
+const keyRowHeading = (index, places) => `<h2 class="keys-row-header"><span>Row ${index+1}</span><span>${places} of 9 places</span></h2>`;
+const keyDisplay = (key, words) => `<div class="keys-edit-copy"><span class="mono">${keyIcons[key] || key}</span><small>${words}</small></div>`;
+
+function keyEditRow(key, state, rowIndex, index, length) {
+  const words = key === 'keyboard' ? 'The keyboard key stays. It is the only way to open the keyboard.' : keyWords(key);
+  const open = state === 'menu' && key === 'clear';
+  const dragged = state === 'drag' && key === 'clear';
+  // The custom bar has room in the other row and room to start a third.
+  const moves = [index>0 && 'Move up', index<length-1 && 'Move down', `Move to row ${rowIndex===0?2:1}`,
+    'Move to a new row', 'Remove', 'Edit'].filter(Boolean);
+  const menu = open ? `<div class="qmenu" role="menu">${moves.map(item=>`<div class="qitem" role="menuitem">${item}</div>`).join('')}</div>` : '';
+  const row = `<div class="keys-edit-row${dragged?' keys-dragged':''}">
+    <span class="iconbtn keys-grip" aria-hidden="true">${gripIcon}</span>
+    ${keyDisplay(key, words)}
+    <button class="qbtn${open?' open':''}" aria-label="Move or remove ${sampleTextKeys[key]?key:keyWords(key)}" ${open?'aria-expanded="true"':''}>${ico.more}</button>
+    ${menu}
+  </div>`;
+  return dragged ? `<div class="keys-edit-row"><div class="keys-drag-slot"></div>${row}</div>` : row;
+}
+
+const keysAddRow = (text, key) => `<div class="mrow">${key ? keyDisplay(key, text) : text}${ico.right}</div>`;
+function keysAddLists(rows) {
+  const inBar = new Set(rows.flat());
+  const notInBar = keys => keys.filter(key=>!inBar.has(key));
+  const ordinary = notInBar(Object.keys(keyNames).filter(key=>key!=='^C'));
+  const functions = notInBar(Array.from({length:12}, (_,i)=>`f${i+1}`));
+  const saved = notInBar(Object.keys(sampleTextKeys));
+  return `<div class="keys-add">
+    <h2 class="keys-add-title">Add a key</h2>
+    <h3>Keys</h3>
+    <div class="mcard">${ordinary.map(key=>keysAddRow(keyWords(key),key)).join('')}${keysAddRow('Ctrl + letter')}</div>
+    <h3>Function keys</h3>
+    <div class="mcard">${functions.map(key=>keysAddRow(keyWords(key),key)).join('')}</div>
+    <h3>Your text keys</h3>
+    <div class="mcard">${saved.map(key=>keysAddRow(sampleTextKeys[key].text,key)).join('')}${keysAddRow('New text key')}</div>
+    <div class="mcard">${keysAddRow('Reset to the standard keys')}</div>
+    ${chatTextKeySetting()}
+  </div>`;
+}
+const keysField = (label, value) => `<label class="fr-field">${label}<input class="field" value="${value}" readonly></label>`;
+function keysDialog(kind) {
+  const dialogs = {
+    text:['Text key', `${keysField('Label','clear')}${keysField('Text to type','/clear')}
+      <div class="mrow">Press Enter after <span class="toggle keys-toggle-on" role="switch" aria-label="Press Enter after" aria-checked="true"></span></div>
+      <p>Kept on this phone as plain text. Not for passwords.</p>`, 'Save'],
+    ctrl:['Ctrl + letter', keysField('Letter','r'), 'Add'],
+    reset:['Reset the keys?', '<p>The bar goes back to the standard two rows. Your text keys are kept.</p>', 'Reset'],
+  };
+  if (!dialogs[kind]) return '';
+  const [title, body, action] = dialogs[kind];
+  return `<div class="scrim"></div><div class="dialog keys-dialog" role="dialog" aria-modal="true" aria-label="${title}">
+    <h3>${title}</h3>${body}
+    <div class="keys-dialog-actions">${frButton('Cancel',false)}${frButton(action)}</div>
+  </div>`;
+}
+function keysScreen(theme, {rows=standardKeys, state='', large=false, scroll=''}={}) {
+  return `<div class="phone ${theme} keys-editor" style="--fs:${large?2:1};${large?'width:360px;height:800px':''}">
+    ${sysbar()}
+    <div class="top"><button class="iconbtn" aria-label="Back">${ico.back}</button><h1>Keys</h1></div>
+    <div class="keys-list" ${scroll?`data-render-scroll="${scroll}"`:''}>
+      ${keyPreview(rows)}
+      ${rows.map((row,i)=>`${keyRowHeading(i,keyPlaces(row))}
+        <div class="mcard keys-bar-row">${row.map((key,j)=>keyEditRow(key,state,i,j,row.length)).join('')}</div>`).join('')}
+      ${rows.length<3?`<div class="keys-target">${keyRowHeading(rows.length,0)}<p>Drag a key here to start a new row.</p></div>`:''}
+      ${keysAddLists(rows)}
+    </div>
+    ${navbar()}${keysDialog(state)}
+  </div>`;
+}
+const keysRender = () => frBoth([
+  ['Standard preview and Row 1',keysScreen],
+  ['Row 2 and empty new-row target',t=>keysScreen(t,{rows:customKeys,scroll:'.keys-row-header:nth-of-type(2)'})],
+  ['Key mid-drag',t=>keysScreen(t,{rows:dragKeys,state:'drag'})],
+  ['Text key menu',t=>keysScreen(t,{rows:customKeys,state:'menu'})],
+  ['Add a key',t=>keysScreen(t,{scroll:'.keys-add'})],
+  ['Function keys and saved text keys',t=>keysScreen(t,{scroll:'.keys-add h3:nth-of-type(2)'})],
+  ['Text key dialog',t=>keysScreen(t,{state:'text',scroll:'.keys-add h3:last-of-type'})],
+  ['Ctrl + letter dialog',t=>keysScreen(t,{state:'ctrl',scroll:'.keys-add'})],
+  ['Reset confirmation',t=>keysScreen(t,{rows:customKeys,state:'reset',scroll:'.keys-add h3:last-of-type'})],
+  ['One row',t=>keysScreen(t,{rows:oneKeyRow})],
+  ['Three rows, text keys and arrows',t=>keysScreen(t,{rows:threeKeyRows})],
+  ['360 dp · 2× font',t=>keysScreen(t,{rows:threeKeyRows,large:true})],
+]);
+
+// ---------- usage-gauge: drafts for owner sign-off ----------
+const usageColor = share => share >= 95 ? 'var(--blocked)' : share >= 80 ? 'var(--working)' : 'var(--fg)';
+const contextRing = (share, tokens) => `<button class="qbtn context-ring" aria-label="Context, ${share===null?`${tokens} tokens used`:`${share}% used`}" title="Show usage">
+  <svg viewBox="0 0 18 18" fill="none" stroke-width="2.5" aria-hidden="true">
+    <circle cx="9" cy="9" r="7.75" stroke="var(--border)"/>
+    ${share===null?'':`<circle cx="9" cy="9" r="7.75" stroke="${usageColor(share)}" pathLength="100"
+      stroke-dasharray="${Math.min(share,100)} 100" transform="rotate(-90 9 9)"/>`}
+  </svg></button>`;
+const usageTitleBar = (agent, share) => qbar({...agent, fs:1.3, contextRing:contextRing(share,'283k')});
+const usageRingRender = () => frBoth([
+  ['Share known · 47%',CODEX,47],
+  ['Track only',CLAUDE,null],
+  ['Working colour · 80%',CODEX,80],
+  ['Needs-you colour · 95%',CODEX,95],
+  ['Over 100% · 115%',CODEX,115],
+].map(([label,agent,share])=>[`${label} · 412 dp, 130% font`, theme=>
+  `<div class="phone ${theme}" style="height:auto">${usageTitleBar(agent,share)}</div>`]));
+
+const chatMessageBox = (draft='', focused=false) => `<div class="chat-message">
+  <button aria-label="Attach photos">+</button>
+  <div class="chat-message-text${draft?'':' placeholder'}">${draft || 'Message'}${focused?'<span class="chat-caret"></span>':''}</div>
+  <button class="chat-send" aria-label="Send"${draft?'':' disabled'}>↑</button>
+</div>`;
+
+const usageMeter = share => `<div class="usage-meter" aria-hidden="true">
+  <span style="width:${Math.min(share,100)}%;background:${usageColor(share)}"></span></div>`;
+function usageWindow(name, share, reset, spoken) {
+  return `<div role="group" aria-label="${spoken}">
+    <div class="usage-detail"><span>${name}</span>${share===null?'':`<span class="usage-secondary">${share}% used</span>`}</div>
+    ${share===null?'':usageMeter(share)}
+    <p class="usage-secondary">${reset}</p>
+  </div>`;
+}
+function usageSheet(theme, kind) {
+  const codex = kind === 'codex';
+  const hasSensor = kind === 'sensor';
+  const context = codex ? {tokens:'223k of 475k tokens',share:47} :
+    hasSensor ? {tokens:'283k of 1M tokens',share:28} : {tokens:'283k tokens used',share:null};
+  const limits = codex ? usageWindow('Week',6,'Resets Tue 07:00','Week, 6% used, resets at Tue 07:00') :
+    hasSensor ? usageWindow('5 hours',null,'Reset at 15:00, no reading since','5 hours, reset at 15:00, no reading since') +
+      usageWindow('Week',70,'Resets Tue 07:00','Week, 70% used, resets at Tue 07:00') :
+      '<div><p>Claude Code shares its limits only with its status line. Run kudde-push usage on at the machine to see them here.</p></div>';
+  return `<div class="phone ${theme} chat-render" style="--chat-fs:1.3">
+    ${sysbar(hasSensor?'15:24':'14:07')}
+    ${usageTitleBar(codex?CODEX:CLAUDE,context.share)}
+    ${frChatBody()}
+    <div class="chat-render-compose">${chatMessageBox()}</div>
+    ${navbar()}
+    <div class="scrim"></div>
+    <div class="sheet usage-sheet" role="dialog" aria-modal="true" aria-label="Usage">
+      <div class="handle"></div>
+      <div class="usage-sheet-content">
+        <h2>Usage</h2>
+        <p class="usage-secondary">${codex?'Codex':'Claude Code'} on workstation</p>
+        <section>
+          <h3>Context</h3>
+          <div class="usage-detail"><span>${context.tokens}</span>
+            ${context.share===null?'':`<span class="usage-secondary">${context.share}% used</span>`}</div>
+          ${context.share===null?'<p class="usage-secondary usage-note">The window size comes with the usage sensor.</p>':usageMeter(context.share)}
+        </section>
+        <section>
+          <h3>Plan limits</h3>
+          ${hasSensor?'<p class="usage-secondary">As of 14:02</p>':''}
+          ${limits}
+        </section>
+      </div>
+      ${navbar()}
+    </div>
+  </div>`;
+}
+const usageSheetRender = () => frBoth([
+  ['Codex · 412 dp, 130% font',t=>usageSheet(t,'codex')],
+  ['Claude Code with the sensor · 412 dp, 130% font',t=>usageSheet(t,'sensor')],
+  ['Claude Code without the sensor · 412 dp, 130% font',t=>usageSheet(t,'no-sensor')],
+]);
+
+// ---------- compose-shortcuts: drafts for owner sign-off ----------
+const chatTextKeySetting = () => `<div class="mcard keys-chat-setting"><div class="mrow">
+  <div class="keys-edit-copy">Show text keys in the chat
+    <small>A tap puts the text in the message box. It does not send.</small>
+  </div>
+  <span class="toggle keys-toggle-on" role="switch" aria-label="Show text keys in the chat" aria-checked="true"></span>
+</div></div>`;
+const chatTextKeys = [
+  ...Object.entries(sampleTextKeys).map(([label,{text}])=>[label,text]),
+  ['commit','commit this'], ['next','continue'], ['tests','run the tests'], ['compact','/compact'],
+  ['review','review this'], ['diff','show the diff'], ['check','check the build'], ['docs','update the docs'],
+  ['resume','continue where you left off'], ['status','give me a status update'],
+];
+function chatTextKeyScreen(theme, {scrolled=false, draft='', ime=false}={}) {
+  const keys = scrolled ? chatTextKeys : chatTextKeys.slice(0,3);
+  return `<div class="phone ${theme} chat-render">
+    ${sysbar()}
+    ${qbar(CLAUDE)}
+    ${frChatBody()}
+    <div class="chat-render-compose">
+      <div class="chat-shortcuts"${scrolled?' data-render-scroll-x="4"':''}>${keys.map(([label,text])=>
+        `<button aria-label="${label}. Puts ${text} in the message"><span class="key">${label}</span></button>`).join('')}</div>
+      ${chatMessageBox(draft,ime)}
+    </div>
+    ${ime?keyboard():navbar()}
+  </div>`;
+}
+const chatTextKeyRender = () => frBoth([
+  ['Three keys',chatTextKeyScreen],
+  ['Twelve keys, scrolled sideways',t=>chatTextKeyScreen(t,{scrolled:true})],
+  ['With a draft',t=>chatTextKeyScreen(t,{draft:'Looks good, commit this'})],
+  ['Keyboard open',t=>chatTextKeyScreen(t,{draft:'/clear',ime:true})],
+]);
+
 const SCREENS = [
   ['1-home-dark','1 Agent list (graphite)',()=>home('graphite')],
   ['2-home-light','2 Agent list (paper)',()=>home('paper')],
@@ -759,7 +1542,7 @@ const SCREENS = [
   ['10-new-folders','10 New terminal: no spaces, checking agents',newFolders],
   ['11-new-error','11 New terminal: could not start',newError],
   ['12-new-off','12 New, nothing connected',newOff],
-  ['13-changes-button','13 Changes button in the title bar',changesButton],
+  ['13-changes-button','13 Changes button in the title bar (superseded by terminal-map)',changesButton],
   ['14-changes-list-dark','14 Changes list (graphite)',()=>changesList('graphite')],
   ['15-changes-list-light','15 Changes list (paper)',()=>changesList('paper')],
   ['16-changes-diff-dark','16 A diff, wrapped (graphite)',()=>changesDiff('graphite')],
@@ -770,10 +1553,44 @@ const SCREENS = [
   ['21-changes-error','21 Could not read the changes',()=>changesState('error')],
   ['22-changes-kinds','22 Other kinds and the 1,000 cap',changesKinds],
   ['23-changes-notes','23 Texts for the other cases (sheet of examples)',changesSmall],
+  ['spaces-dark','Spaces view (graphite)',()=>spaces('graphite')],
+  ['spaces-light','Spaces view (paper)',()=>spaces('paper')],
+  ['terminal-map','The quieter title bar: tab map, menu, icon switch, gauge (graphite and paper; 412 dp at 130%, 360 dp at 2x)',terminalMap],
+  ['tab-overview','Tab overview: tiles, and the row fallback for six panes',tabOverview],
+  ['first-run-welcome','First run · Welcome',()=>frBoth([['Welcome',frWelcome]])],
+  ['first-run-lock','First run · Screen lock',()=>frBoth([['Before step 1',frLock],['Home after completion',frLockHome]])],
+  ['first-run-address','First run · Address',()=>frBoth([['Waiting',frAddress],['No answer (F1)',t=>frAddress(t,true)]])],
+  ['first-run-manual','First run · Manual key setup',()=>frBoth([['Manual detail',frManual]])],
+  ['first-run-key-refused','First run · Key refused',()=>frBoth([['Key refused',frRefused]])],
+  ['first-run-connected','First run · Connected',()=>frBoth([['Connected, first machine',frConnected],['Connected, a later machine',t=>frConnected(t,false)],['Connected, first machine, large text',t=>frConnected(t,true,true)]])],
+  ['first-run-connected-v1','Connected · V1, card at the top',()=>frBoth([['First machine',t=>frConnectedV(t,'v1',true,false)],['Later machine',t=>frConnectedV(t,'v1',false,false)],['First machine, large text',t=>frConnectedV(t,'v1',true,true)],['Later machine, large text',t=>frConnectedV(t,'v1',false,true)]])],
+  ['first-run-connected-v2','Connected · V2, card and tiles centred',()=>frBoth([['First machine',t=>frConnectedV(t,'v2',true,false)],['Later machine',t=>frConnectedV(t,'v2',false,false)],['First machine, large text',t=>frConnectedV(t,'v2',true,true)],['Later machine, large text',t=>frConnectedV(t,'v2',false,true)]])],
+  ['first-run-alerts','First run · Alerts',()=>frBoth([['Before (AL4)',t=>frAlerts(t,'before')],['Test received (AL6)',t=>frAlerts(t,'received')],['No test alert (AL7)',t=>frAlerts(t,'missed')]])],
+  ['first-run-trust','First run · Compare the fingerprint',()=>frBoth([['Trust dialog',frTrust]])],
+  ['first-run-home','First run · Home',()=>frBoth([['Finish setup',frHome],['Empty after completion',t=>frHome(t,true)]])],
+  ['first-run-hint','First run · Title bar hint',()=>frBoth([['Terminal, tab of three',t=>frHint(t,'terminal')],['Chat, tab of three',t=>frHint(t,'chat')],['Terminal, one-pane tab (G2 explains the bounce)',t=>frHint(t,'terminal',false,true)],['With TalkBack (G6 in place of G2 to G4)',t=>frHint(t,'terminal',true)]])],
+  ['first-run-key-choices','First run · Key choices',()=>frBoth([['Key choices',t=>frKeyChoices(t)],['At large text',t=>frKeyChoices(t,true)]])],
+  ['first-run-password-trust','First run · Password way, trust dialog',()=>frBoth([['Trust dialog (R3 to R5)',frPwDialog]])],
+  ['first-run-password','First run · Password way',()=>frBoth([['Field (R2, R6, R7)',t=>frPassword(t,'field')],['Working (checklist)',t=>frPassword(t,'working')],['Wrong password (R9)',t=>frPassword(t,'wrong')],['Refused again (R15)',t=>frPassword(t,'again')],['No password method (R10)',t=>frPassword(t,'none')],['More than a password (R11)',t=>frPassword(t,'more')],['Dropped (R12)',t=>frPassword(t,'dropped')],['Ended with a code (R14)',t=>frPassword(t,'code')],['Done but still refused (R16)',t=>frPassword(t,'refused')]])],
+  ['machines-key-choices','Machines · Key choices on a rejected-key card',()=>frBoth([['Listed machine',t=>frMachinesKeyChoices(t)],['Imported, host key to confirm',t=>frMachinesKeyChoices(t,'imported')],['Previously connected',t=>frMachinesKeyChoices(t,'previous')]])],
+  ['keys-screen','Keys editor',keysRender],
+  ['usage-ring','Chat context ring',usageRingRender],
+  ['usage-sheet','Chat usage sheet',usageSheetRender],
+  ['chat-text-keys','Chat text keys',chatTextKeyRender],
 ];
-const want = new URLSearchParams(location.search).get('s');
+const params = new URLSearchParams(location.search);
+const want = params.get('only') || params.get('s');
 document.body.className = want ? 'single' : 'gallery';
 document.body.insertAdjacentHTML('beforeend', SCREENS.filter(([id])=>!want||id===want).map(([id,label,fn])=>`<section class="frame" id="${id}"><h2>${label}</h2>${fn()}</section>`).join(''));
+// Start selected gallery examples at the part of the phone list being discussed.
+document.querySelectorAll('[data-render-scroll]').forEach(list=>{
+  const anchor = list.querySelector(list.dataset.renderScroll);
+  if (anchor) list.scrollTop = anchor.offsetTop - list.offsetTop;
+});
+document.querySelectorAll('[data-render-scroll-x]').forEach(row=>{
+  const anchor = row.children[Number(row.dataset.renderScrollX)];
+  row.scrollLeft = anchor.offsetLeft - row.firstElementChild.offsetLeft + 18;
+});
 </script>
 </body>
 </html>

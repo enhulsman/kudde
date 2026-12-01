@@ -11,6 +11,7 @@ use super::chat_core::{ChatCore, Kind, Read, Row, Term};
 use base64::Engine;
 use herdr_proto::rpc::{CallError, Client, Stream, StreamItem};
 use kudde_chat::locate::{self, Lookup};
+use kudde_chat::question::{self, Answer, Moved, Progress, Shape, State};
 use kudde_chat::send::{self, Refusal, Seen};
 use kudde_chat::{Agent, Health, Image, Item, image, tail};
 use serde_json::{Value, json};
@@ -62,6 +63,114 @@ pub struct ChatRow {
     pub images: Vec<ChatImage>,
     pub calls: Vec<ChatCall>,
 }
+
+/// One option of a question card (chat-questions).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChatOption {
+    pub label: String,
+    pub description: String,
+    pub preview: Option<String>,
+}
+
+/// One question of a call, as the log holds it, never cut.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChatAsk {
+    pub text: String,
+    pub header: String,
+    pub multi: bool,
+    /// The card can take its answer; false for a multi-select question until
+    /// its keys are confirmed (the card says "Open the terminal").
+    pub answerable: bool,
+    pub options: Vec<ChatOption>,
+}
+
+/// The question the agent waits on (design D1): shown as a card while the
+/// log holds the call with no result, the status is blocked and the agent
+/// and session are the ones shown.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChatQuestion {
+    /// The call's id, passed back with an answer.
+    pub id: String,
+    /// False: a shape the card cannot take; it shows [`ChatQuestion::texts`]
+    /// with "Open the terminal".
+    pub readable: bool,
+    pub questions: Vec<ChatAsk>,
+    pub texts: Vec<String>,
+    /// The question the screen shows (0-based); the count of questions on
+    /// the review step.
+    pub step: u32,
+    /// The dialog shows its review step ("Submit answers").
+    pub review: bool,
+    /// No hook record exists for the session: the card says how to answer
+    /// from the phone (the question hook on the desk).
+    #[uniffi(default = false)]
+    pub hook_missing: bool,
+}
+
+/// What a tap on the card answers.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatChoice {
+    /// The option at this index (0-based).
+    Pick {
+        index: u32,
+    },
+    /// "Something else": the person's own words.
+    Other {
+        text: String,
+    },
+    Skip,
+    /// "Send answers" on the review step.
+    Submit,
+    /// A multi-select question's ticked options, and the person's own words,
+    /// which join them (owner, 2026-11-25).
+    Multi {
+        indices: Vec<u32>,
+        text: Option<String>,
+    },
+    /// "Choose this" in a preview sheet: the option, with a note when one
+    /// was typed (design D9).
+    Note {
+        index: u32,
+        text: String,
+    },
+}
+
+/// What became of an answer, for the card.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatAnswer {
+    /// The screen moved on, or the dialog closed and the log holds the result.
+    Done,
+    /// "Already answered at the desk. Nothing was sent."
+    AlreadyAnswered,
+    /// "The question changed. Nothing was sent."
+    Changed,
+    /// Keys went (or may have): "Could not confirm the answer arrived. Check
+    /// the terminal." Never sent again.
+    Unconfirmed,
+    /// "Not connected. Nothing was sent."
+    NotConnected,
+    /// Nothing was sent: a check's call failed, or an answer the card should
+    /// not have offered. The card says "Could not confirm the answer
+    /// arrived. Check the terminal." (owner, 2026-11-24).
+    Failed { reason: String },
+    /// Sending the kept answers stopped after `sent` of them were typed
+    /// (design D11): "Typed N of M answers, then stopped. Check the
+    /// terminal." Nothing more is sent.
+    Stopped { sent: u32 },
+}
+
+/// The free-text answer's limit, in characters (spec).
+pub(crate) const TEXT_MAX: usize = 2000;
+/// How often the screen is looked at after a step before it is unconfirmed,
+/// and the wait between looks: the same 2.5 s as six looks 500 ms apart, in
+/// shorter steps, so a redraw that lags the keys a little costs 150 ms, not
+/// 500 (Ezra's third try).
+const CONFIRM_TRIES: usize = 18;
+const CONFIRM_GAP: Duration = Duration::from_millis(150);
+/// `terminal.keys` and `terminal.send` wait for ~3 s of quiet at the desk.
+const KEYS_WAIT: Duration = Duration::from_secs(20);
+/// While a send's reply is pending, how often the screen is looked at.
+const TYPED_LOOK: Duration = Duration::from_millis(150);
 
 /// The lookup result (spec: the lookup's four results).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -136,6 +245,9 @@ pub struct ChatPoll {
     pub queued: Vec<String>,
     /// Milliseconds per stage, for the log: "get 40 locate 50 tail 61 total 151".
     pub timings: String,
+    /// The question card, from [`Chat::poll`] only.
+    #[uniffi(default = None)]
+    pub question: Option<ChatQuestion>,
 }
 
 /// Why a send typed nothing; the draft stays.
@@ -177,6 +289,17 @@ pub struct Chat {
     events: tokio::sync::Mutex<Option<Stream>>,
     /// What the last message was typed into, for [`Chat::enter_again`].
     sent_to: Mutex<Option<send::Target>>,
+    /// The question call and where its dialog was last seen.
+    step: Mutex<Option<(String, Progress)>>,
+    /// The hook's call the card may answer: its record matched the session,
+    /// the log and the screen at the last poll (design D1).
+    held: Mutex<Option<question::Asked>>,
+    /// Multi-select answers may be sent: shut until the phone check confirms
+    /// their keys ([`question::MULTI_CONFIRMED`]).
+    multi_ok: std::sync::atomic::AtomicBool,
+    /// Each desk call of a send and how long it took, for the timing harness.
+    #[cfg(test)]
+    pub(crate) trace: Mutex<Vec<(String, Duration)>>,
 }
 
 impl Chat {
@@ -191,7 +314,54 @@ impl Chat {
             files: Mutex::new(HashMap::new()),
             events: tokio::sync::Mutex::new(None),
             sent_to: Mutex::new(None),
+            step: Mutex::new(None),
+            held: Mutex::new(None),
+            multi_ok: std::sync::atomic::AtomicBool::new(question::MULTI_CONFIRMED),
+            #[cfg(test)]
+            trace: Mutex::new(Vec::new()),
         }
+    }
+}
+
+/// Times one desk call for [Chat::trace] when it is dropped (tests only).
+pub(crate) struct Timed<'a> {
+    #[cfg(test)]
+    chat: &'a Chat,
+    #[cfg(test)]
+    what: String,
+    #[cfg(test)]
+    began: Instant,
+    #[cfg(not(test))]
+    _chat: std::marker::PhantomData<&'a Chat>,
+}
+
+impl Chat {
+    #[cfg(test)]
+    fn timed(&self, what: &str) -> Timed<'_> {
+        Timed {
+            chat: self,
+            what: what.to_owned(),
+            began: Instant::now(),
+        }
+    }
+
+    #[cfg(not(test))]
+    fn timed(&self, _what: &str) -> Timed<'_> {
+        Timed {
+            _chat: std::marker::PhantomData,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        let took = self.began.elapsed();
+        self.chat
+            .trace
+            .lock()
+            .unwrap()
+            .push((std::mem::take(&mut self.what), took));
     }
 }
 
@@ -298,6 +468,78 @@ fn chat_row(r: &Row, session: &str) -> ChatRow {
                 .collect(),
             ..row("tools", "")
         },
+    }
+}
+
+/// A card that answers nothing: the question texts known, "Open the
+/// terminal" (design D1, D10).
+fn refused(id: &str, shape: &Shape) -> ChatQuestion {
+    let texts = match shape {
+        Shape::Readable(qs) => qs.iter().map(|q| q.text.clone()).collect(),
+        Shape::Unreadable { texts } => texts.clone(),
+    };
+    ChatQuestion {
+        id: if id.is_empty() {
+            "waiting".into()
+        } else {
+            id.to_owned()
+        },
+        readable: false,
+        questions: vec![],
+        texts,
+        step: 0,
+        review: false,
+        hook_missing: false,
+    }
+}
+
+/// What the desk holds for the session: the hook's record, the reader's
+/// "missing" (no hook wrote one), or nothing readable.
+enum Hooked {
+    Record(question::Record),
+    Missing,
+    Unknown,
+}
+
+/// The card's record of `asked`, the dialog at `at`.
+fn chat_question(asked: &question::Asked, at: Progress) -> ChatQuestion {
+    let (readable, questions, texts) = match &asked.shape {
+        Shape::Readable(qs) => (
+            true,
+            qs.iter()
+                .map(|q| ChatAsk {
+                    text: q.text.clone(),
+                    header: q.header.clone(),
+                    multi: q.multi,
+                    answerable: !q.multi || question::MULTI_CONFIRMED,
+                    options: q
+                        .options
+                        .iter()
+                        .map(|o| ChatOption {
+                            label: o.label.clone(),
+                            description: o.description.clone(),
+                            preview: o.preview.clone(),
+                        })
+                        .collect(),
+                })
+                .collect::<Vec<_>>(),
+            vec![],
+        ),
+        Shape::Unreadable { texts } => (false, vec![], texts.clone()),
+    };
+    let (step, review) = match at {
+        Progress::Question(i) => (i.min(questions.len().saturating_sub(1)) as u32, false),
+        Progress::Review => (questions.len() as u32, true),
+        Progress::Gone => (0, false),
+    };
+    ChatQuestion {
+        id: asked.id.clone(),
+        readable,
+        questions,
+        texts,
+        step,
+        review,
+        hook_missing: false,
     }
 }
 
@@ -517,7 +759,7 @@ impl Chat {
             let began = Instant::now();
             let mut times = Times::default();
             let Some(conn) = self.core.live_conn(&self.machine) else {
-                return self.view("", false, Times("not connected".into()));
+                return self.view("", false, Times("not connected".into()), None);
             };
             let c = conn.client;
             let Ok(t) = c
@@ -525,7 +767,7 @@ impl Chat {
                 .await
                 .map(|t| term_of(&t))
             else {
-                return self.view("", false, times);
+                return self.view("", false, times, None);
             };
             self.state.lock().unwrap().watch_see(&t);
             if self.state.lock().unwrap().needs_watch(&t, event) {
@@ -550,7 +792,7 @@ impl Chat {
             }
             times.mark("total", began);
             let status = t.status.clone().unwrap_or_default();
-            self.view(&status, may_send(&t), times)
+            self.view(&status, may_send(&t), times, None)
         })
     }
 
@@ -558,7 +800,7 @@ impl Chat {
     /// (design D12); `None` before the first lookup.
     pub fn held(&self) -> Option<ChatPoll> {
         self.state.lock().unwrap().lookup()?;
-        Some(self.view("", false, Times::default()))
+        Some(self.view("", false, Times::default(), None))
     }
 
     /// Reads the part of the log before the oldest row held and parses it
@@ -580,7 +822,7 @@ impl Chat {
                 }
             }
             times.mark("older", began);
-            self.view("", false, times)
+            self.view("", false, times, None)
         })
     }
 
@@ -746,6 +988,26 @@ impl Chat {
         })
     }
 
+    /// Answers the question card's call `id` at question `step` (design D2):
+    /// checks the terminal and its screen, presses the step's keys in one
+    /// `terminal.keys` call, and reads the screen (and the log) to confirm.
+    /// Call it under the same lock as [`Chat::poll`]: it reads the log too.
+    /// Blocks.
+    pub fn answer_question(&self, id: String, step: u32, choice: ChatChoice) -> ChatAnswer {
+        let core = self.core.clone();
+        core.runtime().block_on(self.answer_async(id, step, choice))
+    }
+
+    /// Sends the card's kept answers to call `id`, one per question in
+    /// order, from question `from` on (design D11); see
+    /// [`Chat::send_answers_async`]. Same lock as [`Chat::answer_question`].
+    /// Blocks.
+    pub fn send_answers(&self, id: String, answers: Vec<ChatChoice>, from: u32) -> ChatAnswer {
+        let core = self.core.clone();
+        core.runtime()
+            .block_on(self.send_answers_async(id, answers, from))
+    }
+
     /// The bytes of one image from [`ChatImage::key`], fetched from the desk
     /// the first time; `None` when it is gone or cannot be read. Blocks.
     pub fn image(&self, key: String) -> Option<Vec<u8>> {
@@ -777,9 +1039,94 @@ fn seen<'a>(t: &'a Term, proc_start: Option<u64>, l: &'a Lookup) -> Seen<'a> {
     }
 }
 
+/// The keys of one answer: one `terminal.keys` call, or a multi-select
+/// plan run in checked steps.
+enum Planned {
+    Keys(Vec<String>),
+    Multi(question::MultiPlan),
+    /// A note on a preview option: the digit first ([question::plan_note]).
+    Note(Vec<String>),
+}
+
+/// One answer from the card, checked on its own: what it answers, the text
+/// it types (own words, a note, a multi-select typed answer), and whether
+/// that text is a note.
+struct Given {
+    answer: Answer,
+    typed: Option<String>,
+    note: bool,
+}
+
+/// The card's choice as an answer; refused (nothing sent) when blank, too
+/// long or not offered.
+fn given(choice: &ChatChoice, multi_ok: bool) -> Result<Given, ChatAnswer> {
+    let failed = |r: &str| Err(ChatAnswer::Failed { reason: r.into() });
+    let plain = |answer| {
+        Ok(Given {
+            answer,
+            typed: None,
+            note: false,
+        })
+    };
+    match choice {
+        ChatChoice::Pick { index } => plain(Answer::Option(*index as usize)),
+        ChatChoice::Other { text } if text.trim().is_empty() => failed("Type your answer"),
+        ChatChoice::Other { text } if text.chars().count() > TEXT_MAX => {
+            failed("Too long: 2000 characters at most")
+        }
+        ChatChoice::Other { text } => Ok(Given {
+            answer: Answer::Other,
+            typed: Some(text.clone()),
+            note: false,
+        }),
+        ChatChoice::Skip => plain(Answer::Skip),
+        ChatChoice::Submit => plain(Answer::Submit),
+        ChatChoice::Multi { .. } if !multi_ok => failed("Open the terminal"),
+        ChatChoice::Note { index, text } if text.trim().is_empty() => {
+            plain(Answer::Option(*index as usize))
+        }
+        ChatChoice::Note { text, .. } if text.chars().count() > TEXT_MAX => {
+            failed("Too long: 2000 characters at most")
+        }
+        ChatChoice::Note { index, text } => Ok(Given {
+            answer: Answer::Option(*index as usize),
+            typed: Some(text.clone()),
+            note: true,
+        }),
+        ChatChoice::Multi { indices, text } => {
+            let typed = text.clone().filter(|t| !t.trim().is_empty());
+            if typed.as_ref().is_some_and(|t| t.chars().count() > TEXT_MAX) {
+                return failed("Too long: 2000 characters at most");
+            }
+            if indices.is_empty() && typed.is_none() {
+                return failed("Nothing to send");
+            }
+            Ok(Given {
+                answer: Answer::Multi(indices.iter().map(|i| *i as usize).collect()),
+                typed,
+                note: false,
+            })
+        }
+    }
+}
+
+/// The keys of answer `g` to question `step`; none when it does not fit.
+fn plan_for(qs: &[question::Question], step: usize, g: &Given) -> Option<Planned> {
+    let q = qs.get(step)?;
+    match &g.answer {
+        Answer::Option(i) if g.note => question::plan_note(q, *i).map(Planned::Note),
+        Answer::Multi(ticked) => {
+            question::plan_multi(q, ticked, g.typed.is_some()).map(Planned::Multi)
+        }
+        Answer::Skip | Answer::Submit => None,
+        a => question::plan(q, a).map(Planned::Keys),
+    }
+}
+
 impl Chat {
     /// One check of the send target: the terminal and a fresh lookup.
     async fn check(&self, c: &Client) -> Result<(Term, Option<u64>, Lookup), String> {
+        let _t = self.timed("check");
         let t = c
             .call("terminal.get", json!({"terminal": self.address}))
             .await
@@ -790,24 +1137,749 @@ impl Chat {
         Ok((t, start, l))
     }
 
+    /// The terminal's screen as text.
+    async fn screen(&self, c: &Client) -> Result<String, String> {
+        let _t = self.timed("read");
+        let got = c
+            .call("terminal.read", json!({"terminal": self.address}))
+            .await
+            .map_err(|e| format!("{e}"))?;
+        got["text"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "The screen could not be read".to_string())
+    }
+
+    /// The hook's record of `session`, read on the desk; none when there is
+    /// none or it cannot be read.
+    async fn record(&self, c: &Client, session: &str) -> Hooked {
+        let Ok(got) = c
+            .call_timeout(
+                "machine.exec",
+                json!({"argv": ["sh", "-c", question::HOOK_READ_SCRIPT, "sh", session], "timeout": 10}),
+                Duration::from_secs(15),
+            )
+            .await
+        else {
+            return Hooked::Unknown;
+        };
+        match exec_stdout(&got) {
+            Some(out) if out.trim() == "missing" => Hooked::Missing,
+            Some(out) => question::read_record(&out).map_or(Hooked::Unknown, Hooked::Record),
+            None => Hooked::Unknown,
+        }
+    }
+
+    /// The card for this poll (design D1). Answerable only from the hook's
+    /// record of the session shown, for a call with no result in the log,
+    /// with the status blocked and the screen showing that dialog; the step
+    /// is the screen's. A screen the card does not know keeps the step seen
+    /// last for the call already held. Otherwise, while a question waits
+    /// (the status kind, or a call in the log with no result), the card
+    /// says "Open the terminal" with what it knows of the question.
+    async fn question_for(&self, c: &Client, t: &Term, kind: Option<&str>) -> Option<ChatQuestion> {
+        let forget = || {
+            *self.step.lock().unwrap() = None;
+            *self.held.lock().unwrap() = None;
+        };
+        let waiting =
+            t.status.as_deref() == Some("blocked") && matches!(kind, None | Some("question"));
+        let (session, logged) = {
+            let st = self.state.lock().unwrap();
+            match st.shown() {
+                Some((Agent::Claude, session)) if waiting && st.shows(t) => {
+                    (session, st.question())
+                }
+                _ => {
+                    drop(st);
+                    forget();
+                    return None;
+                }
+            }
+        };
+        let hooked = self.record(c, &session).await;
+        let missing = matches!(hooked, Hooked::Missing);
+        let fresh = match hooked {
+            Hooked::Record(r) => Some(r),
+            _ => None,
+        }
+        .filter(|r| {
+            r.session == session
+                && self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .asked(&r.id)
+                    .is_none_or(|a| a.state == State::Pending)
+        });
+        let Some(r) = fresh else {
+            forget();
+            if kind != Some("question") && logged.is_none() {
+                return None;
+            }
+            let mut card = match &logged {
+                Some(a) => refused(&a.id, &a.shape),
+                None => refused("", &Shape::Unreadable { texts: vec![] }),
+            };
+            card.hook_missing = missing;
+            return Some(card);
+        };
+        let asked = question::Asked {
+            id: r.id,
+            shape: r.shape,
+            state: State::Pending,
+        };
+        let Shape::Readable(qs) = &asked.shape else {
+            forget();
+            return Some(chat_question(&asked, Progress::Question(0)));
+        };
+        let seen = match self.screen(c).await {
+            Ok(screen) => question::progress(&screen, qs),
+            Err(_) => Progress::Gone,
+        };
+        let kept = match self.step.lock().unwrap().as_ref() {
+            Some((id, p)) if *id == asked.id => Some(*p),
+            _ => None,
+        };
+        let at = match (seen, kept) {
+            (Progress::Gone, Some(p)) => p,
+            (Progress::Gone, None) => {
+                forget();
+                return Some(refused(&asked.id, &asked.shape));
+            }
+            (p, _) => p,
+        };
+        *self.step.lock().unwrap() = Some((asked.id.clone(), at));
+        let card = chat_question(&asked, at);
+        *self.held.lock().unwrap() = Some(asked);
+        Some(card)
+    }
+
+    pub(crate) async fn answer_async(
+        &self,
+        id: String,
+        step: u32,
+        choice: ChatChoice,
+    ) -> ChatAnswer {
+        let step = step as usize;
+        let g = match given(&choice, self.multi_ok()) {
+            Ok(g) => g,
+            Err(a) => return a,
+        };
+        // From what is held, no call: the call must still be the one the
+        // hook's record gave the card (design D1).
+        let (agent, session, qs) = match self.held_call(&id) {
+            Ok(h) => h,
+            Err(a) => return a,
+        };
+        let planned = match &g.answer {
+            Answer::Submit if qs.len() < 2 => None,
+            Answer::Submit | Answer::Skip => question::plan(&qs[0], &g.answer).map(Planned::Keys),
+            _ => plan_for(&qs, step, &g),
+        };
+        let Some(planned) = planned else {
+            return ChatAnswer::Changed;
+        };
+        let Some(conn) = self.core.live_conn(&self.machine) else {
+            return ChatAnswer::NotConnected;
+        };
+        let c = conn.client;
+        let before = match self
+            .checked(&c, agent, &session, &id, &qs, |p| {
+                question::before(&g.answer, step, p)
+            })
+            .await
+        {
+            Ok(s) => s,
+            Err(a) => return a,
+        };
+        // From here keys may have gone: nothing is sent again.
+        self.one_step(&c, &id, &qs, step, &g, planned, &before, true)
+            .await
+    }
+
+    /// Sends the card's kept answers (design D11): from question `from` on,
+    /// each after the target check and once the screen shows it, then, where
+    /// the dialog has a review step, Enter once that step lists what was
+    /// typed. Halfway it stops with [`ChatAnswer::Stopped`] and the count of
+    /// answers typed; it goes on later only from the question the screen
+    /// then shows, and only when that is question `from`.
+    pub(crate) async fn send_answers_async(
+        &self,
+        id: String,
+        answers: Vec<ChatChoice>,
+        from: u32,
+    ) -> ChatAnswer {
+        let failed = |r: &str| ChatAnswer::Failed { reason: r.into() };
+        let from = from as usize;
+        let mut gs = Vec::with_capacity(answers.len());
+        for a in &answers {
+            match given(a, self.multi_ok()) {
+                // In the kept answers Skip is "Skip question": no answer, Tab past it.
+                Ok(g) if g.answer == Answer::Skip => gs.push(Given {
+                    answer: Answer::Pass,
+                    typed: None,
+                    note: false,
+                }),
+                Ok(g) if g.answer != Answer::Submit => gs.push(g),
+                Ok(_) => return failed("Not an answer"),
+                Err(a) => return a,
+            }
+        }
+        if gs.iter().all(|g| g.answer == Answer::Pass) {
+            return failed("Nothing to send");
+        }
+        let (agent, session, qs) = match self.held_call(&id) {
+            Ok(h) => h,
+            Err(a) => return a,
+        };
+        if gs.len() != qs.len() || from > qs.len() {
+            return failed("The answers do not fit the question");
+        }
+        let mut plans = Vec::with_capacity(qs.len());
+        for (i, g) in gs.iter().enumerate() {
+            match plan_for(&qs, i, g) {
+                Some(p) => plans.push(p),
+                None => return failed("The answers do not fit the question"),
+            }
+        }
+        let Some(conn) = self.core.live_conn(&self.machine) else {
+            return ChatAnswer::NotConnected;
+        };
+        let c = conn.client;
+        let stopped = |i: usize| ChatAnswer::Stopped { sent: i as u32 };
+        for (i, planned) in plans.into_iter().enumerate().skip(from) {
+            let before = match self
+                .checked(&c, agent, &session, &id, &qs, |p| {
+                    p == Progress::Question(i)
+                })
+                .await
+            {
+                Ok(s) => s,
+                Err(a) if i == from => return a,
+                Err(_) => return stopped(i),
+            };
+            match self
+                .one_step(&c, &id, &qs, i, &gs[i], planned, &before, false)
+                .await
+            {
+                ChatAnswer::Done => {}
+                a if i == 0 => return a,
+                _ => return stopped(i),
+            }
+        }
+        let n = qs.len();
+        if !question::has_review(&qs) {
+            // The one question's step closed the dialog (its result is in the log).
+            return ChatAnswer::Done;
+        }
+        // Nothing pressed in this send yet when every answer was typed before.
+        let refused = |a: ChatAnswer| if from == n { a } else { stopped(n) };
+        if let Err(a) = self.target_ok(&c, agent, &session, &id).await {
+            return refused(a);
+        }
+        let expected: Vec<Option<question::Expected>> = qs
+            .iter()
+            .zip(&gs)
+            .map(|(q, g)| {
+                (g.answer != Answer::Pass)
+                    .then(|| question::expected_answer(q, &g.answer, g.typed.as_deref()))
+            })
+            .collect();
+        if self
+            .screen_until(&c, |s| question::review_matches(s, &qs, &expected))
+            .await
+            .is_none()
+        {
+            return refused(ChatAnswer::Changed);
+        }
+        if !self.press(&c, &["enter".to_string()]).await {
+            return stopped(n);
+        }
+        match self.confirm(&c, &id, &qs, n - 1, &Answer::Submit).await {
+            ChatAnswer::Done => ChatAnswer::Done,
+            _ => stopped(n),
+        }
+    }
+
+    fn multi_ok(&self) -> bool {
+        self.multi_ok.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The held call `id`: the agent and session shown and its questions.
+    fn held_call(&self, id: &str) -> Result<(Agent, String, Vec<question::Question>), ChatAnswer> {
+        let held = self.held.lock().unwrap().clone();
+        let st = self.state.lock().unwrap();
+        let Some((agent, session)) = st.shown() else {
+            return Err(ChatAnswer::Changed);
+        };
+        let open = held.filter(|a| st.asked(&a.id).is_none_or(|l| l.state == State::Pending));
+        match open {
+            Some(a) if a.id == id => match a.shape {
+                Shape::Readable(qs) => Ok((agent, session, qs)),
+                Shape::Unreadable { .. } => Err(ChatAnswer::Failed {
+                    reason: "Open the terminal".into(),
+                }),
+            },
+            _ => Err(match st.asked(id) {
+                Some(a) if a.state != State::Pending => ChatAnswer::AlreadyAnswered,
+                _ => ChatAnswer::Changed,
+            }),
+        }
+    }
+
+    /// The send target is unchanged and still blocked (design D2), and the
+    /// hook's record, read again, still names call `id` (second review: a new
+    /// call asking the same words before the next poll is not this card's).
+    async fn target_ok(
+        &self,
+        c: &Client,
+        agent: Agent,
+        session: &str,
+        id: &str,
+    ) -> Result<(), ChatAnswer> {
+        match self.check(c).await {
+            Ok((t, start, l)) => match question::check(agent, session, &seen(&t, start, &l)) {
+                Ok(_) => {}
+                Err(question::Refusal::Answered) => return Err(ChatAnswer::AlreadyAnswered),
+                Err(question::Refusal::Changed) => return Err(ChatAnswer::Changed),
+            },
+            Err(e) => return Err(ChatAnswer::Failed { reason: e }),
+        }
+        match self.record(c, session).await {
+            Hooked::Record(r) if r.id == id && r.session == session => Ok(()),
+            _ => Err(ChatAnswer::Changed),
+        }
+    }
+
+    /// The target check, then the screen, which must be where `at` says.
+    async fn checked(
+        &self,
+        c: &Client,
+        agent: Agent,
+        session: &str,
+        id: &str,
+        qs: &[question::Question],
+        at: impl Fn(Progress) -> bool,
+    ) -> Result<String, ChatAnswer> {
+        self.target_ok(c, agent, session, id).await?;
+        match self.screen(c).await {
+            Ok(s) if at(question::progress(&s, qs)) => Ok(s),
+            Ok(_) => Err(ChatAnswer::Changed),
+            Err(e) => Err(ChatAnswer::Failed { reason: e }),
+        }
+    }
+
+    /// One question's keys, the screen showing `before`, and the screen
+    /// moving on. `submit`: a one-question multi-select call then sends from
+    /// its review step too (one tap answers it).
+    #[allow(clippy::too_many_arguments)]
+    async fn one_step(
+        &self,
+        c: &Client,
+        id: &str,
+        qs: &[question::Question],
+        step: usize,
+        g: &Given,
+        planned: Planned,
+        before: &str,
+        submit: bool,
+    ) -> ChatAnswer {
+        let keys = match planned {
+            Planned::Keys(keys) => keys,
+            Planned::Note(digit) => {
+                let (Answer::Option(i), Some(text)) = (&g.answer, g.typed.as_deref()) else {
+                    return ChatAnswer::Changed;
+                };
+                return self.answer_note(c, id, qs, step, *i, text, &digit).await;
+            }
+            Planned::Multi(mut m) => {
+                let Answer::Multi(ticked) = &g.answer else {
+                    return ChatAnswer::Changed;
+                };
+                // Only the rows the screen shows otherwise: a digit toggles its
+                // row, so a retry or a desk tick must not undo one (5.4 review).
+                let Some(ticks) = question::toggles(before, &qs[step], ticked) else {
+                    return ChatAnswer::Changed;
+                };
+                m.ticks = ticks;
+                return self
+                    .answer_multi(c, id, qs, step, ticked, g.typed.as_deref(), m, submit)
+                    .await;
+            }
+        };
+        if !self.press(c, &keys).await {
+            return ChatAnswer::Unconfirmed;
+        }
+        if let Some(text) = &g.typed {
+            // The text and its Enter go into the free-text row only once the
+            // screen shows it focused on this question (design D6; 5.4 review).
+            let row = qs[step].options.len() + 1;
+            if self
+                .screen_until(c, |s| {
+                    question::progress(s, qs) == Progress::Question(step)
+                        && question::focused(s, row)
+                })
+                .await
+                .is_none()
+            {
+                return ChatAnswer::Unconfirmed;
+            }
+            let moved = |s: &str| question::progress(s, qs) != Progress::Question(step);
+            if !self.type_forced(c, text, moved).await {
+                return ChatAnswer::Unconfirmed;
+            }
+        }
+        self.confirm(c, id, qs, step, &g.answer).await
+    }
+
+    /// One `terminal.keys` call; false when it may not have arrived.
+    async fn press(&self, c: &Client, keys: &[String]) -> bool {
+        let _t = self.timed(&format!("keys {}", keys.join(",")));
+        c.call_timeout(
+            "terminal.keys",
+            json!({"terminal": self.address, "keys": keys}),
+            KEYS_WAIT,
+        )
+        .await
+        .is_ok()
+    }
+
+    /// The text pasted with its Enter, even though the agent is blocked;
+    /// true once it went. herdr-core replies to a send only after waiting
+    /// ~5 s for the turn it starts, and text typed into the dialog starts
+    /// none (Ezra's third try: sending "took a while"). So the screen is
+    /// looked at meanwhile: once it shows `arrived` (the paste has begun), a
+    /// `terminal.keys` call with no keys waits in the terminal's input queue
+    /// behind the paste and its Enter, and its reply says both are written;
+    /// a short look later the redraw has landed. A core that refuses the
+    /// empty call leaves the send's own reply to wait for. The caller's own
+    /// screen check follows either way.
+    async fn type_forced(&self, c: &Client, text: &str, arrived: impl Fn(&str) -> bool) -> bool {
+        self.type_followed(c, text, arrived).await.is_some()
+    }
+
+    /// As [Chat::type_forced]; Some(true) when it went on from the screen
+    /// (a redraw may still lag), Some(false) on the send's own reply, none
+    /// when it may not have arrived.
+    async fn type_followed(
+        &self,
+        c: &Client,
+        text: &str,
+        arrived: impl Fn(&str) -> bool,
+    ) -> Option<bool> {
+        let _t = self.timed("paste");
+        let sent = c.call_timeout(
+            "terminal.send",
+            json!({"terminal": self.address, "text": text, "force": true}),
+            KEYS_WAIT,
+        );
+        tokio::pin!(sent);
+        loop {
+            tokio::select! {
+                r = &mut sent => return r.is_ok().then_some(false),
+                () = tokio::time::sleep(TYPED_LOOK) => {
+                    let Ok(s) = self.screen(c).await else { continue };
+                    if !arrived(&s) {
+                        continue;
+                    }
+                    if !self.press(c, &[]).await {
+                        return sent.await.is_ok().then_some(false);
+                    }
+                    tokio::time::sleep(TYPED_LOOK).await;
+                    return Some(true);
+                }
+            }
+        }
+    }
+
+    /// The screen once `ok` holds for it, read up to [CONFIRM_TRIES] times
+    /// [CONFIRM_GAP] apart (a redraw may lag the keys); none if it never does.
+    async fn screen_until(&self, c: &Client, ok: impl Fn(&str) -> bool) -> Option<String> {
+        for i in 0..CONFIRM_TRIES {
+            if i > 0 {
+                let _t = self.timed("gap");
+                tokio::time::sleep(CONFIRM_GAP).await;
+            }
+            if let Ok(s) = self.screen(c).await
+                && ok(&s)
+            {
+                return Some(s);
+            }
+        }
+        None
+    }
+
+    /// A note on a preview option (design D9): the digit moves the focus;
+    /// once the screen shows that option focused, `n`; once it shows the
+    /// notes field, the note with force, whose Enter saves it and answers.
+    #[allow(clippy::too_many_arguments)]
+    async fn answer_note(
+        &self,
+        c: &Client,
+        id: &str,
+        qs: &[question::Question],
+        step: usize,
+        i: usize,
+        text: &str,
+        digit: &[String],
+    ) -> ChatAnswer {
+        let here = |s: &str| question::progress(s, qs) == Progress::Question(step);
+        if !self.press(c, digit).await {
+            return ChatAnswer::Unconfirmed;
+        }
+        if self
+            .screen_until(c, |s| here(s) && question::focused(s, i + 1))
+            .await
+            .is_none()
+        {
+            return ChatAnswer::Unconfirmed;
+        }
+        if !self.press(c, &["n".to_string()]).await {
+            return ChatAnswer::Unconfirmed;
+        }
+        if self
+            .screen_until(c, |s| here(s) && question::notes_open(s))
+            .await
+            .is_none()
+        {
+            return ChatAnswer::Unconfirmed;
+        }
+        if !self.type_forced(c, text, |s| !here(s)).await {
+            return ChatAnswer::Unconfirmed;
+        }
+        self.confirm(c, id, qs, step, &Answer::Option(i)).await
+    }
+
+    /// A multi-select answer (design section B, 5.1 desk round): the ticks;
+    /// with own words, the text and, while its row shows unticked, an Enter;
+    /// once the screen shows exactly the planned ticks, off the question; a
+    /// call of one question then sends from its review step. Each step
+    /// waits for the screen it depends on; a screen that never comes stops
+    /// the answer, and nothing is sent again.
+    #[allow(clippy::too_many_arguments)]
+    async fn answer_multi(
+        &self,
+        c: &Client,
+        id: &str,
+        qs: &[question::Question],
+        step: usize,
+        ticked: &[usize],
+        typed: Option<&str>,
+        m: question::MultiPlan,
+        submit: bool,
+    ) -> ChatAnswer {
+        let q = &qs[step];
+        let free = q.options.len() + 1;
+        let here = |s: &str| question::progress(s, qs) == Progress::Question(step);
+        if !m.ticks.is_empty() && !self.press(c, &m.ticks).await {
+            return ChatAnswer::Unconfirmed;
+        }
+        // The option rows as planned; without own words the free row unticked.
+        let Some(mut s) = self
+            .screen_until(c, |s| {
+                here(s)
+                    && question::options_ticked(s, q, ticked)
+                    && (typed.is_some() || question::row_ticked(s, free) == Some(false))
+            })
+            .await
+        else {
+            return ChatAnswer::Unconfirmed;
+        };
+        if let Some(text) = typed {
+            // Already in its row and ticked (a send that stopped after it): not again.
+            if question::typed_row(&s, q, text) != Some(true) {
+                if question::typed_row(&s, q, text).is_none() {
+                    let typed_in = |s: &str| here(s) && question::typed_row(s, q, text).is_some();
+                    let Some(followed) = self.type_followed(c, text, typed_in).await else {
+                        return ChatAnswer::Unconfirmed;
+                    };
+                    // The paste's own Enter leaves the text unticked (desk,
+                    // 2026-11-25) and a frame from before it shows it ticked:
+                    // gone on from the screen, only the unticked row counts.
+                    let Some(after) = self
+                        .screen_until(c, |s| {
+                            here(s)
+                                && question::typed_row(s, q, text)
+                                    .is_some_and(|on| !(followed && on))
+                        })
+                        .await
+                    else {
+                        return ChatAnswer::Unconfirmed;
+                    };
+                    s = after;
+                }
+                if question::typed_row(&s, q, text) == Some(false)
+                    && !self.press(c, &["enter".to_string()]).await
+                {
+                    return ChatAnswer::Unconfirmed;
+                }
+                let Some(after) = self
+                    .screen_until(c, |s| {
+                        here(s)
+                            && question::typed_row(s, q, text) == Some(true)
+                            && question::ticks_shown(s, q, ticked, true)
+                    })
+                    .await
+                else {
+                    return ChatAnswer::Unconfirmed;
+                };
+                s = after;
+            }
+        }
+        // Leaving the question, from where the screen shows the focus: on the
+        // unnumbered button row ("Submit", or "Next" before another question;
+        // Ezra's try) Enter; in the free row's editor Tab, then Enter once the
+        // screen shows the button row in focus (5.4 review); on an option row
+        // Tab alone.
+        let _ = m.next;
+        if question::submit_focused(&s) {
+            if !self.press(c, &["enter".to_string()]).await {
+                return ChatAnswer::Unconfirmed;
+            }
+        } else if question::focused(&s, free) {
+            if !self.press(c, &["tab".to_string()]).await {
+                return ChatAnswer::Unconfirmed;
+            }
+            if self
+                .screen_until(c, |s| here(s) && question::submit_focused(s))
+                .await
+                .is_none()
+            {
+                return ChatAnswer::Unconfirmed;
+            }
+            if !self.press(c, &["enter".to_string()]).await {
+                return ChatAnswer::Unconfirmed;
+            }
+        } else if !self.press(c, &["tab".to_string()]).await {
+            return ChatAnswer::Unconfirmed;
+        }
+        if qs.len() > 1 || !submit {
+            return self
+                .confirm(c, id, qs, step, &Answer::Multi(ticked.to_vec()))
+                .await;
+        }
+        // One question: its review step, "Submit answers" in focus.
+        if self
+            .screen_until(c, |s| question::progress(s, qs) == Progress::Review)
+            .await
+            .is_none()
+        {
+            return ChatAnswer::Unconfirmed;
+        }
+        if !self.press(c, &["enter".to_string()]).await {
+            return ChatAnswer::Unconfirmed;
+        }
+        self.confirm(c, id, qs, step, &Answer::Submit).await
+    }
+
+    /// Whether the step arrived: the screen moved on, or the dialog is gone
+    /// and the log holds the call's result.
+    async fn confirm(
+        &self,
+        c: &Client,
+        id: &str,
+        qs: &[question::Question],
+        step: usize,
+        answer: &Answer,
+    ) -> ChatAnswer {
+        for i in 0..CONFIRM_TRIES {
+            if i > 0 {
+                let _t = self.timed("gap");
+                tokio::time::sleep(CONFIRM_GAP).await;
+            }
+            let Ok(s) = self.screen(c).await else {
+                continue;
+            };
+            match question::moved_on(answer, step, question::progress(&s, qs)) {
+                Moved::Yes => return ChatAnswer::Done,
+                Moved::No => {}
+                Moved::AskLog => {
+                    let r = self.state.lock().unwrap().plan_read();
+                    if let Some(r) = r {
+                        let got = read_chunk(c, &r).await;
+                        self.state.lock().unwrap().take_read(got, Instant::now());
+                    }
+                    let closed = self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .asked(id)
+                        .is_some_and(|a| a.state != State::Pending);
+                    if closed {
+                        return ChatAnswer::Done;
+                    }
+                }
+            }
+        }
+        ChatAnswer::Unconfirmed
+    }
+
+    /// Holds `tail_out` (the tail script's output) as the log of `session`
+    /// at `path`, for the agent in front as `pid`; the log's end.
+    #[cfg(test)]
+    pub(crate) fn seed(&self, path: &str, session: &str, pid: i64, tail_out: &str) -> u64 {
+        let t = Term {
+            agent: Some(Agent::Claude),
+            pid: Some(pid),
+            status: None,
+        };
+        let mut st = self.state.lock().unwrap();
+        st.take_lookup(
+            &t,
+            Some(Lookup::Found {
+                path: path.into(),
+                session: session.into(),
+            }),
+            Instant::now(),
+        );
+        let chunk = tail::parse_chunk(tail_out).expect("a tail output");
+        let end = chunk.next;
+        st.take_read(Ok(chunk), Instant::now());
+        end
+    }
+
+    /// Holds the log's call with no result as if the hook's record had
+    /// given it (the answer tests start from a held call).
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self) {
+        let a = self.state.lock().unwrap().question();
+        *self.held.lock().unwrap() = a;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_multi_for_test(&self, on: bool) {
+        self.multi_ok
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn poll_for_test(&self) -> ChatPoll {
+        self.poll_async(false).await
+    }
+
     async fn poll_async(&self, event: bool) -> ChatPoll {
         let began = Instant::now();
         let mut times = Times::default();
         let Some(conn) = self.core.live_conn(&self.machine) else {
-            return self.view("", false, Times("not connected".into()));
+            return self.view("", false, Times("not connected".into()), None);
         };
         let c = conn.client;
+        let kind;
         let t = match c
             .call("terminal.get", json!({"terminal": self.address}))
             .await
         {
-            Ok(t) => term_of(&t),
+            Ok(t) => {
+                kind = t["status"]["kind"].as_str().map(str::to_owned);
+                term_of(&t)
+            }
             Err(_) => {
                 self.state
                     .lock()
                     .unwrap()
                     .take_read(Err("terminal".into()), Instant::now());
-                return self.view("", false, times);
+                return self.view("", false, times, None);
             }
         };
         times.mark("get", began);
@@ -836,12 +1908,19 @@ impl Chat {
             }
         }
         self.read_limits(&c, Instant::now()).await;
+        let question = self.question_for(&c, &t, kind.as_deref()).await;
         times.mark("total", began);
         let status = t.status.clone().unwrap_or_default();
-        self.view(&status, may_send(&t), times)
+        self.view(&status, may_send(&t), times, question)
     }
 
-    fn view(&self, status: &str, in_front: bool, times: Times) -> ChatPoll {
+    fn view(
+        &self,
+        status: &str,
+        in_front: bool,
+        times: Times,
+        question: Option<ChatQuestion>,
+    ) -> ChatPoll {
         let st = self.state.lock().unwrap();
         let v = st.view();
         let session = st.shown().map(|(_, s)| s).unwrap_or_default();
@@ -910,6 +1989,7 @@ impl Chat {
             sensor_window_missing: false,
             queued: v.queued.clone(),
             timings: times.0,
+            question,
         }
     }
 

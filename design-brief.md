@@ -86,6 +86,50 @@ in v1.1.
 | `10-new-folders` | The sheet on a machine without spaces: folders, "as a new space", the agent row held while the check runs |
 | `11-new-error` | A start the core refused: the reason above Start; agents could not be checked, Terminal only |
 | `12-new-off` | Nothing connected: the + dimmed, a tap says "No machine connected" |
+| `13-changes-button` | **Superseded by `terminal-map`** (spaces-navigation): the Changes button before the switch in the title bar (changes-view, signed off 2026-11-16) |
+| `14-changes-list-dark`, `15-changes-list-light` | The Changes list: file, folder, status word, lines added and removed |
+| `16-changes-diff-dark`, `17-changes-diff-light` | A diff with wrapped lines (↪) |
+| `18-changes-long` | A long diff: "Show the whole diff (N lines)" |
+| `19-changes-none` | "No changes since the last commit" |
+| `20-changes-norepo` | "Not a git repository" |
+| `21-changes-error` | "Could not read the changes", git's first error line, Retry |
+| `22-changes-kinds` | Conflict, mode, new, repository rows and the 1,000-file cap |
+| `23-changes-notes` | The texts for the other cases, as a sheet of examples |
+| `spaces-dark`, `spaces-light` | The Spaces view (spaces-navigation; awaiting sign-off, task 4.2): the home switch with the Agents count, two machines, a space with a needs-you card, a tab of three panes and a placeholder, "Not in a space", an unreachable machine's rows marked "as of" |
+| `terminal-map` | The quieter title bar (awaiting sign-off, task 4.2), graphite and paper: the tab map, the gauge as today ("47%", "283k"), the view switch as an icon, the menu button and its open menu with "Changes"; at 412 dp and 130% font, and at 360 dp and 2x with the gauge hidden and the map kept; the three proposed icons |
+| `tab-overview` | The tab overview (awaiting sign-off, task 4.2): the space's tabs as maps, the chosen tab's tiles with a "Desk only" placeholder, and the row fallback for six panes side by side |
+| `question-card-paper`, `question-card-graphite` | A question from the agent in the chat (chat-questions, signed off 2026-11-25): one raised panel with flat option rows, numbers in keycaps, a Preview pill and Skip in the footer (no Something else on a question with previews, owner 2026-11-25); the message box hidden while the card waits |
+| `question-multi-typed-paper`, `question-multi-typed-graphite` | Multi-select: tick boxes, a typed answer shown as a ticked row, "3 selected", Skip and the one send arrow |
+| `question-other-paper` | The Something else field open on a single-choice card, with its own send |
+| `usage-ring` | Proposed chat title bar at 412 dp and 130% font in graphite and paper. An 18 dp ring replaces the text gauge, with a known share, track only, working and needs-you colours from 80% and 95%, and a full ring above 100%. |
+| `usage-sheet` | Proposed bottom sheet over the stationary chat at 412 dp and 130% font in both themes. Codex has one weekly window. Claude Code with the sensor has two windows, a reading time and a passed reset. Without the sensor, it shows tokens and the setup text. |
+| `question-large-text-paper` | The card at a large font scale |
+
+## First-run screens (signed off 2026-11-25, look in `first-run-walkthrough` D14)
+
+Each ID shows graphite and paper. Open `design/renders/screens.html?only=<id>`;
+existing `?s=<id>` links still work. The look: a four-segment step bar (3 dp, the current segment wider) in place of the step text, a 27 sp heading, two stacked choice cards (the first filled, the second plain, no second colour), a live checklist for the password way ("Signing in as dev", "Adding the key", "Signing out") with errors on the step that failed, and a tick disc in a `successHalo` ring on step 3 ("Your first machine is set up." for the first machine only). These screens follow
+`openspec/changes/archive/2026-11-28-first-run-walkthrough/design.md`, including D13's fourth step.
+
+| Render | Shows |
+|---|---|
+| `first-run-welcome` | Existing ear-tag mark, WL1–WL7 and WL13, four steps, setup action and Setup guide; no skip |
+| `first-run-lock` | Lock notice before step 1, plus its home-notice variant after completion; no bypass |
+| `first-run-address` | Step 1: Address, User, Port, optional Name; waiting and F1 no-answer variants |
+| `first-run-manual` | Step 2 manual detail: exact D3 design command in a scrollable MonoBox, Copy/Share, restriction notes, both choices and Compare the fingerprint |
+| `first-run-key-refused` | Step 2 rejection: K1, both choice cards (password-once first), retry and Change the address |
+| `first-run-connected` | Step 3: the success disc, machine, core version, agent count and Continue; the first-machine line and the later-machine variant, three stat tiles under the card (stacked at large text) |
+| `first-run-alerts` | Step 4 after Turn on alerts: AL6 test received, plus AL7 no-test variant; both retain Show my agents |
+| `first-run-trust` | Existing trust-dialog look with D1/D2 manual wording, fingerprint and unchanged trust actions |
+| `first-run-home` | Unfinished setup notice, Continue setup and New terminal; WL11/WL12 empty-home variant after completion |
+| `first-run-hint` | The title bar hint over a terminal and a chat, one-pane variant, TalkBack variant (G1 to G6) |
+| `first-run-key-choices` | Step 2: the two stacked choice cards, normal and large text |
+| `first-run-password-trust` | Trust dialog for the password way (R3 to R5) before any field |
+| `first-run-password` | The password field, the working checklist and each outcome (R9 to R16) on the step that failed |
+| `machines-key-choices` | A rejected-key machine card with both choice cards; listed, imported and previously connected |
+
+The D3 command keeps the spec's abbreviated example public key. Its complete
+text is scrollable at the existing MonoBox type size; it is not reduced to fit.
 
 ## Components
 
@@ -105,15 +149,28 @@ Each component below has its full spec in `design-tokens.json` under `components
 - notification
 - button
 - toggle
+- home switch (`homeSwitch`): "Agents" and "Spaces" as the top bar's title
+- tab map (`tabMap`): a tab's splits as cells, by state; the open terminal's cell marked in the title bar
+- space header (`spaceHeader`): the space's name and its most urgent state mark
+- tab line (`tabLine`): a tab's map and name; a tap opens the tab overview
+- pane tile (`paneTile`): the tab overview's tiles, "Desk only" for a placeholder
+- title bar menu (`titleBarMenu`): the three-dot button, last in the title bar, and its menu holding "Changes"
+- view switch icon (`viewSwitchIcon`): the chat and terminal icons in place of the worded switch
+
+The three new icons (the menu's three dots, the chat and the terminal) are
+proposed from lucide (ISC), in the stroke and caps of the set in
+`design/renders/icons/`; they wait for sign-off with `terminal-map`.
 
 ## Motion
 
 Nothing moves in an orchestrated way. The only motion is the working spinner,
 which turns every 900 ms as on the Mac. When an agent moves between sections,
-its row slides into place over 200 ms.
+its row slides into place over 200 ms. At a tab's end, a sideways swipe on the
+title bar bounces the bar's content about 12 dp in the swipe's direction and
+springs it back in about 200 ms, with the end haptic (`animations.titleBarBounce`).
 
-With reduced motion on, the spinner stays still as a quarter arc and rows move
-without sliding.
+With reduced motion on, the spinner stays still as a quarter arc, rows move
+without sliding, and the title bar does not bounce (the haptic stays).
 
 ## Accessibility
 

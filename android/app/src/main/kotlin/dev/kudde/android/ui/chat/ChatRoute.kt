@@ -12,24 +12,30 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.kudde.android.KuddeApp
 import dev.kudde.android.ui.agents.AgentKey
+import dev.kudde.android.ui.components.rememberScreenReaderOn
 import dev.kudde.android.ui.components.rememberStarted
 import dev.kudde.android.ui.components.rememberUptimeTicker
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalHeader
+import dev.kudde.android.ui.terminal.TitleMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import uniffi.kudde_mobile.ChatAnswer
+import uniffi.kudde_mobile.ChatChoice
 import uniffi.kudde_mobile.ChatSent
 import kotlinx.coroutines.withContext
-import uniffi.kudde_mobile.Chat
+import uniffi.kudde_mobile.ChatInterface
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatUpload
@@ -43,16 +49,20 @@ import uniffi.kudde_mobile.ChatUpload
 private const val WATCH_MS = 10_000L
 
 /** One visit to a terminal: its chat in the hub, the state held for it, the switch and the poll lock. */
-class ChatVisit(val key: AgentKey, val chat: Chat?, val state: ChatState, val switch: ChatSwitch) {
+class ChatVisit(val key: AgentKey, val chat: ChatInterface?, val state: ChatState, val switch: ChatSwitch) {
     /** poll, watch and older all change what the hub holds: one at a time. */
     val lock = Mutex()
 }
 
 @Composable
-fun rememberChatVisit(app: KuddeApp, key: AgentKey): ChatVisit {
+fun rememberChatVisit(
+    app: KuddeApp,
+    key: AgentKey,
+    openChat: (AgentKey) -> ChatInterface?,
+): ChatVisit {
     val hub = app.hubHost.hub
     return remember(key, hub) {
-        val chat = hub?.openChat(key.machine, key.address)
+        val chat = openChat(key)
         val state = app.chatStates.open(key)
         // What the hub holds is drawn at once; rows read back were dropped on leaving.
         val held = chat?.held()
@@ -80,6 +90,18 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
     val state = visit.state
     val switch = visit.switch
     val showing = switch.chat
+    // Host lifetime: answers are heard on arrival even while a cover shows.
+    val readerOn by rememberUpdatedState(rememberScreenReaderOn())
+    val view = LocalView.current
+    LaunchedEffect(visit, state.poll?.rows) {
+        val heard = state.poll?.rows?.let { state.announced.next(it, state.live) }.orEmpty()
+        if (readerOn) heard.forEach(view::announceForAccessibility)
+    }
+    // The question card: its arrival, a step change and a refusal, each heard once.
+    LaunchedEffect(visit, state.poll?.question, state.card.problem, state.card.at) {
+        val heard = state.cardHeard.next(state.poll?.question, state.card.problem?.text, state.card.at)
+        if (readerOn) heard.forEach(view::announceForAccessibility)
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(visit, showing) {
         if (showing) app.chatStates.shown = visit.key
@@ -105,9 +127,15 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
                     }
                     state.turnEnd = nextTurnEnd(state.turnEnd, state.poll?.status, state.poll?.rows.orEmpty(), p.status, p.rows, now)
                     state.poll = p
+                    if (showing) state.card.follow(p.question)
                     switch.onPoll(p)
                     if (switch.chat != showing) break
-                    val wait = if (showing) pollMs(p.status, state.pending, now, state.turnEnd) else WATCH_MS
+                    // An answer on its way or just arrived: the next step shows soon.
+                    val wait = when {
+                        !showing -> WATCH_MS
+                        state.card.busy -> 500L
+                        else -> pollMs(p.status, state.pending, now, state.turnEnd)
+                    }
                     event = withContext(Dispatchers.IO) { chat.waitChange(wait.toUInt()) }
                 }
             } finally {
@@ -120,7 +148,17 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
 
 /** The chat over the terminal, while [ChatVisit.switch] shows it. */
 @Composable
-fun ChatRoute(visit: ChatVisit, app: KuddeApp, header: TerminalHeader, actions: TerminalActions, onChanges: (() -> Unit)? = null, onTerminal: () -> Unit) {
+fun ChatRoute(
+    visit: ChatVisit,
+    app: KuddeApp,
+    header: TerminalHeader,
+    actions: TerminalActions,
+    onChanges: (() -> Unit)? = null,
+    map: TitleMap? = null,
+    onMap: (() -> Unit)? = null,
+    hint: dev.kudde.android.ui.hint.TitleBarHintSetting? = null,
+    onTerminal: () -> Unit,
+) {
     val context = LocalContext.current
     val state = visit.state
     val scope = rememberCoroutineScope()
@@ -144,9 +182,10 @@ fun ChatRoute(visit: ChatVisit, app: KuddeApp, header: TerminalHeader, actions: 
     val waiting = state.pending.isNotEmpty() || state.poll?.status == "working" || state.turnEnd != null
     val clock = rememberUptimeTicker(waiting, everyMs = 250)
     val now = remember(clock) { { clock.value } }
-    BackHandler(enabled = state.viewer != null || state.sheet != null) {
+    BackHandler(enabled = state.viewer != null || state.sheet != null || state.card.preview != null) {
         when {
             state.viewer != null -> state.viewer = null
+            state.card.preview != null -> state.card.preview = null
             state.detail != null -> state.closeDetail(sheetCalls(state.poll?.rows.orEmpty(), state.sheet).orEmpty())
             else -> state.closeSheet()
         }
@@ -188,7 +227,7 @@ fun ChatRoute(visit: ChatVisit, app: KuddeApp, header: TerminalHeader, actions: 
                         val older = visit.lock.withLock { withContext(Dispatchers.IO) { chat.older() } }
                         state.live.saw(older.rows, SystemClock.uptimeMillis(), live = false)
                         val before = state.poll
-                        state.poll = if (before != null) older.copy(status = before.status, canSend = before.canSend) else older
+                        state.poll = if (before != null) older.copy(status = before.status, canSend = before.canSend, question = before.question) else older
                     } finally {
                         state.loadingOlder = false
                         state.olderLoads++
@@ -198,5 +237,35 @@ fun ChatRoute(visit: ChatVisit, app: KuddeApp, header: TerminalHeader, actions: 
         },
         animate = animate,
         onChanges = onChanges,
+        map = map,
+        onMap = onMap,
+        hint = hint,
+        onAnswer = { choice ->
+            // The card has started the step (QuestionCard.start) for the call and step it was
+            // tapped on, never the latest poll's (5.4 review); the hub checks and sends it.
+            val key = state.card.sentFor
+            val chat = visit.chat
+            if (key == null || chat == null) {
+                state.card.finished(ChatAnswer.NotConnected)
+            } else {
+                // Skip declines at once; Send answers sends the kept answers (D11), from the first
+                // not yet typed; an answer at once (a call without a review step) is a send of one.
+                val answers = when (choice) {
+                    is ChatChoice.Skip -> null
+                    is ChatChoice.Submit -> state.card.answersToSend()
+                    else -> listOf(choice)
+                }
+                val from = if (choice is ChatChoice.Submit) state.card.sent.toUInt() else 0u
+                app.chatScope.launch {
+                    // Under the poll's lock: the answer reads the log too.
+                    val a = visit.lock.withLock {
+                        withContext(Dispatchers.IO) {
+                            if (answers == null) chat.answerQuestion(key.first, key.second, choice) else chat.sendAnswers(key.first, answers, from)
+                        }
+                    }
+                    state.card.finished(a, key)
+                }
+            }
+        },
     )
 }

@@ -147,8 +147,8 @@
     <string name="link_check_host_key_detail">Connects once you trust its fingerprint</string>
     <string name="link_compare_host_keys">Compare the host keys</string>
     <string name="link_compare_host_keys_detail">The machine shows a different key than the one you trusted</string>
-    <string name="link_add_phone_key">Add the phone key</string>
-    <string name="link_add_phone_key_detail">One line for this machine\'s authorized_keys</string>
+    <string name="link_add_phone_key">Add it yourself</string>
+    <string name="link_add_phone_key_detail">Run one command at the machine. kudde never sees a password.</string>
     <!-- Add machine (render 8 shows Name and Host; the rest follows its style). -->
     <string name="add_title">Add machine</string>
     <string name="field_name">Name</string>
@@ -173,7 +173,8 @@
 
     <!-- First connection: the host-key confirm (render 8). %1$s is host:port, drawn in the text colour. -->
     <string name="trust_title">Trust this machine?</string>
-    <string name="trust_body">First connection to %1$s. Check that this fingerprint matches the machine\'s host key.</string>
+    <string name="trust_body">First connection to %1$s. The command you ran there printed its host key. Trust it only if the fingerprint is the same:</string>
+    <string name="trust_warning">Not the same? Do not trust it. Something else answered at that address: Tailscale SSH, or another SSH server on that port.</string>
     <string name="trust_after">After this, a different key stops the connection.</string>
     <string name="cancel">Cancel</string>
     <string name="trust_confirm">Trust and connect</string>
@@ -256,6 +257,44 @@
     <string name="compose_paste">Paste</string>
     <!-- A program without bracketed paste (a plain shell) would run each line (issue #22). -->
     <string name="compose_lines_refused">This program would take each line break as Enter. Paste one line at a time.</string>
+    <string name="compose_not_attached">Not sent: the terminal is not connected yet</string>
+    <!-- The title bar's screen-reader actions and what is said after one (spaces-navigation, design D9). -->
+    <string name="title_bar_next_terminal">Next terminal</string>
+    <string name="title_bar_previous_terminal">Previous terminal</string>
+    <string name="title_bar_next_needs_you">Next agent that needs you</string>
+    <string name="title_bar_previous_needs_you">Previous agent that needs you</string>
+    <string name="title_bar_moved">%1$s, %2$s</string>
+    <string name="title_bar_spoken_position">%1$s, terminal %2$d of %3$d</string>
+    <string name="title_bar_tab_end">No more terminals in this tab</string>
+    <string name="title_bar_none_need_you">No more agents need you</string>
+    <string name="title_bar_step_refused">Not moved: the compose text is kept</string>
+    <!-- The quieter title bar (spaces-navigation, decisions 7, 8 and 11; approved texts, task 1.2). -->
+    <string name="title_bar_map">Tab overview, terminal %1$d of %2$d</string>
+    <string name="title_bar_more">More options</string>
+    <string name="view_switch_chat">Chat</string>
+    <string name="view_switch_terminal">Terminal</string>
+    <!-- The Spaces view of the home screen (spaces-navigation; approved texts, task 1.2). -->
+    <string name="home_spaces">Spaces</string>
+    <string name="home_selected">selected</string>
+    <string name="spaces_loose">Not in a space</string>
+    <plurals name="spaces_unreadable_tabs">
+        <item quantity="one">1 tab could not be read</item>
+        <item quantity="other">%d tabs could not be read</item>
+    </plurals>
+    <string name="spaces_layout_unreadable">Layout could not be read</string>
+    <string name="spaces_empty_title">No spaces yet</string>
+    <string name="spaces_empty_body">Spaces you make in the herdr app on your machines show up here, in the desk\'s order.</string>
+    <string name="desk_only">Desk only</string>
+    <!-- Spoken: a space header, "website, 1 needs you, 2 working": the name, then each state that has agents. -->
+    <string name="spaces_spoken_needs_you">%d needs you</string>
+    <string name="spaces_spoken_done">%d done</string>
+    <string name="spaces_spoken_working">%d working</string>
+    <string name="spaces_spoken_idle">%d idle</string>
+    <!-- Spoken: a tab map, "Tab main, 3 terminals, 1 needs you" (the last part only when someone needs you). -->
+    <plurals name="tab_map_spoken">
+        <item quantity="one">Tab %1$s, %2$d terminal</item>
+        <item quantity="other">Tab %1$s, %2$d terminals</item>
+    </plurals>
     <!-- Alerts (M3): notification channels, as Android settings lists them. -->
     <string name="channel_needs_you">Needs you</string>
     <string name="channel_finished">Finished</string>
@@ -321,4 +360,34 @@
     <string name="alerts_test_waiting">Waiting for the test alert</string>
     <string name="alerts_test_received">Test received %1$s</string>
     <string name="alerts_test_missed">No test alert within 30 s · is kudde-push running there?</string>
+    <!-- Proposed first-run wording, awaiting owner sign-off. -->
+    <string name="setup_title">Set up a machine</string>
+    <string name="setup_step">Step %1$d of 4</string>
+    <string name="setup_step_spoken">%1$s, %2$s</string>
+    <string name="setup_stub_welcome">Welcome (numbered stub)</string>
+    <string name="setup_stub_start">Set up a machine</string>
+    <string name="setup_stub_lock">Set a screen lock (numbered stub)</string>
+    <!-- Proposed first-run texts; owner approval is still pending (section 1.1). -->
+    <string name="setup_reach_no_answer">No answer from %1$s.</string>
+    <string name="setup_reach_no_answer_help">Check that the phone is on the same Wi-Fi or VPN as the machine, and that the address is right.</string>
+    <string name="setup_reach_refused">%1$s answered, but nothing listens on port %2$d.</string>
+    <string name="setup_reach_refused_help">Check that the OpenSSH server is running there, and the port.</string>
+    <string name="setup_reach_name_not_found">The phone cannot find a machine called %1$s.</string>
+    <string name="setup_reach_name_not_found_help">Check the spelling. With a VPN such as Tailscale, check that it is on, on this phone.</string>
+    <string name="setup_reach_no_route">This network has no way to %1$s.</string>
+    <string name="setup_reach_no_route_help">Join the same Wi-Fi as the machine, or turn the VPN on.</string>
+    <string name="setup_reach_other">Could not connect to %1$s: %2$s</string>
+    <string name="setup_change_address">Change the address</string>
+    <string name="setup_continue">Continue setup</string>
+    <string name="setup_finish_notice">%1$s · finish setup</string>
+    <string name="setup_unfinished_title">%1$s is not connected yet</string>
+    <string name="setup_unfinished_detail">Its setup is not finished.</string>
+    <string name="setup_key_refused_detail">It no longer accepts this phone\'s key.</string>
+    <string name="setup_new_terminal">New terminal</string>
+    <string name="setup_no_lock_title">Set a screen lock first</string>
+    <string name="setup_no_lock_detail">kudde keeps its SSH key in the phone\'s secure hardware. Android allows that only on a phone with a PIN, pattern or password.</string>
+    <string name="setup_no_lock_action">Set a screen lock</string>
+    <string name="setup_command_title">kudde setup command</string>
+    <!-- The multi-select question card's footer: how many options are ticked (chat-questions, approved 2026-11-25). -->
+    <string name="chat_question_selected">%1$d selected</string>
 </resources>

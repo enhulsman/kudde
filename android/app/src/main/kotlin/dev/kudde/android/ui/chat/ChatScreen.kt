@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -50,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -60,11 +63,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -75,10 +78,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.kudde.android.ui.changes.ChangesButton
+import dev.kudde.android.ui.changes.changesMenuItem
+import dev.kudde.android.ui.terminal.TitleBarMenuState
+import dev.kudde.android.ui.terminal.TitleMap
+import dev.kudde.android.ui.terminal.ViewSwitchIcon
 import dev.kudde.android.ui.components.Chevron
 import dev.kudde.android.ui.components.ChevronIcon
-import dev.kudde.android.ui.components.rememberScreenReaderOn
 import dev.kudde.android.ui.terminal.LineIcon
 import dev.kudde.android.ui.terminal.LineIconImage
 import dev.kudde.android.ui.terminal.TerminalActions
@@ -88,6 +93,7 @@ import dev.kudde.android.ui.theme.KuddeRadius
 import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.KuddeType
 import uniffi.kudde_mobile.ChatCall
+import uniffi.kudde_mobile.ChatChoice
 import uniffi.kudde_mobile.ChatFound
 import uniffi.kudde_mobile.ChatHealth
 import uniffi.kudde_mobile.ChatPoll
@@ -108,14 +114,6 @@ const val EXITED = "The agent has exited"
 const val NOT_ARRIVED = "Not in the conversation yet"
 const val SHOW_TERMINAL = "Show the terminal"
 
-/**
- * Takes every touch in its bounds, so none reaches what is drawn below. The
- * chat is drawn over the live terminal: without this a tap on an empty spot
- * reached the terminal's keys (it once pressed up).
- */
-internal fun Modifier.coversBelow(): Modifier =
-    pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-
 @Composable
 fun ChatScreen(
     header: TerminalHeader,
@@ -130,28 +128,37 @@ fun ChatScreen(
     onOlder: () -> Unit = {},
     animate: Boolean = true,
     modifier: Modifier = Modifier,
-    /** Opens the Changes screen; null hides the button. */
+    /** Opens the Changes screen, the title bar menu's item; null leaves it out. */
     onChanges: (() -> Unit)? = null,
+    /** The open terminal's place in its tab, for the title bar's map; null shows none. */
+    map: TitleMap? = null,
+    /** A tap on the title bar's map: opens the tab overview. */
+    onMap: (() -> Unit)? = null,
+    /** Whether the title bar's menu is open. */
+    menuState: TitleBarMenuState = remember { TitleBarMenuState() },
+    /** The title bar's hint (task 4.8): shown over the messages' top while the bar has a map and it is due. */
+    hint: dev.kudde.android.ui.hint.TitleBarHintSetting? = null,
+    /** A tap on the question card: the hub answers it. */
+    onAnswer: (ChatChoice) -> Unit = {},
+    /** The own-words field takes the focus when it opens; false in still screenshots (a focused cursor blinks forever). */
+    focusOther: Boolean = true,
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
     val found = !chatLooking(poll) && poll != null && (poll.found == ChatFound.FOUND || poll.found == ChatFound.EMPTY || poll.exited)
     val broken = poll?.health is ChatHealth.Broken
-    // Answers that arrive live are read out once while a screen reader is on (accessibility spec);
-    // they are counted either way, so turning one on later does not read old answers.
-    val readerOn by rememberUpdatedState(rememberScreenReaderOn())
-    val view = LocalView.current
-    LaunchedEffect(poll?.rows) {
-        val heard = poll?.rows?.let { state.announced.next(it, state.live) }.orEmpty()
-        if (readerOn) heard.forEach(view::announceForAccessibility)
-    }
-    Box(modifier.fillMaxSize().background(c.bg).coversBelow()) {
+    Box(modifier.fillMaxSize().background(c.bg)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-            TitleBar(header, actions) {
-                if (poll != null) Gauge(poll, state)
-                onChanges?.let { ChangesButton(it) }
-                ViewSwitch("Terminal", onTerminal)
-            }
+            // The gauge keeps its place (spaces spec): as today, text; it gives way first where the bar is narrow.
+            val gauge = poll?.takeIf { gaugeLabel(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) != null }
+            TitleBar(
+                header, actions,
+                map = map, onMap = onMap,
+                gauge = gauge?.let { p -> @Composable { Gauge(p, state) } },
+                switch = { ViewSwitchIcon(toChat = false, onTerminal) },
+                menu = listOfNotNull(onChanges?.let(::changesMenuItem)),
+                menuState = menuState,
+            )
             if (state.gaugeOpen && poll != null) gaugeDetail(poll.gaugeUsed, poll.gaugeWindow)?.let { Strip(it) }
             if (found && poll?.health == ChatHealth.Degraded) Strip(DEGRADED)
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -160,24 +167,73 @@ fun ChatScreen(
                     !found -> Centered(NO_CONVERSATION, onTerminal)
                     else -> Messages(poll, state, images, now, animate, onOlder, onTerminal)
                 }
+                if (hint != null && map != null) {
+                    dev.kudde.android.ui.hint.TitleBarHintCard(
+                        visible = !hint.seen,
+                        onClose = hint::close,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                    )
+                }
             }
             when {
                 !found -> Unit
                 broken -> Bottom(BROKEN, onTerminal)
                 poll?.exited == true -> Bottom(EXITED, null)
                 else -> {
-                    state.refusal?.let { r -> Bottom(r.text, if (r.terminal) onTerminal else null) }
-                    MessageBox(state, onPick, onSend)
+                    val q = poll?.question
+                    // A card takes the message box's place: no box and no keyboard while it waits
+                    // (the draft stays in the state); a keyboard already open closes.
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    val focus = LocalFocusManager.current
+                    LaunchedEffect(q != null) {
+                        if (q != null) {
+                            focus.clearFocus()
+                            keyboard?.hide()
+                        }
+                    }
+                    if (q != null) {
+                        // As tall as its content, at most half the screen (a taller card scrolls
+                        // inside it); the messages take the rest, so the card sits on the bottom.
+                        val half = LocalConfiguration.current.screenHeightDp.dp / 2
+                        QuestionCard(q, state.card, onAnswer, onTerminal, Modifier.heightIn(max = half), focusOther)
+                    } else {
+                        state.refusal?.let { r -> Bottom(r.text, if (r.terminal) onTerminal else null) }
+                        MessageBox(state, onPick, onSend)
+                    }
                 }
             }
         }
         val rows = poll?.rows.orEmpty()
         sheetCalls(rows, state.sheet)?.let { calls -> ToolSheet(calls, state, images) }
+        state.card.preview?.let { o ->
+            val q = poll?.question
+            val ask = q?.questions?.getOrNull(state.card.at)
+            val i = ask?.options?.indexOf(o) ?: -1
+            // The note and "Choose this" only where the dialog takes them: a single-choice question.
+            val choose = ask != null && !ask.multi && ask.answerable && i >= 0
+            PreviewSheet(
+                o,
+                note = if (choose) state.card.note else null,
+                onNote = { state.card.note = it },
+                enabled = !state.card.busy,
+                onChoose = {
+                    val choice = chooseThis(i, state.card.note)
+                    state.card.preview = null
+                    // Kept until Send answers in a call with a review step (D11), sent at once otherwise.
+                    if (q != null && hasReview(q)) {
+                        state.card.keep(choice)
+                    } else if (state.card.start(choice, q)) {
+                        onAnswer(choice)
+                    }
+                },
+                onClose = { state.card.preview = null },
+            )
+        }
         state.viewer?.let { v -> ImageViewer(v.image, viewerImages(rows, v), images, onShow = { state.viewer = v.copy(image = it) }) { state.viewer = null } }
     }
 }
 
-/** The pill that switches between the terminal and the chat view. */
+/** A worded pill in the chat's body ("Show the terminal", "Dismiss"); the title bar's switch is an icon (ViewSwitchIcon). */
 @Composable
 fun ViewSwitch(label: String, onClick: () -> Unit) {
     val c = KuddeTheme.colors
@@ -242,7 +298,8 @@ private fun Bottom(text: String, onTerminal: (() -> Unit)?) {
 
 @Composable
 private fun Messages(poll: ChatPoll, state: ChatState, images: ChatImageSource, now: () -> Long, animate: Boolean, onOlder: () -> Unit, onTerminal: () -> Unit) {
-    val rows = poll.rows
+    // The list indexes these rows (kept places, following the bottom): the drawn ones, not the poll's.
+    val rows = remember(poll.rows, poll.question) { shownRows(poll.rows, poll.question) }
     val pending = state.pending
     if (rows.isEmpty() && pending.isEmpty()) {
         // The recent part may hold no message (one huge record): read further back.
@@ -253,6 +310,9 @@ private fun Messages(poll: ChatPoll, state: ChatState, images: ChatImageSource, 
     val start = remember { state.startAt(rows) }
     val list = remember { start?.let { LazyListState(it.first, it.second) } ?: LazyListState() }
     val shownRows by rememberUpdatedState(rows)
+    // After the card's send: the row of its call, once the card is gone and the line is done.
+    val landKey = if (state.card.landOnLine && poll.question == null) landingRow(rows, state.card.landPast) else null
+    LaunchedEffect(state.card.sending) { if (state.card.sending) state.card.landPast = latestQuestionRow(poll.rows) }
     DisposableEffect(list) {
         onDispose { state.keep(shownRows, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
     }
@@ -305,7 +365,7 @@ private fun Messages(poll: ChatPoll, state: ChatState, images: ChatImageSource, 
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             items(rows, key = { it.key }) { row ->
-                Arrives(state.live.since(row.key), animate) { RowContent(row, state, images, working, animate, ::front) }
+                Arrives(state.live.since(row.key), animate) { RowContent(row, state, images, working, animate, row.key == landKey, ::front) }
             }
             items(pending, key = { "pending ${it.id}" }) { p ->
                 PendingBubble(p, now, onTerminal, onDismiss = { state.drop(p.id) }, onDismissWait = { state.update(p.id) { it.dismissWait() } })
@@ -320,7 +380,7 @@ private fun Messages(poll: ChatPoll, state: ChatState, images: ChatImageSource, 
 
 /** One row of the conversation; [front] closes the keyboard before a sheet or the viewer opens. */
 @Composable
-private fun RowContent(row: ChatRow, state: ChatState, images: ChatImageSource, working: Boolean, animate: Boolean, front: (() -> Unit) -> Unit) {
+private fun RowContent(row: ChatRow, state: ChatState, images: ChatImageSource, working: Boolean, animate: Boolean, land: Boolean = false, front: (() -> Unit) -> Unit) {
     when (row.kind) {
         "user" -> UserBubble(row, images) { key -> front { state.viewer = Viewer(row.key, key) } }
         "said" -> Copyable(row.text) { Said(row.text) }
@@ -328,7 +388,10 @@ private fun RowContent(row: ChatRow, state: ChatState, images: ChatImageSource, 
         "update" -> Copyable(row.text) { MdText(inline(row.text), KuddeType.body.copy(color = KuddeTheme.colors.dimText)) }
         "agent" -> AgentCard(row)
         "tools" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ToolLine(row.calls, live = shimmers(row.calls, working), animate) { front { state.openTools(row) } }
+            ToolLine(
+                row.calls, live = shimmers(row.calls, working), animate,
+                land = land, onLanded = { state.card.landOnLine = false },
+            ) { front { state.openTools(row) } }
             val shots = row.calls.flatMap { it.images }
             if (shots.isNotEmpty()) Thumbs(shots, images, end = false) { key -> front { state.viewer = Viewer(row.key, key) } }
         }
@@ -535,9 +598,19 @@ private fun MdText(text: AnnotatedString, style: TextStyle, modifier: Modifier =
 }
 
 @Composable
-private fun ToolLine(calls: List<ChatCall>, live: Boolean, animate: Boolean, onOpen: () -> Unit) {
+private fun ToolLine(calls: List<ChatCall>, live: Boolean, animate: Boolean, land: Boolean = false, onLanded: () -> Unit = {}, onOpen: () -> Unit) {
     val c = KuddeTheme.colors
-    Row(Modifier.clip(RoundedCornerShape(KuddeRadius.row)).clickable(onClick = onOpen).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    // A question's quiet line can take the focus after the card's send.
+    val question = calls.singleOrNull()?.name == QUESTION_TOOL
+    val target = remember { FocusRequester() }
+    LaunchedEffect(land) {
+        if (land) {
+            runCatching { target.requestFocus() }
+            onLanded()
+        }
+    }
+    val focus = if (question) Modifier.focusRequester(target).focusable() else Modifier
+    Row(Modifier.then(focus).clip(RoundedCornerShape(KuddeRadius.row)).clickable(onClick = onOpen).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         // While it runs, a light sweeps over it, as the desk's agent shows a running command.
         BasicText(
             toolLine(calls),

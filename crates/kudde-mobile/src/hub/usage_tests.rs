@@ -94,7 +94,7 @@ const LOG: &str = "/work/sessions/2026/11/20/rollout-session-a.jsonl";
 async fn codex_poll_carries_windows_time_name_and_missing_note() {
     let (chat, _, _) = fake_chat(String::new());
     load(&chat, Agent::Codex, LOG, &reading(9, 12.5));
-    let p = chat.view("idle", true, Times::default());
+    let p = chat.view("idle", true, Times::default(), None);
     assert_eq!(
         p.limits,
         vec![
@@ -122,7 +122,7 @@ async fn codex_poll_carries_windows_time_name_and_missing_note() {
     );
     empty.set_usage_open(true);
     empty.read_limits(&c, Instant::now()).await;
-    let p = empty.view("idle", true, Times::default());
+    let p = empty.view("idle", true, Times::default(), None);
     assert!(p.limits.is_empty());
     assert_eq!(p.usage_note, Some(UsageNote::CodexNotYet));
     assert_eq!(p.gauge_used, Some(100));
@@ -177,7 +177,7 @@ async fn codex_scan_newest_valid_reading_wins_and_bad_lines_are_skipped() {
         load(&chat, Agent::Codex, LOG, &reading(9, 20.0));
         chat.set_usage_open(true);
         chat.read_limits(&c, Instant::now()).await;
-        let p = chat.view("idle", true, Times::default());
+        let p = chat.view("idle", true, Times::default(), None);
         assert_eq!(p.limits[0].used_percent, expected);
         assert_eq!(
             p.limits_at,
@@ -346,7 +346,7 @@ async fn codex_other_reading_does_not_leak_into_another_log() {
         }),
         now,
     );
-    let p = chat.view("idle", true, Times::default());
+    let p = chat.view("idle", true, Times::default(), None);
     assert!(p.limits.is_empty());
     assert_eq!(p.usage_note, Some(UsageNote::CodexNotYet));
 }

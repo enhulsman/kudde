@@ -96,6 +96,7 @@
         "accent": "#96b2d7",
         "solid": "#eeeeef",
         "solidFg": "#111215",
+        "successHalo": "#a6bd912e",
         "selection": "#394454",
         "ansi": [
           "#45484f",
@@ -136,6 +137,7 @@
         "accent": "#1f62d0",
         "solid": "#1b1b1e",
         "solidFg": "#ffffff",
+        "successHalo": "#1a7f372e",
         "selection": "#cfdcf5",
         "ansi": [
           "#25272c",
@@ -186,7 +188,7 @@
       "connected": {
         "graphite": "#a6bd91",
         "paper": "#1a7f37",
-        "note": "ansi 2; machine status dot only"
+        "note": "ansi 2; the machine status dot, and in first setup the done ticks and the success disc (filled, with solidFg inside); successHalo is the same colour at 18%, the ring round that disc"
       },
       "unreachable": {
         "mark": "idle ring",
@@ -404,7 +406,7 @@
     "chip": "0 6 20 #00000066"
   },
   "animations": {
-    "choreography": "None orchestrated. The one moving thing is the working spinner, as on the Mac.",
+    "choreography": "None orchestrated. The one moving thing is the working spinner, as on the Mac; beside it, the title-bar bounce at a tab's end (titleBarBounce).",
     "spinner": {
       "period": "900ms",
       "easing": "linear",
@@ -415,10 +417,19 @@
       "easing": "standard",
       "note": "an agent moving between sections slides; no other list motion"
     },
+    "titleBarBounce": {
+      "use": "a sideways swipe on the title bar at either end of the open tab, or in a tab of one pane; never for the up and down walk or a refused step",
+      "moves": "the bar's content only, in the swipe's direction; the bar's background stays",
+      "distance": "12dp",
+      "duration": "200ms",
+      "easing": "out in about a third of the time (fast-out-slow-in), then a spring back to rest (medium-bouncy damping, medium stiffness)",
+      "haptic": "the end haptic (REJECT) with it",
+      "reducedMotion": "none, haptic only"
+    },
     "sheet": "platform bottom-sheet motion",
     "hero": {
       "archetype": "none (product app)",
-      "reducedMotionStrategy": "spinner static quarter arc; reorder instant"
+      "reducedMotionStrategy": "spinner static quarter arc; reorder instant; title-bar bounce: none, haptic only"
     },
     "duration": {
       "listReorder": "200ms",
@@ -431,6 +442,7 @@
     "patterns": [
       "working spinner",
       "list reorder slide",
+      "title-bar bounce",
       "platform bottom sheet"
     ]
   },
@@ -479,7 +491,27 @@
     },
     "terminalTitleBar": {
       "height": 64,
-      "parts": "back 48 target, agent mark, name 17/500 over 'space · machine' 13 dim; no state pill (issue 57: the screen below shows the state)"
+      "parts": "back 48 target, agent mark, name 17/500 over 'space · machine' 13 dim; no state pill (issue 57: the screen below shows the state); then, in this order (render terminal-map): the context gauge (chat only, text as today, in the place the bar keeps for it), the tab map (tabMap, a 48 dp button, only in a tab of more than one pane), the view switch (viewSwitchIcon), and the menu button (titleBarMenu) last. No Changes button and no pane dots",
+      "fit": "Height grows with the font size, so name and line are never cut. When the width runs out (360 dp, or 2x font): the gauge hides first, the map stays; then the name ends in an ellipsis down to eight of its characters, further only where that does not fit. The map, the switch and the menu button never hide"
+    },
+    "contextRing": {
+      "render": "usage-ring (proposed)",
+      "placement": "chat title bar, in the context gauge slot before the tab map",
+      "target": 48,
+      "diameter": 18,
+      "stroke": 2.5,
+      "track": "border",
+      "fill": "clockwise from the top, capped at a full circle; track only when the share is unknown",
+      "shareColors": {"below80": "fg", "from80": "working", "from95": "blocked"},
+      "spoken": "Context, <percent>% used or Context, <tokens> tokens used; button action Show usage"
+    },
+    "usageSheet": {
+      "render": "usage-sheet (proposed)",
+      "surface": "chat tool sheet: scrim, handle, 28 dp top corners; graphite popover, paper canvas",
+      "layout": "slides over the chat without shifting it; content-height stop, capped at the safe top, with internal scrolling",
+      "parts": "Usage in sheetTitle, agent on machine in secondary, Context and Plan limits with rows in rowName and secondary type",
+      "meter": "6 dp high, radius 3, raised track; each fill follows contextRing.shareColors for its own share",
+      "missingShare": "no meter when context share is unknown or a limit window has passed its reset"
     },
     "queueStrip": {
       "signature": true,
@@ -549,9 +581,84 @@
       "outline": "1 input",
       "solid": "solid background, solidFg, 500"
     },
+    "firstRunStepBar": {
+      "render": "first-run-final",
+      "parts": "four segments, 3 dp high, 5 dp apart, full width under the title bar; segments up to the current step in fg, the rest in border; the current segment is 2.2 times as wide as the others",
+      "spoken": "one element, 'Step n of 4', never the segments; the step text above the heading is gone",
+      "motion": "the current segment sweeps in over 200 ms; none with animations off"
+    },
+    "firstRunChoiceCard": {
+      "render": "first-run-final",
+      "parts": "one tappable card per key choice, stacked at every text size, 12 dp apart; radius 20, 18 dp padding (44 dp on the right for a chevron), title 16/500, explanation 14/1.45 in muted; the first ('kudde adds it for you') filled with solid and solidFg (explanation at 74%), the second plain with a 1 dp input outline; no second colour",
+      "spoken": "one node per card: title, then explanation, button role"
+    },
+    "firstRunChecklist": {
+      "render": "first-run-final",
+      "parts": "three rows (Signing in as dev, Adding the key, Signing out), 18 dp apart; a 26 dp mark: done = connected fill with solidFg tick, now = 2 dp border ring with a fg arc turning, to do = border ring, failed = blocked ring with a cross; labels 16 in fg, to-do labels dim; an error's title (500) and help (14, muted) sit under the failed row",
+      "spoken": "a polite live region; each step change announced once; the error announced once",
+      "motion": "the tick fades in over 180 ms; the arc turns while working; static with animations off"
+    },
+    "firstRunTiles": {
+      "render": "first-run-connected",
+      "parts": "three tiles under the success card, 10 dp apart: radius 14, canvas fill, 1 dp border; value in screenTitle type at 22, label 13 in muted; one row at normal text size, one above the other (value beside its label) from a font scale of 1.3",
+      "spoken": "one item per tile, value then label ('3 agents running', 'herdr-core 0.1.16'); the two counts are polite live regions, the version is static"
+    },
+    "firstRunSuccess": {
+      "render": "first-run-final",
+      "parts": "a card (radius 20) with a 104 dp disc of successHalo around a 68 dp connected-coloured disc holding a solidFg tick, the machine's 'is connected.' line (500), and one line under it",
+      "motion": "the disc pops once (scale .85 to 1, 250 ms); nothing repeats; none with animations off"
+    },
     "toggle": {
       "size": "44x26",
       "note": "Compose Switch styled with these colours"
+    },
+    "homeSwitch": {
+      "render": "spaces-dark, spaces-light",
+      "parts": "the top bar's title as two words, 'Agents' and 'Spaces', in screenTitle type, 18 apart; the chosen one fg, the other dim; each a touch target of at least 48",
+      "count": "while Spaces shows and an agent needs you, 'Agents' carries the count in sectionHeader type (13/500) in blocked",
+      "spoken": "'Agents, selected' / 'Spaces, selected'"
+    },
+    "tabMap": {
+      "render": "spaces-dark, spaces-light, terminal-map, tab-overview",
+      "size": "28x20 on a tab line, in an overview tab and in the title bar; larger above the overview's row fallback",
+      "cell": "one per pane, placed and sized by the splits; 1 border, radius 2, 1 gap",
+      "states": "needs you: filled blocked; finished unseen: filled done; working: outlined working; otherwise (a plain shell) outlined muted, so it stands out from the title bar at 3:1 or more; placeholder: dashed muted; in the title bar the open terminal's cell filled fg, the only cell filled in fg",
+      "titleBar": "a 48 dp button, spoken 'Tab overview, terminal N of M'; a tab of one pane shows one marked cell; absent for a terminal in no pane",
+      "spoken": "'Tab <name>, N terminals[, N needs you]'; counts stops only"
+    },
+    "spaceHeader": {
+      "render": "spaces-dark, spaces-light",
+      "minHeight": 48,
+      "parts": "name 16/500 fg, ellipsis; the space's most urgent state mark at the right in the row's 18 dp slot (needs you: 9 dp blocked dot; done dot; spinner; idle ring); no mark without agents",
+      "machineHeader": "with more than one machine, the machine's name heads its spaces as a sectionHeader in muted",
+      "unreadable": "'1 tab could not be read' / '%d tabs could not be read' in secondary type"
+    },
+    "tabLine": {
+      "render": "spaces-dark, spaces-light",
+      "minHeight": 48,
+      "parts": "tabMap 28x20 at the row's mark position, then the tab's name in secondary type, muted; 12 gap",
+      "action": "tap opens the tab overview"
+    },
+    "paneTile": {
+      "render": "tab-overview",
+      "minSize": "96x64; below that the overview lists rows under a larger tabMap instead",
+      "surface": "popover, 1 border, radius 12, 8 apart, padding 12",
+      "parts": "program mark 20 top left, state mark top right in the 18 dp slot (as spaceHeader), name 16 at the bottom, ellipsis",
+      "placeholder": "transparent, 1 dashed input border, 'Desk only' 13 dim, centred; does nothing on tap",
+      "tabs": "the space's tabs above the tiles as 48 dp chips (tabMap and name, 14.5); chosen: selected background, ring border, fg text"
+    },
+    "titleBarMenu": {
+      "render": "terminal-map",
+      "button": "48 dp, last in the title bar, three-dot icon 22 muted (selected background while open), spoken 'More options'",
+      "icon": "lucide ellipsis-vertical (ISC), stroke 2: circles r 1 at (12,5), (12,12), (12,19)",
+      "menu": "popover, 1 border, radius 12, shadow chip, under the button at the right; min width 184",
+      "item": "48 high, padding 0 16, the Changes icon 20 muted, then the word in rowName (16) fg; one item, 'Changes', spoken the same"
+    },
+    "viewSwitchIcon": {
+      "render": "terminal-map",
+      "button": "48 dp, icon 22 muted, role button; replaces the 'Terminal' / 'Chat' pill in the title bar (the chat's body keeps its worded buttons)",
+      "icons": "chat (in the terminal): lucide message-square-text (ISC), 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', 'M13 8H7', 'M17 12H7'; terminal (in the chat): lucide square-terminal (ISC), rect 3,3 18x18 r 2, 'm7 11 2-2-2-2', 'M11 13h4'; stroke 1.8",
+      "spoken": "'Chat' in the terminal, 'Terminal' in the chat"
     }
   },
   "accessibility": {

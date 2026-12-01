@@ -19,15 +19,21 @@ and `design-brief.md` record them.
 ## Work tracking
 
 The roadmap lives in GitHub, in the open: issues are the items, the
-`v1.0.0` and `1.x` milestones group them, and the "Kudde roadmap"
+next release's milestone and `1.x` group them, and the "Kudde roadmap"
 project board shows what is in progress.
 
-- Start a session with `gh issue list --milestone v1.0.0` and the board.
+- Start a session with `gh issue list --milestone <next release>` and the
+  board; what goes in a release is in `docs/release.md`.
 - An issue says what and why and links its OpenSpec change; the change
   holds the tasks, `decisions.md` the decisions. Task state is never kept
   in two places.
 - Move an issue to In Progress when work on it starts; close it from the
   PR with `Closes #n`.
+- A feature that spans several agents (Claude Code, Codex, ...) gets an
+  epic: a parent issue labelled `epic` with the what and why, and one
+  sub-issue per agent plus one for any shared part. Agent-specific issues
+  carry an `agent:<name>` label. An epic has no OpenSpec change of its
+  own; each sub-issue links its own.
 - Issue text is public: the wording rules above apply to it.
 
 ## Putting a build on a phone

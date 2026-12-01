@@ -65,6 +65,18 @@ pub trait SshSigner: Send + Sync {
     fn sign(&self, data: Vec<u8>) -> Result<Vec<u8>, SignError>;
 }
 
+/// Why a machine could not be reached; diagnostic text is kept separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ReachKind {
+    NoAnswer,
+    Refused,
+    NameNotFound,
+    NoRoute,
+    Other,
+    /// An authenticated command closed quietly before its first hello.
+    CoreStartupClosed,
+}
+
 #[derive(Debug, uniffi::Error)]
 pub enum SshError {
     /// The signer needs the user to authenticate; prompt, then run again.
@@ -85,6 +97,7 @@ pub enum SshError {
     /// The OS refused the socket: on GrapheneOS, the app's Network permission is off.
     NetworkPermissionOff,
     Connect {
+        kind: ReachKind,
         detail: String,
     },
     Timeout,
@@ -101,7 +114,7 @@ impl std::fmt::Display for SshError {
             SshError::Key { detail } => write!(f, "key: {detail}"),
             SshError::Sign { detail } => write!(f, "signing failed: {detail}"),
             SshError::NetworkPermissionOff => f.write_str("Network permission is off"),
-            SshError::Connect { detail } => write!(f, "connection failed: {detail}"),
+            SshError::Connect { detail, .. } => write!(f, "connection failed: {detail}"),
             SshError::Timeout => f.write_str("timed out"),
         }
     }
@@ -154,6 +167,59 @@ pub fn authorized_keys_line(spki_der: Vec<u8>, comment: String) -> Result<String
     ))
 }
 
+/// The one line that prints the fingerprint of the machine's host key of
+/// `algorithm` (as `ssh-keygen -l` names it: "ED25519", "ECDSA", "RSA"); any
+/// other type loops over every host key file.
+#[uniffi::export]
+pub fn host_key_fingerprint_command(algorithm: String) -> String {
+    match algorithm.as_str() {
+        "ED25519" => "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub".into(),
+        "ECDSA" => "ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub".into(),
+        "RSA" => "ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub".into(),
+        _ => "for key_file in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf \"$key_file\" || exit 1; done".into(),
+    }
+}
+
+/// A POSIX shell command that installs the restricted phone key, then optionally
+/// prints the presented host key's fingerprint. `None` installs only the key.
+#[uniffi::export]
+pub fn setup_command(
+    spki: Vec<u8>,
+    comment: String,
+    host_key_algorithm: Option<String>,
+) -> Result<String, SshError> {
+    let line = authorized_keys_line(spki, comment)?;
+    let mut delimiter = "KUDDE_KEY".to_owned();
+    while line.lines().any(|part| part == delimiter) {
+        delimiter.push('_');
+    }
+    // With a fingerprint to print, the heredoc line chains it with `&&`; the
+    // Phone key variant has nothing after the heredoc, so no `&&` there.
+    let chain = if host_key_algorithm.is_some() {
+        " &&"
+    } else {
+        ""
+    };
+    let mut command = format!(
+        r#"(
+  umask 077
+  mkdir -p ~/.ssh && chmod 700 ~/.ssh &&
+  touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys &&
+  cat >> ~/.ssh/authorized_keys <<'{delimiter}'{chain}
+
+{line}
+{delimiter}
+"#
+    );
+    if let Some(algorithm) = host_key_algorithm {
+        command.push_str("  ");
+        command.push_str(&host_key_fingerprint_command(algorithm));
+        command.push('\n');
+    }
+    command.push(')');
+    Ok(command)
+}
+
 /// Connects, authenticates with `signer`, runs one command and returns what it
 /// printed (the spike's whole SSH path). `host_key_fingerprint` pins the
 /// machine; `None` accepts any key and reports it, as a first connect would.
@@ -176,6 +242,7 @@ pub fn ssh_run_spike(
         .enable_all()
         .build()
         .map_err(|e| SshError::Connect {
+            kind: ReachKind::Other,
             detail: e.to_string(),
         })?;
     runtime.block_on(async {
@@ -231,6 +298,24 @@ fn connect_error_probing(e: russh::Error, refused: impl FnOnce() -> bool) -> Ssh
         }
         russh::Error::IO(_) if refused() => SshError::NetworkPermissionOff,
         _ => SshError::Connect {
+            kind: match &e {
+                russh::Error::IO(io) => match io.kind() {
+                    std::io::ErrorKind::TimedOut => ReachKind::NoAnswer,
+                    std::io::ErrorKind::ConnectionRefused => ReachKind::Refused,
+                    std::io::ErrorKind::HostUnreachable
+                    | std::io::ErrorKind::NetworkUnreachable => ReachKind::NoRoute,
+                    // Tokio's getaddrinfo adapter keeps this prefix on Linux
+                    // and Android; permission denial was checked above.
+                    _ if io
+                        .to_string()
+                        .starts_with("failed to lookup address information:") =>
+                    {
+                        ReachKind::NameNotFound
+                    }
+                    _ => ReachKind::Other,
+                },
+                _ => ReachKind::Other,
+            },
             detail: e.to_string(),
         },
     }
@@ -342,6 +427,7 @@ pub(crate) async fn open_session(
             SignFailure::Sign(SignError::Failed { detail }) => SshError::Sign { detail },
             SignFailure::Key(e) => e,
             SignFailure::Send => SshError::Connect {
+                kind: ReachKind::Other,
                 detail: "the session closed during authentication".into(),
             },
         })?;
@@ -381,6 +467,7 @@ async fn run(
         exec(&mut session.handle, &command)
             .await
             .map_err(|e| SshError::Connect {
+                kind: ReachKind::Other,
                 detail: e.to_string(),
             })?;
     let _ = session
@@ -417,10 +504,10 @@ async fn exec(
 }
 
 pub(crate) struct HostKeyCheck {
-    pinned: Option<String>,
-    accept_unpinned: bool,
+    pub(crate) pinned: Option<String>,
+    pub(crate) accept_unpinned: bool,
     /// The fingerprint and type of the key the machine presented.
-    presented: Arc<Mutex<Option<(String, String)>>>,
+    pub(crate) presented: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl client::Handler for HostKeyCheck {
@@ -587,6 +674,49 @@ mod tests {
     }
 
     #[test]
+    fn reach_kinds_from_socket_errors_and_lookup() {
+        use std::io::ErrorKind;
+        for (error, expected) in [
+            (
+                std::io::Error::from(ErrorKind::TimedOut),
+                ReachKind::NoAnswer,
+            ),
+            (
+                std::io::Error::from(ErrorKind::ConnectionRefused),
+                ReachKind::Refused,
+            ),
+            (
+                std::io::Error::from(ErrorKind::HostUnreachable),
+                ReachKind::NoRoute,
+            ),
+            (
+                std::io::Error::from(ErrorKind::NetworkUnreachable),
+                ReachKind::NoRoute,
+            ),
+            (std::io::Error::other("unrecognised"), ReachKind::Other),
+        ] {
+            let mapped = connect_error_probing(russh::Error::IO(error), || false);
+            assert!(matches!(mapped, SshError::Connect { kind, .. } if kind == expected));
+        }
+        assert!(matches!(
+            connect_error_probing(russh::Error::Disconnect, || false),
+            SshError::Connect {
+                kind: ReachKind::Other,
+                ..
+            }
+        ));
+        let lookup =
+            std::net::ToSocketAddrs::to_socket_addrs(&("missing.invalid", 22)).unwrap_err();
+        assert!(matches!(
+            connect_error_probing(russh::Error::IO(lookup), || false),
+            SshError::Connect {
+                kind: ReachKind::NameNotFound,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn public_key_line_matches_ssh_keys_rendering() {
         let key = test_key(1);
         let spki = spki(&key);
@@ -628,6 +758,139 @@ mod tests {
             )
         );
         assert!(!line.contains('\n'));
+    }
+
+    fn setup_for(comment: &str, algorithm: Option<&str>) -> String {
+        setup_command(
+            spki(&test_key(1)),
+            comment.into(),
+            algorithm.map(str::to_owned),
+        )
+        .unwrap()
+    }
+
+    const OTHER_LOOP: &str = "for key_file in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf \"$key_file\" || exit 1; done";
+
+    #[test]
+    fn setup_command_contains_the_exact_authorized_keys_line() {
+        for comment in ["kudde", "phone 'quoted' \"double\" $HOME `id` \\ tail"] {
+            let command = setup_for(comment, Some("ED25519"));
+            let (_, heredoc) = command.split_once("<<'KUDDE_KEY' &&\n\n").unwrap();
+            let (line, _) = heredoc.split_once("\nKUDDE_KEY\n").unwrap();
+            assert_eq!(
+                line,
+                authorized_keys_line(spki(&test_key(1)), comment.into()).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn setup_command_selects_the_host_key_before_the_closing_subshell() {
+        for (algorithm, invocation) in [
+            (
+                "ED25519",
+                "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub",
+            ),
+            ("ECDSA", "ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub"),
+            ("RSA", "ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub"),
+            ("OTHER", OTHER_LOOP),
+            ("", OTHER_LOOP),
+            ("RSA; exit 0", OTHER_LOOP),
+        ] {
+            assert!(
+                setup_for("kudde", Some(algorithm))
+                    .ends_with(&format!("\nKUDDE_KEY\n  {invocation}\n)")),
+                "{algorithm}"
+            );
+        }
+        let phone = setup_for("kudde", None);
+        assert!(!phone.contains("ssh-keygen"));
+        assert!(!phone.contains("/etc/ssh/"));
+        assert!(phone.ends_with("\nKUDDE_KEY\n)"));
+    }
+
+    #[test]
+    fn setup_command_delimiter_cannot_terminate_the_key_line() {
+        for comment in ["kudde", "KUDDE_KEY", "'KUDDE_KEY'", "KUDDE_KEY_1 )"] {
+            let command = setup_for(comment, Some("ED25519"));
+            let (_, heredoc) = command.split_once("<<'").unwrap();
+            let (delimiter, body) = heredoc.split_once("' &&\n").unwrap();
+            let mut lines = body.lines();
+            assert_eq!(lines.next(), Some(""));
+            let line = lines.next().unwrap();
+            assert_ne!(line, delimiter);
+            assert_eq!(lines.next(), Some(delimiter));
+            assert!(lines.next().unwrap().starts_with("  ssh-keygen"));
+        }
+    }
+
+    #[test]
+    fn setup_command_refuses_empty_cr_and_lf_comments_and_invalid_spki() {
+        for comment in ["", "cr\r", "two\nlines", "\nKUDDE_KEY\n)\n"] {
+            assert!(
+                setup_command(spki(&test_key(1)), comment.into(), None).is_err(),
+                "{comment:?}"
+            );
+        }
+        assert!(setup_command(vec![0x30, 0x00], "kudde".into(), None).is_err());
+    }
+
+    #[test]
+    fn setup_command_matches_design_d3_byte_for_byte() {
+        let design = include_str!(
+            "../../../openspec/changes/archive/2026-11-28-first-run-walkthrough/design.md"
+        );
+        let d3 = design.split("### D3.").nth(1).unwrap();
+        let template = d3
+            .split("```sh\n")
+            .nth(1)
+            .unwrap()
+            .split("\n```")
+            .next()
+            .unwrap();
+        let line = authorized_keys_line(spki(&test_key(1)), "kudde".into()).unwrap();
+        let expected = template.replace(
+            "restrict,command=\"sh -c '…'\" ecdsa-sha2-nistp256 AAAA… kudde",
+            &line,
+        );
+        assert_eq!(setup_for("kudde", Some("ED25519")), expected);
+    }
+
+    #[test]
+    fn setup_command_is_the_short_form_without_checks_or_messages() {
+        let line = authorized_keys_line(spki(&test_key(1)), "kudde".into()).unwrap();
+        let command = setup_for("kudde", Some("ED25519")).replace(&line, "");
+        for forbidden in [
+            "find ", "[ -L", "[ -e", "printf", "echo", "sudo", "chown", "exit 1",
+        ] {
+            assert!(!command.contains(forbidden), "{forbidden}");
+        }
+        assert!(command.starts_with("(\n  umask 077\n"));
+        assert_eq!(command.lines().count(), 10);
+    }
+
+    #[test]
+    fn setup_command_secures_before_append_and_chains_with_and() {
+        let command = setup_for("kudde", Some("ED25519"));
+        assert!(command.contains(concat!(
+            "  mkdir -p ~/.ssh && chmod 700 ~/.ssh &&\n",
+            "  touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys &&\n",
+            "  cat >> ~/.ssh/authorized_keys <<'KUDDE_KEY' &&\n\n"
+        )));
+    }
+
+    #[test]
+    fn setup_command_variants_have_identical_installation_blocks() {
+        let phone = setup_for("kudde", None);
+        // The only difference: the host-key variant chains the fingerprint
+        // with a trailing `&&` on the heredoc line; a dangling `&&` would be
+        // a syntax error in the Phone key variant.
+        let phone_block = phone.replace("<<'KUDDE_KEY'\n", "<<'KUDDE_KEY' &&\n");
+        for algorithm in ["ED25519", "ECDSA", "RSA", "OTHER"] {
+            let machine = setup_for("kudde", Some(algorithm));
+            let (installation, _) = machine.rsplit_once("  ").unwrap();
+            assert_eq!(phone_block, format!("{installation})"));
+        }
     }
 
     #[test]

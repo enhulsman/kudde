@@ -1,5 +1,13 @@
 package dev.kudde.android.ui.terminal
 
+import dev.kudde.android.ui.agent.AgentHost
+import dev.kudde.android.ui.agent.AgentRouteRig
+import dev.kudde.android.testing.click
+import androidx.compose.ui.text.AnnotatedString
+import dev.kudde.android.testing.nodeSaying
+import dev.kudde.android.testing.semanticsNodes
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -15,6 +23,7 @@ import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.KuddeType
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -34,6 +43,7 @@ import uniffi.kudde_mobile.TermState
 @RunWith(KuddeTestRunner::class)
 @Config(qualifiers = "w412dp-h915dp-xhdpi")
 class TerminalTouchTest {
+    private var hostRig: AgentRouteRig? = null
     private val key = AgentKey("workstation", "t1")
     private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     private val activity = controller.get()
@@ -41,12 +51,17 @@ class TerminalTouchTest {
     /** Ends the screen, so its composition does not run on into later tests. */
     @After
     fun closeScreen() {
-        controller.pause().stop().destroy()
-        shadowOf(Looper.getMainLooper()).idle()
+        try {
+            controller.pause().stop().destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        } finally { hostRig?.close() }
     }
-    private val hub = snapshot(machines = listOf(connected("workstation")), agents = listOf(row("t1", AgentAttention.WORKING)))
+    private var hub = snapshot(machines = listOf(connected("workstation")), agents = listOf(row("t1", AgentAttention.WORKING)))
+    private val opened = mutableListOf<AgentKey>()
 
-    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+    private fun idle() {
+        hostRig?.frames() ?: shadowOf(Looper.getMainLooper()).idle()
+    }
 
     /** The phone keyboard as the screen asks for it. */
     private class Keyboard : TerminalInputHandle {
@@ -63,6 +78,7 @@ class TerminalTouchTest {
     private val keyboard = Keyboard()
     private val swipes = mutableListOf<String>()
     private val tabs = mutableListOf<String>()
+    private lateinit var actions: TerminalActions
 
     private fun open(phase: TermPhase, cols: Int, rows: Int, typing: Boolean): Triple<FakeTerminalView, TerminalScreenState, TerminalSession> {
         val view = FakeTerminalView()
@@ -73,12 +89,14 @@ class TerminalTouchTest {
         val screen = TerminalScreenState().apply {
             this.typing = typing
         }
-        val actions = TerminalActions(
+        // Built as AgentHost builds them, so a step reads this screen's compose text.
+        actions = terminalActions(
+            screen,
             onBack = {},
-            onOpen = {},
+            onOpen = { opened += it },
             onSwipe = { swipes += if (it) "up" else "down"; true },
-            onPhoneGrid = {},
             onTab = { tabs += if (it) "next" else "previous"; true },
+            onPhoneGrid = {},
         )
         activity.setContent {
             KuddeTheme(dark = true) {
@@ -95,15 +113,16 @@ class TerminalTouchTest {
         idle()
     }
 
-    /** One finger from ([x], [y0]) to ([x], [y1]) in [steps] moves. */
-    private fun drag(x: Float, y0: Float, y1: Float, steps: Int = 12) {
+    /** One finger from ([x], [y0]) to ([endX], [y1]) in [steps] moves. */
+    private fun drag(x: Float, y0: Float, y1: Float, steps: Int = 12, endX: Float = x) {
         val down = SystemClock.uptimeMillis()
         send(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y0, 0))
         for (i in 1..steps) {
             val y = y0 + (y1 - y0) * i / steps
-            send(MotionEvent.obtain(down, down + i * 10L, MotionEvent.ACTION_MOVE, x, y, 0))
+            val currentX = x + (endX - x) * i / steps
+            send(MotionEvent.obtain(down, down + i * 10L, MotionEvent.ACTION_MOVE, currentX, y, 0))
         }
-        send(MotionEvent.obtain(down, down + (steps + 1) * 10L, MotionEvent.ACTION_UP, x, y1, 0))
+        send(MotionEvent.obtain(down, down + (steps + 1) * 10L, MotionEvent.ACTION_UP, endX, y1, 0))
     }
 
     /** Two fingers on a horizontal line around ([cx], [cy]), spreading from [from] to [to] px apart. */
@@ -239,6 +258,16 @@ class TerminalTouchTest {
         assertTrue("zoom: ${screen.watch.zoom}", screen.watch.zoom > 1f)
     }
 
+    @Test
+    fun aHorizontalDragOnAZoomedTerminalPansWithoutStepping() {
+        val (_, screen, _) = open(TermPhase.Watching, 160, 44, typing = false)
+        pinch(midX, midY, 200f, 600f)
+        val before = screen.watch.panX
+        drag(midX, midY, midY, endX = midX - 180f)
+        assertNotEquals("the drag pans the zoomed terminal", before, screen.watch.panX)
+        assertTrue("the drag never steps to another pane", tabs.isEmpty() && swipes.isEmpty())
+    }
+
     /** One finger along the title bar's middle, from ([x0], [y0]) to ([x1], [y1]). */
     private fun dragOnTitle(x0: Float, x1: Float, dy: Float = 0f) {
         val d = activity.resources.displayMetrics.density
@@ -268,5 +297,160 @@ class TerminalTouchTest {
         dragOnTitle(midX, midX + 20f, dy = -300f)
         assertEquals(listOf("up"), swipes)
         assertEquals(emptyList<String>(), tabs)
+    }
+
+    // spaces spec, "Steps start only on the title bar": a drag that starts on the queue strip never
+    // steps, whatever its direction; a real tap on it still opens the next agent that needs you.
+    private fun needsYouToo() {
+        hub = snapshot(
+            machines = listOf(connected("workstation")),
+            agents = listOf(row("t1", AgentAttention.WORKING), row("t2", AgentAttention.NEEDS_YOU, kind = "Permission")),
+        )
+    }
+
+    private fun stripY(): Float = terminalTop() + KuddeLayout.queueStripHeight.value * activity.resources.displayMetrics.density / 2
+
+    private fun dragOnStrip(x0: Float, x1: Float, dy: Float = 0f) {
+        val y = stripY()
+        val down = SystemClock.uptimeMillis()
+        send(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x0, y, 0))
+        for (i in 1..10) {
+            send(MotionEvent.obtain(down, down + i * 10L, MotionEvent.ACTION_MOVE, x0 + (x1 - x0) * i / 10, y + dy * i / 10, 0))
+        }
+        send(MotionEvent.obtain(down, down + 120, MotionEvent.ACTION_UP, x1, y + dy, 0))
+    }
+
+    @Test
+    fun aSidewaysDragOnTheQueueStripNeverOpensTheNextAgent() {
+        needsYouToo()
+        open(TermPhase.Typing, 53, 40, typing = true)
+        dragOnStrip(midX + 150f, midX - 150f)
+        dragOnStrip(midX - 150f, midX + 150f)
+        assertEquals("no open", emptyList<AgentKey>(), opened)
+        assertEquals("no step", emptyList<String>(), swipes)
+        assertEquals("no tab step", emptyList<String>(), tabs)
+    }
+
+    @Test
+    fun aVerticalDragOnTheQueueStripNeverOpensTheNextAgent() {
+        needsYouToo()
+        open(TermPhase.Typing, 53, 40, typing = true)
+        dragOnStrip(midX, midX, dy = 120f)
+        assertEquals(emptyList<AgentKey>(), opened)
+        assertEquals(emptyList<String>(), swipes)
+    }
+
+    @Test
+    fun aTapOnTheQueueStripStillOpensTheNextAgent() {
+        needsYouToo()
+        open(TermPhase.Typing, 53, 40, typing = true)
+        tap(midX, stripY())
+        assertEquals(listOf(AgentKey("workstation", "t2")), opened)
+    }
+
+    // spaces spec, "A draft in the compose sheet": a step in any direction is
+    // refused while the compose sheet holds text (design D4); AgentHost
+    // reads the screen's own compose text, so the refusal ends once it is sent
+    // or cleared.
+    @Test
+    fun aStepIsRefusedWhileTheComposeTextIsNotEmptyInTheTerminal() {
+        val (_, screen, session) = open(TermPhase.Typing, 53, 40, typing = true)
+        assertFalse(actions.stepRefused())
+        screen.composeOpen = true
+        screen.composeText = "ls -la"
+        idle()
+        assertTrue(actions.stepRefused())
+        assertEquals(Paste.SENT, screen.sendCompose(session::paste))
+        idle()
+        assertFalse("sent", actions.stepRefused())
+
+        screen.composeOpen = true
+        screen.composeText = "git status"
+        idle()
+        assertTrue(actions.stepRefused())
+        // A tap on the scrim above the sheet cancels it and clears the text.
+        tap(midX, terminalTop() + 40f)
+        assertFalse(screen.composeOpen)
+        assertFalse("cleared", actions.stepRefused())
+    }
+
+    @Test
+    fun aStepIsRefusedWhileTheComposeTextIsNotEmptyUnderTheChat() {
+        val rig = AgentRouteRig().also { it.install(); hostRig = it }
+        val next = AgentKey("workstation", "t2")
+        // The fixture already puts t1 and t2 in the same tab. Give the vertical
+        // walk a next agent too, so neither refusal is merely the end of a walk.
+        rig.publish(rig.snapshot.copy(agents = rig.snapshot.agents.map {
+            if (it.machine == next.machine && it.address == next.address) it.copy(attention = AgentAttention.NEEDS_YOU) else it
+        }))
+        rig.home.onSnapshot(rig.snapshot)
+        rig.home.open(key)
+        rig.app.chatView.choose(false)
+        activity.setContent {
+            KuddeTheme(dark = true) {
+                rig.home.openKey?.let { AgentHost(rig.app, rig.home, it, rig.ports) }
+            }
+        }
+        rig.await("the real host shows the terminal and its compose key") {
+            nodeSaying("Compose") != null && nodeSaying("Chat") != null
+        }
+        fun tapLabel(label: String) {
+            val node = nodeSaying(label) ?: error("No node saying $label")
+            assertTrue("$label is clickable", node.click())
+            rig.frames()
+        }
+        fun edit(text: String) {
+            val field = semanticsNodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+            assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)))
+            rig.frames()
+        }
+        fun fieldText() = semanticsNodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+            .config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text
+
+        tapLabel("Compose")
+        val draft = "a draft kept from the terminal"
+        edit(draft)
+        assertEquals(draft, fieldText())
+        tapLabel("Chat")
+        rig.await("the real host shows chat with the terminal draft kept") { nodeSaying("Terminal") != null }
+
+        dragOnTitle(midX + 200f, midX - 200f)
+        assertEquals("refused: sideways walk leaves the open key unchanged", key, rig.home.openKey)
+        assertFalse("refused: sideways walk was not a step", rig.home.arrivedByStep)
+        dragOnTitle(midX, midX + 20f, dy = -300f)
+        assertEquals("refused: neither walk is asked", key, rig.home.openKey)
+        assertFalse("refused: neither walk was a step", rig.home.arrivedByStep)
+
+        tapLabel("Terminal")
+        assertEquals("the refused walks keep the compose text", draft, fieldText())
+        edit("")
+        assertEquals("cleared through the compose field", "", fieldText())
+        tapLabel("Chat")
+        rig.await("the real host shows chat after clearing the draft") { nodeSaying("Terminal") != null }
+        dragOnTitle(midX + 200f, midX - 200f)
+        assertEquals("cleared: the next stop in the tab opens", next, rig.home.openKey)
+        assertTrue("cleared: the sideways walk was a step", rig.home.arrivedByStep)
+    }
+
+    // spaces spec, "Input during the wait is never lost": a tap on the chip
+    // above the keys, shown while the terminal attaches, ends the wait too.
+    @Test
+    fun aTapOnTheChipDuringTheWaitAsksToOpen() {
+        val session = TerminalSession(key) { it.run() }
+        var asked = 0
+        session.onInputWithoutView = { asked++ }
+        val screen = TerminalScreenState()
+        actions = terminalActions(screen, onBack = {}, onOpen = {}, onSwipe = { true }, onTab = { true }, onPhoneGrid = {})
+        activity.setContent {
+            KuddeTheme(dark = true) {
+                TerminalScreen(terminalUi(hub, key, activity.resources), session, screen, actions, keyboard, composeFocus = false)
+            }
+        }
+        idle()
+        val d = activity.resources.displayMetrics.density
+        val bottomBar = activity.window.decorView.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.systemBars())?.bottom ?: 0
+        tap(midX, activity.window.decorView.height - bottomBar - 36 * d)
+        assertEquals(listOf("show"), keyboard.asked)
+        assertEquals(1, asked)
     }
 }

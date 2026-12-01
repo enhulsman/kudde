@@ -13,6 +13,7 @@ import org.robolectric.RuntimeEnvironment
 import uniffi.kudde_mobile.HubSnapshot
 import uniffi.kudde_mobile.MachineState
 import uniffi.kudde_mobile.MachineView
+import uniffi.kudde_mobile.ReachKind
 
 // machine-connection spec: "A second machine is off" (unreachable with the
 // time it was last connected), "herdr-core missing", "Older core", "Newer
@@ -57,7 +58,7 @@ class MachineStatusTest {
 
     @Test
     fun unreachableSaysWhenItWasLastConnectedAndThatItRetries() {
-        val c = card(MachineState.Unreachable("connection refused"), lastConnectedMs = NOW - 2 * HOUR)
+        val c = card(MachineState.Unreachable(ReachKind.REFUSED, "connection refused"), lastConnectedMs = NOW - 2 * HOUR)
         assertEquals("Unreachable · last connected 2h ago · retrying", c.statusText)
         assertEquals(StatusMark.Ring, c.mark)
         assertEquals("connection refused", c.detail)
@@ -67,7 +68,7 @@ class MachineStatusTest {
     // Render 7: "Unreachable · last connected 2h ago · retrying in 30 s".
     @Test
     fun unreachableCountsDownToTheNextAttempt() {
-        val c = card(MachineState.Unreachable("connection refused"), NOW - 2 * HOUR, nextRetryMs = NOW + 30_000)
+        val c = card(MachineState.Unreachable(ReachKind.REFUSED, "connection refused"), NOW - 2 * HOUR, nextRetryMs = NOW + 30_000)
         assertEquals("Unreachable · last connected 2h ago · retrying in 30 s", c.statusText)
         assertEquals(Tone.Muted, c.status.last().tone)
     }
@@ -75,7 +76,7 @@ class MachineStatusTest {
     @Test
     fun theCountdownRoundsUpAndEndsInRetrying() {
         fun retry(nextInMs: Long) =
-            card(MachineState.Unreachable("x"), nextRetryMs = NOW + nextInMs).status.last().text
+            card(MachineState.Unreachable(ReachKind.OTHER, "x"), nextRetryMs = NOW + nextInMs).status.last().text
         assertEquals("retrying in 30 s", retry(29_001))
         assertEquals("retrying in 29 s", retry(29_000))
         assertEquals("retrying in 1 s", retry(1))
@@ -87,7 +88,7 @@ class MachineStatusTest {
     @Test
     fun theCountdownTicksWithTheClock() {
         val next = NOW + 30_000
-        fun at(nowMs: Long) = card(MachineState.Unreachable("x"), nextRetryMs = next, nowMs = nowMs).status.last().text
+        fun at(nowMs: Long) = card(MachineState.Unreachable(ReachKind.OTHER, "x"), nextRetryMs = next, nowMs = nowMs).status.last().text
         assertEquals("retrying in 30 s", at(NOW))
         assertEquals("retrying in 20 s", at(NOW + 10_000))
         assertEquals("retrying in 1 s", at(NOW + 29_500))
@@ -103,7 +104,7 @@ class MachineStatusTest {
 
     @Test
     fun theScreenTicksEachSecondOnlyWhileACountdownShows() {
-        val waiting = MachineView("server", "server.example.org", 22u, "me", null, MachineState.Unreachable("x"), null, (NOW + 9_000).toULong())
+        val waiting = MachineView("server", "server.example.org", 22u, "me", null, MachineState.Unreachable(ReachKind.OTHER, "x"), null, (NOW + 9_000).toULong())
         val idle = waiting.copy(state = MachineState.Connected("0.1.16"), nextRetryMs = null)
         val counting = HubSnapshot(listOf(waiting), emptyList(), emptyList(), null)
         val quiet = HubSnapshot(listOf(idle), emptyList(), emptyList(), null)
@@ -117,12 +118,12 @@ class MachineStatusTest {
     // Without a time from the hub (none should come, but the field is optional).
     @Test
     fun unreachableNeverConnectedLeavesOutLastConnected() {
-        assertEquals("Unreachable · retrying", card(MachineState.Unreachable("no route to host")).statusText)
+        assertEquals("Unreachable · retrying", card(MachineState.Unreachable(ReachKind.NO_ROUTE, "no route to host")).statusText)
     }
 
     @Test
     fun lastConnectedReadsInMinutesHoursAndDays() {
-        fun ago(ms: Long) = card(MachineState.Unreachable("x"), lastConnectedMs = NOW - ms).status[1].text
+        fun ago(ms: Long) = card(MachineState.Unreachable(ReachKind.OTHER, "x"), lastConnectedMs = NOW - ms).status[1].text
         assertEquals("last connected just now", ago(20_000))
         assertEquals("last connected 5m ago", ago(5 * MINUTE + 10_000))
         assertEquals("last connected 59m ago", ago(59 * MINUTE))
@@ -161,7 +162,16 @@ class MachineStatusTest {
     fun aRejectedKeyRetriesAndLeadsToTheAuthorizedKeysLine() {
         val c = card(MachineState.KeyRejected)
         assertEquals("Phone key not accepted · retrying", c.statusText)
-        assertEquals(CardLinkUi(CardLink.AddPhoneKey, "Add the phone key", "One line for this machine's authorized_keys"), c.link)
+        assertNull("the two choices replace the single link", c.link)
+        assertEquals(
+            KeyChoicesUi(
+                "workstation did not accept the phone key.", "Choose how to add it, signed in as me.",
+                "kudde signs in once as me with that account's password, adds the same key and signs out. The password is not stored.",
+                "Run one command at the machine. kudde never sees a password.",
+                "Both ways add only this phone's public key, limited to herdr-core. Existing keys stay in place.",
+            ),
+            c.keyChoices,
+        )
     }
 
     @Test
@@ -240,6 +250,53 @@ class MachineStatusTest {
         val ui = machinesUi(snapshot("workstation" to MachineState.Connecting), null, NOW, res)
         assertTrue(ui.canExport)
         assertEquals("Without keys", ui.exportDetail)
+    }
+
+    // first-run 3.4: proposed text is shared by the setup model and card.
+    private fun reachCase(kind: ReachKind, reason: String, recovery: String?) {
+        val state = MachineState.Unreachable(kind, "diagnostic")
+        val m = MachineView("workstation", "workstation.example.org", 22u, "dev", null, state, null)
+        val expected = ReachText(reason, recovery)
+        assertEquals(expected, reachText(m, res))
+        assertEquals(expected, setupReachText(m, res))
+        val c = machinesUi(HubSnapshot(listOf(m), emptyList(), emptyList(), null), null, NOW, res).machines.single()
+        assertEquals(expected, c.reach)
+        assertEquals(CardLink.ChangeAddress, c.link?.kind)
+        assertEquals("Change the address", c.link?.label)
+    }
+
+    @Test fun noAnswerText() = reachCase(ReachKind.NO_ANSWER,
+        "No answer from workstation.example.org.",
+        "Check that the phone is on the same Wi-Fi or VPN as the machine, and that the address is right.")
+    @Test fun refusedText() = reachCase(ReachKind.REFUSED,
+        "workstation.example.org answered, but nothing listens on port 22.",
+        "Check that the OpenSSH server is running there, and the port.")
+    @Test fun nameNotFoundText() = reachCase(ReachKind.NAME_NOT_FOUND,
+        "The phone cannot find a machine called workstation.example.org.",
+        "Check the spelling. With a VPN such as Tailscale, check that it is on, on this phone.")
+    @Test fun noRouteText() = reachCase(ReachKind.NO_ROUTE,
+        "This network has no way to workstation.example.org.",
+        "Join the same Wi-Fi as the machine, or turn the VPN on.")
+    @Test fun otherText() = reachCase(ReachKind.OTHER,
+        "Could not connect to workstation.example.org: diagnostic", null)
+    @Test fun startupClosedTextAfterGrace() = reachCase(ReachKind.CORE_STARTUP_CLOSED,
+        "Could not connect to workstation.example.org: diagnostic", null)
+    @Test fun startupGraceOnlyHidesTheSetupFailure() {
+        val m = MachineView("workstation", "workstation.example.org", 22u, "dev", null,
+            MachineState.Unreachable(ReachKind.CORE_STARTUP_CLOSED, "closed"), null, startupRetryPending = true)
+        assertNull(setupReachText(m, res))
+        assertTrue(reachText(m, res) != null)
+        for (kind in ReachKind.entries.filter { it != ReachKind.CORE_STARTUP_CLOSED }) {
+            assertEquals(reachText(m.copy(state = MachineState.Unreachable(kind, "closed")), res),
+                setupReachText(m.copy(state = MachineState.Unreachable(kind, "closed")), res))
+        }
+    }
+
+    @Test fun missingAndOldCoreCardsOfferContinueSetup() {
+        for (state in listOf(MachineState.NotInstalled, MachineState.TooOld("0.1", "0.2"))) {
+            assertEquals(CardLink.ContinueSetup, card(state).link?.kind)
+            assertEquals("Continue setup", card(state).link?.label)
+        }
     }
 
     private companion object {

@@ -10,15 +10,19 @@ involved.
 kudde is an independent app built on [herdr-core](https://github.com/herdrdev/herdr-core).
 It is not made by the herdr project.
 
+<table align="center">
+  <tr>
+    <td align="center"><img src="docs/screenshots/agents.png" width="260" alt="The Agents tab, with the Spaces tab next to it: one agent needs you to approve a plan, two are done, one is working, one is idle"><br><sub>Every agent, needs-you first</sub></td>
+    <td align="center"><img src="docs/screenshots/chat.png" width="260" alt="An agent as a chat: your messages as bubbles, its tool calls folded into one line, and its formatted answer with a list and a code block"><br><sub>An agent as a chat</sub></td>
+    <td align="center"><img src="docs/screenshots/terminal.png" width="260" alt="An agent's live terminal on the phone: Claude Code shows its plan and asks whether to proceed, terminal keys below"><br><sub>Or as its live terminal</sub></td>
+  </tr>
+</table>
+
 <p align="center">
-  <img src="docs/screenshots/agents.png" width="260" alt="The agent list on two machines: one agent needs you, two are done, two are working, one is idle">
-  <img src="docs/screenshots/chat.png" width="260" alt="An agent as a chat: a screenshot and a question, the agent's tool calls folded into one line, and its formatted answer">
-  <img src="docs/screenshots/terminal.png" width="260" alt="An agent's live terminal on the phone: Claude Code asks a question with three options, terminal keys below">
+  <img src="docs/screenshots/alert.png" width="480" alt="An alert: Changelog draft needs you, a question, on workstation">
 </p>
-<p align="center">
-  <img src="docs/screenshots/alert.png" width="480" alt="An alert: Plain output flag needs you, with where it sits at the desk and on which machine">
-</p>
-<p align="center"><sub>Agents on a desktop ("workstation") and a Raspberry Pi in one list, one as a chat, one as its live terminal, and the alert it sent.</sub></p>
+<p align="center"><sub>With the app closed, an alert says which agent needs you, and where.</sub></p>
+<p align="center"><a href="docs/screens.md">More screens: Spaces, Changes, themes, setup and more →</a></p>
 
 **Status:** 1.0. Complete for what it sets out to do, used daily by its
 author, tested on a few phones, built on herdr-core 0.1.x.
@@ -44,7 +48,10 @@ author, tested on a few phones, built on herdr-core 0.1.x.
   screen, and a working line while the agent works. Answer from a message
   box, photos included; `/` and `!` commands work as in the agent's own box.
   When the app cannot read an agent's log, the terminal is all you see.
-- **Changes:** a button on an agent's terminal and chat lists the files not
+- **Spaces:** Spaces shows your desk’s spaces, tabs and panes in order. Tap a
+  tab’s map to see its panes. Swipe sideways on the title bar to move within
+  the current tab. Changes is under More options.
+- **Changes:** On an agent’s terminal and chat, Changes lists the files not
   committed yet in its repository, with lines added and removed, and shows
   each file's diff wrapped to the screen. It follows the agent as it works and
   only reads: nothing is staged, committed or discarded from the phone.
@@ -70,9 +77,11 @@ author, tested on a few phones, built on herdr-core 0.1.x.
 
 ## What you need
 
-- An Android phone on Android 12 or newer (arm64).
+- An Android phone on Android 12 or newer (arm64), with a screen lock (PIN,
+  pattern or password): the SSH key lives in the phone's secure hardware, which
+  Android allows only then.
 - herdr-core 0.1.15 or newer
-  ([herdrdev/kudde-core](https://github.com/herdrdev/kudde-core)) on a Linux
+  ([herdrdev/herdr-core](https://github.com/herdrdev/herdr-core)) on a Linux
   or WSL machine. Install it as the user your agents run under:
   `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`. The `herdr`
   terminal tool is a different program; the app does not need it.
@@ -94,19 +103,52 @@ author, tested on a few phones, built on herdr-core 0.1.x.
 1. **Install the app** through Obtainium, or with adb if Android blocks
    Obtainium; see [docs/install.md](docs/install.md). Check the first install
    and each update ([how](docs/install.md#checking-a-release)).
-2. **Add a machine:** in the app, tap "Add machine" and enter its address, port
-   and user. Compare the host key fingerprint the app shows with the
-   machine's own: on the machine,
-   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints it. Then tap
-   "Add the phone key", tap Copy, and get the line to the machine (a note or
-   message to yourself works; the line is public). On the machine, run
-   `mkdir -m 700 -p ~/.ssh && cat >> ~/.ssh/authorized_keys`, paste the line,
-   press Enter, then Ctrl-D. The line lets the key run only herdr-core: no
-   shell session, no forwarding. herdr-core can still run commands as that
-   user, so treat the key like a shell login. The first connection starts
-   herdr-core, so the card may show "Unreachable" once before it connects.
-3. **Turn on alerts:** install `kudde-push` on the machine and turn alerts on in
-   the app; see [docs/kudde-push.md](docs/kudde-push.md).
+2. **Open it.** The first time, a welcome screen explains the four steps, and
+   setup stays in front until a real machine is connected: there is no skip.
+   If the phone has no screen lock, the app asks you to set one first. Adding
+   another machine later, or repairing one that stopped working, uses the same
+   steps (Machines, "Add machine", or the machine's card).
+3. **The four steps**, under the title "Set up a machine" with a bar that shows
+   where you are:
+   1. *Where is it?* The machine's address, user and port, and an optional
+      name. The app says in plain words when it cannot reach the machine.
+   2. *This phone's key.* Two ways to add the phone's public key to that
+      machine. "kudde adds it for you" signs in once with the account's
+      password, adds the key and signs out; the password is used for that one
+      run and never stored. If you confirm a wrong host key there, whoever
+      answered gets the password, and nothing in the app shows it, so compare
+      the fingerprint the app shows with the machine's own
+      (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints it) before you
+      trust it. "Add it yourself" gives you one command to run at the machine
+      (copy or share it; it holds nothing secret), and then you compare the
+      fingerprint it prints. Either way only the phone's public key is added,
+      limited to running herdr-core: no shell session, no forwarding.
+      herdr-core can still run commands as that user, so treat the key like a
+      shell login.
+   3. *Connected.* The app checks the machine, says which herdr-core it found
+      and how many agents run there.
+   4. *Alerts (optional).* Turn on alerts now or later; see
+      [docs/kudde-push.md](docs/kudde-push.md) for `kudde-push` on the machine.
+   The first connection starts herdr-core, so a card may show "Unreachable"
+   once before it connects.
+4. **A hint on the first terminal.** The first time a terminal or chat opens,
+   a short note under the title bar names its gestures; tap it once and it
+   does not come back.
+
+### When setup stops
+
+- The machine keeps its SSH host keys outside `/etc/ssh`, so the fingerprint
+  command above prints another key than the one the app shows: compare with
+  the key the server really offers (`sshd -T | grep -i hostkey`).
+- The account's shell is fish. The command is for sh, bash and zsh: run it in
+  one of those, or start `sh` first.
+- The account's default file mode is group-writable (a `umask` of 002). sshd
+  with `StrictModes` then refuses `~/.ssh` or `authorized_keys`; the command
+  sets the modes it needs, but a home directory others can write to is still
+  refused.
+- The machine says it still refuses the key after the key was added. Run
+  `scripts/check-restricted-key.sh` on the machine: it checks that the line is
+  there, limited as intended, and that sshd reads that file.
 
 "Finished" alerts are silent by default. To hear them, open Android settings,
 go to the app's notifications, open "Finished", and set it to alerting.

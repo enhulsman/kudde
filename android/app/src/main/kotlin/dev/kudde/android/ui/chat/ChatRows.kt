@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import uniffi.kudde_mobile.ChatCall
+import uniffi.kudde_mobile.ChatQuestion
 import uniffi.kudde_mobile.ChatRow
 
 // The chat's rows apart from drawing them: tool lines, image order, which
@@ -11,10 +12,39 @@ import uniffi.kudde_mobile.ChatRow
 
 /** Tool calls in a row, folded: "Ran 7 commands, read 2 files", or the one call's title. */
 fun toolLine(calls: List<ChatCall>): String {
+    // An answered question is its quiet line: "Answered: Database", "Skipped: Database".
+    calls.singleOrNull()?.takeIf { it.name == QUESTION_TOOL && it.done }?.let { return it.title }
     val running = calls.any { !it.done }
     val failed = calls.count { it.failed }
     val base = if (calls.size == 1) calls[0].title else toolKinds(calls)
     return base + (if (failed > 0) " · $failed failed" else "") + (if (running) " · running" else "")
+}
+
+/** The key of the latest row holding a done question call; null when there is none. */
+fun latestQuestionRow(rows: List<ChatRow>): String? =
+    rows.lastOrNull { r -> r.calls.any { it.name == QUESTION_TOOL && it.done } }?.key
+
+/**
+ * The key of the row holding the latest question call once that call is
+ * done, unless it is [past] (the latest when the send began: Claude Code logs
+ * a call only with its result, so an older line may be the latest a while).
+ */
+fun landingRow(rows: List<ChatRow>, past: String? = null): String? {
+    val row = rows.lastOrNull { r -> r.calls.any { it.name == QUESTION_TOOL } } ?: return null
+    if (row.key == past) return null
+    return row.key.takeIf { row.calls.last { it.name == QUESTION_TOOL }.done }
+}
+
+/** The rows the chat draws: while [card] shows, its waiting call is the card, not a line. */
+fun shownRows(rows: List<ChatRow>, card: ChatQuestion?): List<ChatRow> {
+    if (card == null) return rows
+    fun waiting(c: ChatCall) = c.name == QUESTION_TOOL && !c.done
+    if (rows.none { r -> r.calls.any(::waiting) }) return rows
+    return rows.mapNotNull { r ->
+        if (r.calls.none(::waiting)) return@mapNotNull r
+        val rest = r.calls.filterNot(::waiting)
+        r.copy(calls = rest).takeIf { rest.isNotEmpty() || r.text.isNotEmpty() || r.images.isNotEmpty() }
+    }
 }
 
 internal enum class ToolKind(val one: String, val many: String) {
