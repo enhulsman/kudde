@@ -33,6 +33,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -99,8 +105,15 @@ internal fun BoxScope.SubAgentPeekSheet(
 ) {
     val c = KuddeTheme.colors
     val close = stringResource(R.string.sheet_close)
+    // A keyboard lands on the sheet itself: it has nothing to press, and Back closes it.
+    val focus = remember { FocusRequester() }
+    val input = LocalInputModeManager.current
+    LaunchedEffect(child.key, input.inputMode) {
+        if (input.inputMode == InputMode.Keyboard) focus.requestFocus()
+    }
     Box(
         Modifier.matchParentSize().background(KuddeScrim)
+            .focusProperties { canFocus = false }
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose)
             .semantics { hideFromAccessibility() },
     )
@@ -125,6 +138,8 @@ internal fun BoxScope.SubAgentPeekSheet(
                     paneTitle = child.name
                     dismiss(close) { onClose(); true }
                 }
+                .focusRequester(focus)
+                .focusTarget()
                 .navigationBarsPadding(),
         ) {
             Column(

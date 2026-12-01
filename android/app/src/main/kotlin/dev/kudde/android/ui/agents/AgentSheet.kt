@@ -1,6 +1,15 @@
 package dev.kudde.android.ui.agents
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -61,18 +70,38 @@ fun BoxScope.AgentSheet(
     clock: State<Long>,
     onClose: () -> Unit,
     onPeek: (SubAgentUi) -> Unit = {},
+    covered: Boolean = false,
 ) {
     val c = KuddeTheme.colors
+    val input = LocalInputModeManager.current
+    val sheetFocus = remember { FocusRequester() }
+    val rowFocus = remember { mutableMapOf<AgentKey, FocusRequester>() }
+    // The row whose peek is open, when a keyboard opened it: focus goes back there.
+    var peekedFrom by remember { mutableStateOf<AgentKey?>(null) }
+    // Also when a keyboard comes into use with the sheet already open: the
+    // covered list cannot be entered, so focus must start here.
+    LaunchedEffect(covered, input.inputMode) {
+        if (covered) return@LaunchedEffect
+        // A row that left the sheet meanwhile (given a pane) has nothing to focus.
+        rowFocus.keys.retainAll(sheet.subAgents.map { it.key }.toSet())
+        val row = peekedFrom?.let(rowFocus::get)
+        peekedFrom = null
+        if (input.inputMode == InputMode.Keyboard) (row ?: sheetFocus).requestFocus()
+    }
     Box(
         Modifier
             .matchParentSize()
             .background(KuddeScrim)
+            // Not a keyboard stop: Back and Close close the sheet.
+            .focusProperties { canFocus = false }
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClose)
             .semantics { hideFromAccessibility() },
     )
     Column(
         Modifier
             .align(Alignment.BottomCenter)
+            .focusRequester(sheetFocus)
+            .focusGroup()
             .fillMaxWidth()
             .background(c.popover, RoundedCornerShape(topStart = KuddeRadius.sheetTop, topEnd = KuddeRadius.sheetTop))
             // Taps on the sheet are not taps on the scrim.
@@ -125,7 +154,11 @@ fun BoxScope.AgentSheet(
                     val format = if (child.working) R.string.sheet_sub_agent_working else R.string.sheet_sub_agent_idle
                     Box(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .clickable(role = Role.Button) { onPeek(child) },
+                            .focusRequester(rowFocus.getOrPut(child.key) { FocusRequester() })
+                            .clickable(role = Role.Button) {
+                                peekedFrom = child.key.takeIf { input.inputMode == InputMode.Keyboard }
+                                onPeek(child)
+                            },
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         BasicText(stringResource(format, child.name), style = rowValue.copy(color = c.fg))

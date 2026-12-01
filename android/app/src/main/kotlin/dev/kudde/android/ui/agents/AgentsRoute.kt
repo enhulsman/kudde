@@ -4,9 +4,11 @@ import android.app.KeyguardManager
 import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
@@ -46,6 +48,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import uniffi.kudde_mobile.HubSnapshot
 
 /**
  * The home fed by the app's hub, [flows] (Machines, Add machine) and
@@ -169,22 +172,44 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
         SideEffect { watches.show(null, app.hubHost.snapshot.value, app.hubHost.hub) }
         val closeSheet = { sheetKey = null }
         val closePeek = { peek = null }
-        Box(if (sheet != null || peek != null) Modifier.clearAndSetSemantics {} else Modifier) { list() }
+        // Each sheet covers what is under it for the keyboard as well as for
+        // readers: focus stays in the topmost layer and cannot enter a covered one.
+        Box(
+            Modifier.layer(covered = sheet != null || peek != null, top = false)
+                .then(if (sheet != null || peek != null) Modifier.clearAndSetSemantics {} else Modifier),
+        ) { list() }
         BackHandler(enabled = sheet != null, onBack = closeSheet)
         sheet?.let {
-            Box(Modifier.fillMaxSize().then(if (peek != null) Modifier.clearAndSetSemantics {} else Modifier)) {
-                AgentSheet(it, clock, closeSheet, onPeek = { child -> peek = child })
+            Box(
+                Modifier.fillMaxSize().layer(covered = peek != null, top = peek == null)
+                    .then(if (peek != null) Modifier.clearAndSetSemantics {} else Modifier),
+            ) {
+                AgentSheet(it, clock, closeSheet, onPeek = { child -> peek = child }, covered = peek != null)
             }
         }
         BackHandler(enabled = peek != null, onBack = closePeek)
         peek?.let { child ->
-            // A child missing from a parent still listed has ended. Without the
-            // parent there is no list to go by: the stream's own close decides.
-            val present = sheet?.let { s -> s.subAgents.any { it.key == child.key } } ?: true
-            SubAgentPeek(child, present, ports, closePeek)
+            // The child's own lifetime decides, not the parent's list: a pane at
+            // the desk takes it off that list while it runs on. It has ended only
+            // when a connected machine's fresh list lacks it; while the machine
+            // is away that is unknown, and the peek waits for it.
+            val present = childLive(snapshot, child.key) != false
+            Box(Modifier.fillMaxSize().layer(covered = false, top = true)) {
+                SubAgentPeek(child, present, ports, closePeek)
+            }
         }
     }
 }
+
+/** A layer of the home: a covered one cannot be entered, the top sheet cannot be left. */
+private fun Modifier.layer(covered: Boolean, top: Boolean) = focusProperties {
+    if (covered) onEnter = { cancelFocusChange() }
+    if (top) onExit = { cancelFocusChange() }
+}.focusGroup()
+
+/** Whether [key] is a live child on its machine; null while that machine's terminal list is not current. */
+internal fun childLive(snapshot: HubSnapshot, key: AgentKey): Boolean? =
+    snapshot.machines.find { it.name == key.machine }?.liveChildren?.contains(key.address)
 
 /** Where the tab overview opened from the Spaces view shows: a machine's space, at a tab. */
 private data class OverviewAt(val machine: String, val spaceId: String, val tabId: String)

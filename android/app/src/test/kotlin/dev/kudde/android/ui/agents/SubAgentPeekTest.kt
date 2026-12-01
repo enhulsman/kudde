@@ -3,6 +3,7 @@ package dev.kudde.android.ui.agents
 import android.os.SystemClock
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -14,9 +15,11 @@ import androidx.compose.ui.semantics.getOrNull
 import dev.kudde.android.testing.PopupSafeClock
 import dev.kudde.android.testing.click
 import dev.kudde.android.testing.clickable
+import dev.kudde.android.testing.focused
 import dev.kudde.android.testing.nodeSaying
 import dev.kudde.android.testing.semanticsNodes
 import dev.kudde.android.testing.texts
+import dev.kudde.android.testing.unmergedSemanticsNodes
 import dev.kudde.android.ui.agent.AgentRouteRig
 import dev.kudde.android.ui.flows.MachineFlows
 import dev.kudde.android.ui.terminal.TerminalInputView
@@ -49,6 +52,7 @@ class SubAgentPeekTest {
     private var controller: ActivityController<ComponentActivity>? = null
     private val activity get() = controller!!.get()
     private var wasSpaces = false
+    private var inputMode: androidx.compose.ui.input.InputModeManager? = null
 
     @Before
     fun install() {
@@ -180,12 +184,169 @@ class SubAgentPeekTest {
         val opened = rig.ports.opens.single()
 
         // The parent's row goes, and its children's list with it; the child runs on.
-        rig.publish(snapshot(listOf(connected("workstation")), emptyList()))
+        rig.publish(snapshot(listOf(connected("workstation").copy(liveChildren = listOf("t2", "t3"))), emptyList()))
         rig.frames()
         draw()
         assertNull(nodeSaying("Ended."))
         assertFalse("observer kept while the child runs", "detach" in opened.view.calls)
         assertNotNull(nodeSaying("Terminal"))
+    }
+
+    @Test
+    fun givingTheChildAPaneKeepsItsPeekWatching() {
+        showParent()
+        openPeek()
+        val opened = rig.ports.opens.single()
+
+        // The desk gives t2 a pane: it leaves the parent's list but runs on.
+        rig.publish(subAgentSnapshot(subAgents.drop(1), live = listOf("t2", "t3")))
+        rig.frames()
+        opened.paint("after the pane")
+        rig.frames()
+        draw()
+        assertNull(nodeSaying("Ended."))
+        assertFalse("observer kept for a child with a pane", "detach" in opened.view.calls)
+        assertNotNull(nodeSaying("Terminal"))
+        assertEquals(1, rig.ports.opens.size)
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        rig.frames()
+        assertNull("the row left the parent's sheet", nodeSaying("write tests · working"))
+        assertNotNull(nodeSaying("review docs · idle"))
+    }
+
+    @Test
+    fun reconnectingAfterOnlyTheParentEndedKeepsWatching() {
+        showParent()
+        openPeek()
+        val opened = rig.ports.opens.single()
+        loseConnection(opened)
+
+        // Back with a fresh list: the parent is gone, the child still runs.
+        rig.publish(snapshot(listOf(connected("workstation").copy(liveChildren = listOf("t2"))), emptyList()))
+        rig.frames()
+        draw()
+        assertNull(nodeSaying("Ended."))
+        assertFalse("observer kept for a running child", "detach" in opened.view.calls)
+        assertNotNull(nodeSaying("Terminal"))
+    }
+
+    @Test
+    fun reconnectingAfterTheParentAndChildEndedShowsEndedAndStopsRetrying() {
+        showParent()
+        openPeek()
+        val opened = rig.ports.opens.single()
+        loseConnection(opened)
+
+        // Back with a fresh list that has neither.
+        rig.publish(snapshot(listOf(connected("workstation").copy(liveChildren = emptyList())), emptyList()))
+        rig.frames()
+        draw()
+        assertNotNull(nodeSaying("Ended."))
+        assertTrue("retries stop with the observer", "detach" in opened.view.calls)
+        assertEquals(1, rig.ports.opens.size)
+    }
+
+    /** The machine drops while the child is watched: what runs there is unknown, so the peek waits. */
+    private fun loseConnection(opened: dev.kudde.android.ui.agent.FakeAgentPorts.Open) {
+        val away = unreachable("workstation", lastConnected = 0L)
+        rig.publish(subAgentSnapshot().copy(machines = listOf(away)))
+        opened.listener.onState(TermState(TermPhase.Failed("Lost"), 0u, 0u))
+        rig.frames()
+        draw()
+        assertNull(nodeSaying("Ended."))
+        assertFalse("observer kept while the machine is away", "detach" in opened.view.calls)
+    }
+
+    @Test
+    fun aKeyboardStaysInThePeekAndReturnsToItsRowOnClose() {
+        showParent()
+        val peekRow = "write tests · working"
+        var guard = 0
+        useKeyboard()
+        while (focusedLabel() != peekRow && guard++ < 40) key(KeyEvent.KEYCODE_TAB)
+        assertEquals("Tab reaches the child's row", peekRow, focusedLabel())
+        // With only the parent's sheet open, Tab stays in it as well.
+        repeat(6) {
+            key(KeyEvent.KEYCODE_TAB)
+            assertTrue("Tab left the sheet for ${focusedLabel()}", focusedLabel() in setOf(peekRow, "review docs · idle", "Close"))
+        }
+        while (focusedLabel() != peekRow && guard++ < 60) key(KeyEvent.KEYCODE_TAB, shift = true)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertNotNull("Enter opens the peek", nodeSaying("Terminal"))
+        assertEquals(1, rig.ports.opens.size)
+
+        // Every move and Enter with both sheets open: nothing behind the peek may act.
+        val moves = listOf(KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)
+        for (move in moves) {
+            repeat(6) {
+                key(move)
+                key(KeyEvent.KEYCODE_ENTER)
+                key(KeyEvent.KEYCODE_DPAD_CENTER)
+                val what = "${KeyEvent.keyCodeToString(move)} #$it"
+                assertNull("$what opened an agent", rig.home.openKey)
+                assertEquals("$what opened a terminal", 1, rig.ports.opens.size)
+                assertNotNull("$what closed the peek", nodeSaying("Terminal"))
+            }
+        }
+        key(KeyEvent.KEYCODE_TAB, shift = true)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertNull(rig.home.openKey)
+        assertEquals(1, rig.ports.opens.size)
+
+        activity.onBackPressedDispatcher.onBackPressed()
+        rig.frames()
+        assertNull(nodeSaying("Terminal"))
+        assertNotNull("the parent's sheet stayed open", nodeSaying("Sub-agents"))
+        assertEquals("focus returns to the row that opened the peek", peekRow, focusedLabel())
+    }
+
+    @Test
+    fun aKeyboardReturnsToTheSheetWhenItsRowLeftDuringThePeek() {
+        showParent()
+        useKeyboard()
+        val peekRow = "write tests · working"
+        var guard = 0
+        while (focusedLabel() != peekRow && guard++ < 40) key(KeyEvent.KEYCODE_TAB)
+        key(KeyEvent.KEYCODE_ENTER)
+        assertNotNull(nodeSaying("Terminal"))
+
+        // The desk gives the child a pane while it is watched: its row goes.
+        rig.publish(subAgentSnapshot(subAgents.drop(1), live = listOf("t2", "t3")))
+        rig.frames()
+        activity.onBackPressedDispatcher.onBackPressed()
+        rig.frames()
+        assertNull(nodeSaying("Terminal"))
+        assertTrue("focus is back in the sheet, not lost: ${focusedLabel()}", focusedLabel() in setOf("review docs · idle", "Close"))
+    }
+
+    private fun useKeyboard() {
+        // A keyboard is in use: only then do tappable boxes take focus.
+        inputMode!!.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+        composeView().requestFocus()
+        rig.frames()
+    }
+
+    private fun key(code: Int, shift: Boolean = false) {
+        val meta = if (shift) KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON else 0
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val now = SystemClock.uptimeMillis()
+            activity.dispatchKeyEvent(KeyEvent(now, now, action, code, 0, meta))
+        }
+        rig.frames()
+    }
+
+    private fun composeView(): View {
+        fun find(v: View): View? = if (v is androidx.compose.ui.platform.ViewRootForTest) v
+            else (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it)) } }
+        return find(activity.window.decorView)!!
+    }
+
+    /** The first text in the focused node or under it. */
+    private fun focusedLabel(): String? {
+        fun text(n: androidx.compose.ui.semantics.SemanticsNode): String? =
+            n.texts().firstOrNull() ?: n.children.firstNotNullOfOrNull(::text)
+        return unmergedSemanticsNodes().firstOrNull { it.focused() }?.let(::text)
     }
 
     @Test
@@ -251,7 +412,10 @@ class SubAgentPeekTest {
         }
         val flows = MachineFlows(rig.app.hubHost)
         activity.setContent {
-            KuddeTheme(dark = true) { AgentsRoute(rig.app, flows, rig.home, rig.ports) }
+            KuddeTheme(dark = true) {
+                inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+                AgentsRoute(rig.app, flows, rig.home, rig.ports)
+            }
         }
         rig.frames()
         val row = semanticsNodes().single { "website update" in it.texts() }
@@ -318,7 +482,10 @@ internal val subAgents = listOf(
     SubAgent("t3", "t1", "review docs", false),
 )
 
-internal fun subAgentSnapshot(children: List<SubAgent> = subAgents) = snapshot(
-    listOf(connected("workstation")),
+internal fun subAgentSnapshot(
+    children: List<SubAgent> = subAgents,
+    live: List<String> = children.map { it.address },
+) = snapshot(
+    listOf(connected("workstation").copy(liveChildren = live)),
     listOf(row("t1", AgentAttention.WORKING, name = "website update").copy(subAgents = children)),
 )
