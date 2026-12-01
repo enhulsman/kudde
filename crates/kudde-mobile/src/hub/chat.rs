@@ -3028,7 +3028,9 @@ mod tests {
         let b64 = base64::engine::general_purpose::STANDARD.encode(whole);
         let answer = |extra: Value| {
             let mut v = json!({"stdout": b64, "code": 0, "truncated": false});
-            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
             v
         };
         let (got, start) = lookup_answer(kudde_chat::Agent::Codex, &answer(json!({})));
@@ -3036,16 +3038,29 @@ mod tests {
         assert_eq!(start, Some(5));
         for extra in [json!({"truncated": true}), json!({"timed_out": true})] {
             let (got, start) = lookup_answer(kudde_chat::Agent::Codex, &answer(extra.clone()));
-            assert_eq!(got, Some(Lookup::Missed("the lookup was cut short")), "{extra}");
+            assert_eq!(
+                got,
+                Some(Lookup::Missed("the lookup was cut short")),
+                "{extra}"
+            );
             assert_eq!(start, None, "{extra}");
         }
-        assert_eq!(lookup_answer(kudde_chat::Agent::Codex, &json!({})), (None, None));
+        assert_eq!(
+            lookup_answer(kudde_chat::Agent::Codex, &json!({})),
+            (None, None)
+        );
     }
 
     #[test]
     fn the_lookup_asks_the_desk_about_one_agent() {
-        assert_eq!(lookup_argv(kudde_chat::Agent::Claude, 42)[4..], ["42", "claude"]);
-        assert_eq!(lookup_argv(kudde_chat::Agent::Codex, 7)[4..], ["7", "codex"]);
+        assert_eq!(
+            lookup_argv(kudde_chat::Agent::Claude, 42)[4..],
+            ["42", "claude"]
+        );
+        assert_eq!(
+            lookup_argv(kudde_chat::Agent::Codex, 7)[4..],
+            ["7", "codex"]
+        );
     }
 
     #[test]
@@ -3160,14 +3175,17 @@ mod tests {
         .key
         .clone();
         assert_eq!(chat.image(key.clone()).unwrap(), b"copy");
-        std::fs::write(&file, b"file").unwrap();
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nfile").unwrap();
         assert_eq!(
             chat.image(key.clone()).unwrap(),
-            b"file",
+            b"\x89PNG\r\n\x1a\nfile",
             "recreated file wins over a cached copy"
         );
-        std::fs::write(&file, b"new-file").unwrap();
-        assert_eq!(chat.image(key.clone()).unwrap(), b"new-file");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nnew-file").unwrap();
+        assert_eq!(
+            chat.image(key.clone()).unwrap(),
+            b"\x89PNG\r\n\x1a\nnew-file"
+        );
         std::fs::remove_file(&file).unwrap();
         assert_eq!(chat.image(key.clone()).unwrap(), b"copy");
         assert!(!chat.images.lock().unwrap().contains_key(&key));
@@ -3289,14 +3307,17 @@ mod tests {
         .key
         .clone();
         assert_eq!(chat.image(key.clone()).unwrap(), b"copy");
-        std::fs::write(&file, b"file").unwrap();
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nfile").unwrap();
         assert_eq!(
             chat.image(key.clone()).unwrap(),
-            b"file",
+            b"\x89PNG\r\n\x1a\nfile",
             "recreated file wins over a cached copy"
         );
-        std::fs::write(&file, b"new-file").unwrap();
-        assert_eq!(chat.image(key.clone()).unwrap(), b"new-file");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nnew-file").unwrap();
+        assert_eq!(
+            chat.image(key.clone()).unwrap(),
+            b"\x89PNG\r\n\x1a\nnew-file"
+        );
         std::fs::remove_file(&file).unwrap();
         assert_eq!(chat.image(key.clone()).unwrap(), b"copy");
         assert!(!chat.images.lock().unwrap().contains_key(&key));
@@ -3308,8 +3329,11 @@ mod tests {
                 .unwrap(),
             b"copy"
         );
-        std::fs::write(&file, b"current-file").unwrap();
-        assert_eq!(chat.image(key.clone()).unwrap(), b"current-file");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\ncurrent-file").unwrap();
+        assert_eq!(
+            chat.image(key.clone()).unwrap(),
+            b"\x89PNG\r\n\x1a\ncurrent-file"
+        );
         for mode in 1..=8 {
             failure.store(mode, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(chat.image(key.clone()), None, "failed recheck mode {mode}");

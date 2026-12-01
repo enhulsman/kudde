@@ -50,7 +50,9 @@ pub const FILE_MAX: u64 = 8_000_000;
 
 /// `sh -c FILE_SCRIPT sh <path> <held>`: the file's time (modification
 /// second and size) on a line, then its bytes unless that time is `held`;
-/// nothing when it is gone, not a plain file, or over [`FILE_MAX`]. Codex
+/// nothing when it is gone, not a plain file, over [`FILE_MAX`], or not a
+/// PNG, JPEG, GIF or WebP image by its first bytes (checked on the desk, on the
+/// same open file it then sends). Codex
 /// reuses a screenshot's path, so an image is held by path and time.
 /// With a third argument `checked`, confirmed absence prints `missing`;
 /// all other failures exit unsuccessfully. The default keeps the legacy reply.
@@ -67,13 +69,23 @@ if [ "$3" = checked ]; then
   fi
 else
   [ -f "$f" ] && [ -r "$f" ] || exit 0
-  info=$(stat -c %Y -- "$f") || exit 1
 fi
-s=$(wc -c < "$f") || exit 1
+# Review 133: from here on everything reads the one file opened now, so a path
+# swapped after the checks (a rollout put in an image's place) is never sent,
+# and only a file that starts as a PNG, JPEG, GIF or WebP image leaves the desk.
+exec 3< "$f" || exit 1
+g=/proc/$$/fd/3
+[ -f "$g" ] || exit 1
+info=$(stat -L -c %Y "$g") || exit 1
+s=$(wc -c < "$g") || exit 1
 [ "$s" -le 8000000 ] || exit 1
+case $(head -c 12 "$g" | od -An -tx1 | tr -d ' \n') in
+  89504e470d0a1a0a*|ffd8ff*|474946383761*|474946383961*|52494646????????57454250) ;;
+  *) exit 1 ;;
+esac
 t="$info $s"
 printf '%s\n' "$t"
-[ "$t" = "$held" ] || cat "$f"
+[ "$t" = "$held" ] || cat "$g"
 "#;
 
 /// [`FILE_SCRIPT`]'s output: the file's time, and its bytes when they were

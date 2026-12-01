@@ -522,7 +522,7 @@ fn an_image_reference_past_the_line_gives_nothing() {
 
 #[test]
 fn an_image_file_is_read_whole_after_its_time_and_a_missing_one_is_none() {
-    let (bytes, _) = blob(20000, 3);
+    let bytes = png(blob(20000, 3).0);
     let f = temp("i3.png", &bytes);
     let (tag, got) =
         image::file_reply(&run_bytes(image::FILE_SCRIPT, &[f.to_str().unwrap(), ""])).unwrap();
@@ -535,7 +535,7 @@ fn an_image_file_is_read_whole_after_its_time_and_a_missing_one_is_none() {
 
 #[test]
 fn an_image_file_already_held_at_its_time_is_not_sent_again() {
-    let (bytes, _) = blob(20000, 5);
+    let bytes = png(blob(20000, 5).0);
     let f = temp("i4.png", &bytes);
     let p = f.to_str().unwrap();
     let (tag, _) = image::file_reply(&run_bytes(image::FILE_SCRIPT, &[p, ""])).unwrap();
@@ -544,10 +544,56 @@ fn an_image_file_already_held_at_its_time_is_not_sent_again() {
         Some((tag.clone(), None))
     );
     // The same path written again (a Codex screenshot reused): sent again.
-    std::fs::write(&f, b"another image").unwrap();
+    std::fs::write(&f, png(b"another image".to_vec())).unwrap();
     let (again, got) = image::file_reply(&run_bytes(image::FILE_SCRIPT, &[p, &tag])).unwrap();
     assert_ne!(again, tag);
-    assert_eq!(got.as_deref(), Some(&b"another image"[..]));
+    assert_eq!(got, Some(png(b"another image".to_vec())));
+}
+
+/// Bytes behind a PNG signature: the desk sends only what starts like an image.
+fn png(rest: Vec<u8>) -> Vec<u8> {
+    [&b"\x89PNG\r\n\x1a\n"[..], &rest].concat()
+}
+
+// Review 133 (high): a viewed image's path that holds a rollout (or was
+// replaced by one) sent the whole file, session header included.
+#[test]
+fn a_file_that_is_no_image_never_leaves_the_desk() {
+    let rollout =
+        b"{\"type\":\"session_meta\",\"payload\":{\"instructions\":\"SENTINEL\"}}\n".to_vec();
+    for (case, bytes) in [
+        ("rollout", rollout.clone()),
+        ("empty", vec![]),
+        ("short png", b"\x89PN".to_vec()),
+        (
+            "riff not webp",
+            [&b"RIFF\x10\x00\x00\x00WAVE"[..], &rollout].concat(),
+        ),
+    ] {
+        let f = temp(&format!("noimage-{}.png", case.replace(' ', "-")), &bytes);
+        let p = f.to_str().unwrap();
+        for mode in [&[p, ""][..], &[p, "", "checked"][..]] {
+            let out = run_bytes(image::FILE_SCRIPT, mode);
+            assert!(
+                out.is_empty(),
+                "{case} {mode:?}: {}",
+                String::from_utf8_lossy(&out)
+            );
+        }
+    }
+    for (case, head) in [
+        ("png", &b"\x89PNG\r\n\x1a\n"[..]),
+        ("jpeg", &b"\xff\xd8\xff\xe0"[..]),
+        ("gif87", &b"GIF87a"[..]),
+        ("gif89", &b"GIF89a"[..]),
+        ("webp", &b"RIFF\x10\x00\x00\x00WEBPVP8 "[..]),
+    ] {
+        let bytes = [head, &b"rest of the image"[..]].concat();
+        let f = temp(&format!("image-{case}"), &bytes);
+        let (_, got) =
+            image::file_reply(&run_bytes(image::FILE_SCRIPT, &[f.to_str().unwrap(), ""])).unwrap();
+        assert_eq!(got, Some(bytes), "{case}");
+    }
 }
 
 fn run_bytes(script: &str, args: &[&str]) -> Vec<u8> {
