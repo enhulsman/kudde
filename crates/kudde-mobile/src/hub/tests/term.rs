@@ -499,6 +499,65 @@ async fn a_desk_size_event_marks_a_sibling_watch_attaching_until_it_reattaches()
     assert!(!o.cmds.size_unhandled(), "the task took the new size");
 }
 
+// Review 192 (2): the first pass compares with the grid the attach gave, not
+// with the size seen when asking. Asked at 80x24, the desk answers at 120x40,
+// and by then the hub shows 80x24 again: the sibling reattaches at 80x24
+// instead of calling its 120x40 grid handled.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_attach_answered_at_another_size_than_published_reattaches() {
+    let mut rig = rig("term-first-pass");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![sized("t3", 80, 24)]).await;
+    rig.until_state(WS, connected).await;
+    let mut o = open_as(&rig, false, true);
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    let sizes = rig.hub.connection(WS).borrow().clone().unwrap().sizes;
+    let until = |size: (u16, u16)| {
+        let sizes = sizes.clone();
+        async move {
+            while sizes.borrow().get("t3") != Some(&size) {
+                tokio::task::yield_now().await;
+            }
+        }
+    };
+    core.event(1, "size", "t3", json!({"cols": 120, "rows": 40}))
+        .await;
+    until((120, 40)).await;
+    core.event(2, "size", "t3", json!({"cols": 80, "rows": 24}))
+        .await;
+    until((80, 24)).await;
+    let terminal = json!({"address": "t3", "cols": 120, "rows": 40});
+    core.reply_to(&req, json!({"channel": 5, "terminal": terminal}))
+        .await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let f = core.frame().await;
+            if (f.channel, f.kind) == (5, wire::CLOSE) {
+                return;
+            }
+            if f.channel == 0 && f.kind == wire::DATA {
+                let req: Value = serde_json::from_slice(&f.payload).unwrap();
+                let t = json!({"address": "t3", "cols": 120, "rows": 40});
+                core.reply_to(&req, t).await;
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "the 120x40 grid was kept");
+    let params = core.attach(7, (80, 24)).await;
+    assert_eq!(params["observe"], true);
+    core.get((80, 24)).await;
+    let s = o
+        .screen
+        .until_state(|s| s.phase == TermPhase::Watching && s.cols == 80)
+        .await;
+    assert_eq!(s.rows, 24);
+    assert!(!o.cmds.size_unhandled());
+}
+
 // Review 153 F2 and 182 F1: a sibling watch is observe-only even through its
 // exported view. No command takes over, types, clicks, resizes or interrupts,
 // and after a reconnect it attaches as an observer again.

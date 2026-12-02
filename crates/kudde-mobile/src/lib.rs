@@ -624,6 +624,25 @@ struct ListenerSink {
     pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
+#[cfg(feature = "vt")]
+impl TerminalView {
+    /// [`TerminalView::state_pending`]; `between` runs between its two reads,
+    /// so a test can land the task's writes there. The size first, the count
+    /// last: the task counts its Attaching before it marks the size handled,
+    /// so a handled size read here means the count read after includes that
+    /// state, unless the listener already took it (review 192).
+    fn pending_between(&self, between: impl FnOnce()) -> bool {
+        let unhandled = self
+            .term
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(term::Term::size_unhandled);
+        between();
+        unhandled || self.pending.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+}
+
 /// The listener's sink and the count of its states still on their way. One
 /// thread per open terminal keeps the listener's calls in order; a state
 /// counts until `on_state` has returned. None when the thread cannot start.
@@ -963,13 +982,7 @@ impl TerminalView {
     pub fn state_pending(&self) -> bool {
         #[cfg(feature = "vt")]
         {
-            self.pending.load(std::sync::atomic::Ordering::SeqCst) > 0
-                || self
-                    .term
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(term::Term::size_unhandled)
+            self.pending_between(|| {})
         }
         #[cfg(not(feature = "vt"))]
         {
@@ -1105,10 +1118,39 @@ mod tests {
             {
                 std::thread::sleep(Duration::from_millis(5));
             }
+            assert!(
+                sink.tx.send(SinkItem::Interrupt(String::new())).is_err(),
+                "the listener thread ended, in_state={in_state}"
+            );
+            assert!(
+                view.state_pending(),
+                "right after the failure, in_state={in_state}"
+            );
             term::TermSink::state(&sink, attaching.clone());
             term::TermSink::state(&sink, attaching.clone());
             assert!(view.state_pending(), "in_state={in_state}");
         }
+    }
+
+    // Review 192 (2): the swipe's two reads can straddle the task's two
+    // writes (Attaching counted, then the size handled); it still sees one.
+    #[cfg(feature = "vt")]
+    #[tokio::test]
+    async fn a_swipe_reading_across_the_tasks_two_writes_sees_pending() {
+        let (t, mut desk) = term::test_desk::term((80, 24));
+        let view = TerminalView {
+            term: Mutex::new(Some(t)),
+            keys: Mutex::new(keys_row::KeysRow::default()),
+            pending: Arc::default(),
+        };
+        assert!(!view.state_pending());
+        desk.publish((120, 40));
+        let pending = view.pending.clone();
+        let task = || {
+            pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            desk.take();
+        };
+        assert!(view.pending_between(task), "the old grid is not taken");
     }
 
     #[cfg(feature = "vt")]
