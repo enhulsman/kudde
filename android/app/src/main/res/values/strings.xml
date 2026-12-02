@@ -77,6 +77,13 @@
     <string name="machines_theme_detail_system">%1$s in dark mode, %2$s in light mode</string>
     <string name="machines_theme_detail_dark">Always dark: %1$s</string>
     <string name="machines_theme_detail_light">Always light: %1$s</string>
+    <!-- Keys row (key-bar-editor): opens the Keys screen; its second line counts the bar's rows and keys.
+         No "one" form for the keys yet: a bar of only the keyboard key reads "1 row, 1 keys" (owner question). -->
+    <string name="machines_keys">Keys</string>
+    <plurals name="machines_keys_detail">
+        <item quantity="one">%1$d row, %2$d keys</item>
+        <item quantity="other">%1$d rows, %2$d keys</item>
+    </plurals>
     <!-- Stay connected: a row that toggles in place; the second line says whether its notification shows. -->
     <string name="machines_stay_connected">Stay connected</string>
     <string name="machines_stay_connected_off">Keeps the connection open in the background</string>
@@ -265,6 +272,51 @@
     <string name="key_arrows">Arrows</string>
     <string name="key_text">%1$s. Types %2$s</string>
     <string name="key_text_enter">%1$s. Types %2$s, then Enter</string>
+    <!-- The Keys screen (key-bar-editor design D6 and "Texts"). -->
+    <string name="keys_title">Keys</string>
+    <string name="keys_row_header">Row %d</string>
+    <string name="keys_row_places">%d of 9 places</string>
+    <string name="keys_new_row">Drag a key here to start a new row.</string>
+    <string name="keys_move_up">Move up</string>
+    <string name="keys_move_down">Move down</string>
+    <string name="keys_move_to_row">Move to row %d</string>
+    <string name="keys_move_new_row">Move to a new row</string>
+    <string name="keys_remove">Remove</string>
+    <string name="keys_edit">Edit</string>
+    <string name="keys_keyboard_stays">The keyboard key stays. It is the only way to open the keyboard.</string>
+    <string name="keys_full">The bar is full. Remove a key first.</string>
+    <string name="keys_add">Add a key</string>
+    <string name="keys_group_keys">Keys</string>
+    <string name="keys_group_function">Function keys</string>
+    <string name="keys_group_text">Your text keys</string>
+    <string name="keys_ctrl_letter">Ctrl + letter</string>
+    <string name="keys_new_text">New text key</string>
+    <string name="keys_text_limit">24 text keys is the most</string>
+    <!-- Words beside a listed key where they differ from its spoken name. -->
+    <string name="keys_word_esc">Escape</string>
+    <string name="keys_word_arrows">Arrows, one key you drag</string>
+    <string name="keys_letter">Letter</string>
+    <string name="keys_add_button">Add</string>
+    <string name="keys_already">Already in the bar</string>
+    <string name="keys_text_title">Text key</string>
+    <string name="keys_label">Label</string>
+    <string name="keys_text_to_type">Text to type</string>
+    <string name="keys_press_enter">Press Enter after</string>
+    <string name="keys_save">Save</string>
+    <string name="keys_delete">Delete</string>
+    <string name="keys_plain_text_note">Kept on this phone as plain text. Not for passwords.</string>
+    <string name="keys_error_label">Give the key a label</string>
+    <string name="keys_error_label_long">Up to 6 characters</string>
+    <string name="keys_error_text">Give the key some text</string>
+    <string name="keys_error_one_line">One line only</string>
+    <string name="keys_delete_title">Delete the key \"%s\"?</string>
+    <string name="keys_delete_body">Its text is not kept.</string>
+    <string name="keys_reset">Reset to the standard keys</string>
+    <string name="keys_reset_title">Reset the keys?</string>
+    <string name="keys_reset_body">The bar goes back to the standard two rows. Your text keys are kept.</string>
+    <string name="keys_reset_button">Reset</string>
+    <string name="keys_row_spoken">%1$s. Row %2$d, key %3$d of %4$d</string>
+    <string name="keys_moved_spoken">Row %1$d, key %2$d of %3$d</string>
     <!-- The compose sheet (render 5). %1$s is the agent's name. -->
     <string name="compose_title">Compose</string>
     <string name="compose_to">to %1$s</string>

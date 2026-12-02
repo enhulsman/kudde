@@ -988,6 +988,10 @@ private val keyTaps = mapOf(
     "del" to KeyTap("del", RowKeyTap.Delete, R.string.key_delete),
 )
 
+/** What a key shows in the bar: a text key's label, `^R` for ctrl + letter, else its fixed label ("pgup", "f5"). */
+internal fun keyLabel(id: String, text: TextKey?): String =
+    text?.label ?: keyTaps[id]?.label ?: if (id.startsWith("ctrl:")) "^${id.last().uppercase()}" else id
+
 internal fun spokenKey(id: String, text: TextKey?, res: Resources): String {
     keyTaps[id]?.let { return res.getString(it.name) }
     return when {
@@ -1003,6 +1007,30 @@ internal fun spokenKey(id: String, text: TextKey?, res: Resources): String {
     }
 }
 
+/**
+ * The keys row as a picture (the Keys screen's preview, key-bar-editor design
+ * D6): drawn by the terminal's own [KeysRow] at the terminal's size, with no
+ * touch handling and nothing a screen reader reads.
+ */
+@Composable
+internal fun KeyBarPreview(bar: KeyBar, modifier: Modifier = Modifier) {
+    val c = KuddeTheme.colors
+    Box(modifier.fillMaxWidth().clearAndSetSemantics {}) {
+        KeysRow(
+            bar = bar,
+            armed = uniffi.kudde_mobile.Armed(ctrl = false, alt = false),
+            onTap = {}, onText = {}, onInterrupt = {}, onCompose = {}, onKeyboard = {},
+            arrows = {
+                Box(
+                    Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(KuddeRadius.key)).background(c.raised),
+                    contentAlignment = Alignment.Center,
+                ) { LineIconImage(LineIcon.Arrows, c.fg, 18.dp) }
+            },
+            interactive = false,
+        )
+    }
+}
+
 @Composable
 private fun KeysRow(
     bar: KeyBar,
@@ -1013,6 +1041,8 @@ private fun KeysRow(
     onInterrupt: () -> Unit,
     onCompose: () -> Unit,
     onKeyboard: () -> Unit,
+    /** False for the Keys screen's preview: the keys take no touch. */
+    interactive: Boolean = true,
 ) {
     val c = KuddeTheme.colors
     val view = LocalView.current
@@ -1023,11 +1053,13 @@ private fun KeysRow(
                 for (id in line) {
                     val text = bar.text(id)
                     when {
-                        id == KeyBar.KEYBOARD -> IconKey(LineIcon.Keyboard, R.string.key_keyboard, outlined = false, onClick = onKeyboard)
-                        id == "compose" -> IconKey(LineIcon.Pen, R.string.key_compose, outlined = true, onClick = onCompose)
+                        id == KeyBar.KEYBOARD -> IconKey(LineIcon.Keyboard, R.string.key_keyboard, outlined = false,
+                            onClick = onKeyboard, interactive = interactive)
+                        id == "compose" -> IconKey(LineIcon.Pen, R.string.key_compose, outlined = true,
+                            onClick = onCompose, interactive = interactive)
                         id == "arrows" -> arrows()
                         text != null -> Key(text.label, spokenKey(id, text, res), false,
-                            onClick = { onText(text) }, places = KeyBar.places(id))
+                            onClick = { onText(text) }, places = KeyBar.places(id), interactive = interactive)
                         else -> {
                             val known = keyTaps[id]
                             val ctrl = id.startsWith("ctrl:")
@@ -1043,7 +1075,8 @@ private fun KeysRow(
                             } else {
                                 null
                             }
-                            Key(label, spokenKey(id, null, res), latched, onClick = { onTap(tap) }, onLongClick = hold)
+                            Key(label, spokenKey(id, null, res), latched, onClick = { onTap(tap) }, onLongClick = hold,
+                                interactive = interactive)
                         }
                     }
                 }
@@ -1074,6 +1107,7 @@ private fun androidx.compose.foundation.layout.RowScope.Key(
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     places: Int = 1,
+    interactive: Boolean = true,
 ) {
     val c = KuddeTheme.colors
     Box(
@@ -1082,7 +1116,7 @@ private fun androidx.compose.foundation.layout.RowScope.Key(
             .height(40.dp)
             .clip(RoundedCornerShape(KuddeRadius.key))
             .background(if (latched) c.solid else c.raised)
-            .combinedClickableCompat(onClick, onLongClick)
+            .then(if (interactive) Modifier.combinedClickableCompat(onClick, onLongClick) else Modifier)
             .semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
     ) {
@@ -1105,6 +1139,7 @@ private fun androidx.compose.foundation.layout.RowScope.Key(
 private fun androidx.compose.foundation.layout.RowScope.IconKey(
     icon: LineIcon, description: Int, outlined: Boolean,
     onClick: () -> Unit,
+    interactive: Boolean = true,
 ) {
     val c = KuddeTheme.colors
     val shape = RoundedCornerShape(KuddeRadius.key)
@@ -1115,7 +1150,7 @@ private fun androidx.compose.foundation.layout.RowScope.IconKey(
             .height(40.dp)
             .clip(shape)
             .then(if (outlined) Modifier.border(KuddeBorder.thin, c.input, shape) else Modifier.background(c.raised))
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(if (interactive) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
     ) {

@@ -23,6 +23,8 @@ import dev.kudde.android.ui.agents.row
 import dev.kudde.android.ui.agents.snapshot
 import dev.kudde.android.ui.terminal.FakeTerminalView
 import dev.kudde.android.ui.keys.KeyBar
+import dev.kudde.android.ui.keys.KeysScreen
+import dev.kudde.android.ui.keys.keyRowSpoken
 import dev.kudde.android.ui.terminal.spokenKey
 import dev.kudde.android.ui.terminal.SessionFixture
 import dev.kudde.android.ui.terminal.TerminalActions
@@ -83,6 +85,24 @@ class ReadOnceTest {
                 assertEquals("\"$name\" also reads its label", emptyList<String>(), node!!.texts)
             }
         }
+    }
+
+    // key-bar spec, "With a screen reader": a key row of the Keys screen reads its name and place once,
+    // never its label or words after it.
+    @Test
+    fun aKeyRowOnTheKeysScreenIsReadOnce() {
+        val bar = KeyBar.standard.remove("tilde")!!.remove("pipe")!!
+        val nodes = mergedNodes { KeysScreen(bar, onChange = {}, onBack = {}) }
+        val rows = nodes.filter { node -> node.descriptions.any { ". Row " in it } }
+        assertTrue("no key rows read", rows.size >= 9)
+        for (row in rows) {
+            assertEquals("${row.descriptions} reads more than once", 1, row.descriptions.size)
+            assertEquals("${row.descriptions} also reads ${row.texts}", emptyList<String>(), row.texts)
+            assertEquals(1, nodes.count { it.descriptions == row.descriptions })
+        }
+        val escape = keyRowSpoken("esc", bar, res)
+        assertEquals("Escape. Row 1, key 1 of 8", escape)
+        assertTrue(nodes.any { it.descriptions == listOf(escape) })
     }
 
     @Test

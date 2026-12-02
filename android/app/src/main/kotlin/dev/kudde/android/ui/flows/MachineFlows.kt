@@ -52,6 +52,9 @@ enum class Screen {
 
     /** Appearance and the theme chosen for each mode. */
     Theme,
+
+    /** The terminal's key bar: arrange, add, remove and reset its keys (key-bar-editor). */
+    Keys,
 }
 
 /**
@@ -147,6 +150,7 @@ class MachineFlows(
         },
         onPhoneKey = { show(Screen.KeyCommand, null) },
         onTheme = { show(Screen.Theme, null) },
+        onKeys = { show(Screen.Keys, null) },
         onAddMachine = ::openAddMachine,
         onRemove = ::askRemove,
         onConfirmRemove = ::remove,

@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.paneTitle
@@ -179,18 +180,26 @@ fun DialogButtons(content: @Composable () -> Unit) {
 
 /**
  * A `.btn` sized to its label: outlined, or [solid] (solid background,
- * solidFg, 500), 44 dp high, radius 12.
+ * solidFg, 500), 44 dp high, radius 12. One not [enabled] is drawn at half
+ * strength, takes no tap, and screen readers hear it as unavailable.
  */
 @Composable
-fun DialogButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, solid: Boolean = false) {
+fun DialogButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    solid: Boolean = false,
+    enabled: Boolean = true,
+) {
     val c = KuddeTheme.colors
     val shape = RoundedCornerShape(KuddeRadius.button)
     Box(
         modifier
             .heightIn(min = 44.dp)
+            .then(if (enabled) Modifier else Modifier.alpha(0.5f))
             .clip(shape)
             .then(if (solid) Modifier.background(c.solid) else Modifier.border(KuddeBorder.thin, c.input, shape))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 18.dp),
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
