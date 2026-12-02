@@ -11,6 +11,10 @@ import org.junit.runner.RunWith
 import uniffi.kudde_mobile.ChatCall
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
+import uniffi.kudde_mobile.ChatWindow
+import uniffi.kudde_mobile.UsageNote
+import java.time.ZoneId
+import java.util.Locale
 
 // The chat's own state: sheets follow their row by key, refusal and gauge
 // texts (spec "The tool sheet shows each call", "Sending goes only to the
@@ -118,6 +122,98 @@ class ChatStateTest {
         assertEquals("900", gaugeLabel(900u, null, null))
         assertNull("no token count yet", gaugeLabel(null, null, null))
         assertNull(gaugeDetail(null, null))
+    }
+
+    // Usage gauge, task 4.1 (spec "The usage sheet shows the context and the
+    // plan limits", "Old limit readings are marked", "The gauge and the sheet
+    // can be heard and reached").
+    private val utc = ZoneId.of("UTC")
+    private fun at(day: Int, h: Int, m: Int): Long = java.time.ZonedDateTime.of(2026, 12, day, h, m, 0, 0, utc).toEpochSecond()
+
+    @Test
+    fun theRingIsSpokenWithItsShareOrItsTokens() {
+        assertEquals("Context, 47% used", gaugeSpoken(223_000u, 475_000u, 47u))
+        assertEquals("Context, 283k tokens used", gaugeSpoken(283_000u, null, null))
+        assertEquals("Context, 115% used", gaugeSpoken(230_000u, 200_000u, 115u))
+        assertNull("nothing without tokens", gaugeSpoken(null, null, null))
+        assertNull(gaugeSpoken(null, 475_000u, 47u))
+    }
+
+    @Test
+    fun tokensReadInThousandsAndMillions() {
+        assertEquals("900", tokens(900u))
+        assertEquals("223k", tokens(223_000u))
+        assertEquals("1M", tokens(1_000_000u))
+        assertEquals("1.5M", tokens(1_500_000u))
+        assertEquals("rounded to the nearest thousand", "284k", tokens(283_600u))
+        assertEquals("never 1000k", "1M", tokens(999_700u))
+    }
+
+    @Test
+    fun windowsAreNamedFromTheirLength() {
+        assertEquals("5 hours", windowName(300u))
+        assertEquals("Week", windowName(10_080u))
+        assertEquals("2 hours", windowName(120u))
+        assertEquals("2 days", windowName(2_880u))
+        assertEquals("Window", windowName(null))
+    }
+
+    @Test
+    fun aResetReadsTodayOrWithItsDay() {
+        val now = at(1, 9, 0) // a Tuesday
+        assertEquals("Resets 15:00", resetLine(at(1, 15, 0), now, utc, true, Locale.US))
+        assertEquals("Resets Tue 07:00", resetLine(at(8, 7, 0), now, utc, true, Locale.US))
+        assertEquals("Resets 3:00 PM", resetLine(at(1, 15, 0), now, utc, false, Locale.US))
+        assertEquals("Resets Tue 7:00 AM", resetLine(at(8, 7, 0), now, utc, false, Locale.US))
+    }
+
+    @Test
+    fun anOldReadingIsMarkedAfterFifteenMinutes() {
+        assertNull("14 minutes", asOfLine(at(1, 14, 2), at(1, 14, 16), utc, true, Locale.US))
+        assertNull("exactly 15", asOfLine(at(1, 14, 2), at(1, 14, 17), utc, true, Locale.US))
+        assertEquals("As of 14:02", asOfLine(at(1, 14, 2), at(1, 14, 18), utc, true, Locale.US))
+        assertEquals("As of 2:02 PM", asOfLine(at(1, 14, 2), at(1, 15, 30), utc, false, Locale.US))
+        assertEquals("another day", "As of Tue 14:02", asOfLine(at(1, 14, 2), at(2, 9, 0), utc, true, Locale.US))
+    }
+
+    @Test
+    fun aPassedResetSaysSoWithoutAShare() {
+        assertEquals("Reset at 15:00, no reading since", resetPassedLine(at(1, 15, 0), utc, true, Locale.US))
+        assertEquals("Reset at 3:00 PM, no reading since", resetPassedLine(at(1, 15, 0), utc, false, Locale.US))
+    }
+
+    @Test
+    fun aWindowRowIsHeardAsOneLine() {
+        val now = at(1, 9, 0)
+        val w = ChatWindow(300u, 41.0, at(1, 15, 0))
+        assertEquals("5 hours, 41% used, resets at 15:00", windowSpoken(w, "5 hours", now, utc, true, Locale.US))
+        val later = ChatWindow(10_080u, 6.0, at(8, 7, 0))
+        assertEquals("Week, 6% used, resets at Tue 07:00", windowSpoken(later, "Week", now, utc, true, Locale.US))
+        val none = ChatWindow(300u, 41.4, null)
+        assertEquals("no reset, no reset words", "5 hours, 41% used", windowSpoken(none, "5 hours", now, utc, true, Locale.US))
+        val passed = ChatWindow(300u, 92.0, at(1, 15, 0))
+        assertEquals("5 hours, reset at 15:00, no reading since", windowSpoken(passed, "5 hours", at(1, 15, 20), utc, true, Locale.US))
+    }
+
+    @Test
+    fun aWindowShareIsRoundedToWholePercents() {
+        assertEquals("41% used", windowShare(41.0))
+        assertEquals("6% used", windowShare(6.0))
+        assertEquals("42% used", windowShare(41.6))
+    }
+
+    @Test
+    fun eachUsageNoteHasItsText() {
+        assertEquals("Codex has not reported its limits yet.", usageNoteText(UsageNote.CODEX_NOT_YET))
+        assertEquals(
+            "Claude Code shares its limits only with its status line. Run kudde-push usage on at the machine to see them here.",
+            usageNoteText(UsageNote.SENSOR_OFF),
+        )
+        assertEquals("This Claude Code does not report its limits to its status line.", usageNoteText(UsageNote.SENSOR_NO_LIMITS))
+        assertEquals(
+            "No reading yet. It comes when Claude Code draws its status line, unless this project sets its own.",
+            usageNoteText(UsageNote.SENSOR_NO_READING),
+        )
     }
 
     @Test

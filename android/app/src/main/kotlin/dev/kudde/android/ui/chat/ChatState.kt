@@ -10,6 +10,13 @@ import uniffi.kudde_mobile.ChatCall
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
+import uniffi.kudde_mobile.ChatWindow
+import uniffi.kudde_mobile.UsageNote
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /** An image open full screen: the row it belongs to (its swipe set) and the image. */
 data class Viewer(val row: String, val image: String)
@@ -211,7 +218,73 @@ fun trimsChats(level: Int): Boolean =
 fun sheetCalls(rows: List<ChatRow>, key: String?): List<ChatCall>? =
     key?.let { k -> rows.firstOrNull { it.key == k }?.calls?.takeIf { it.isNotEmpty() } }
 
-private fun tokens(n: ULong): String = if (n < 1000u) "$n" else "${(n + 500u) / 1000u}k"
+/** Token counts: "900", "223k" (nearest thousand), "1M", "1.5M". */
+internal fun tokens(n: ULong): String {
+    if (n < 1000u) return "$n"
+    val k = (n + 500u) / 1000u
+    if (k < 1000u) return "${k}k"
+    val tenths = (n.toLong() + 50_000L) / 100_000L
+    return if (tenths % 10L == 0L) "${tenths / 10L}M" else "${tenths / 10L}.${tenths % 10L}M"
+}
+
+/** The ring's spoken value: "Context, 47% used", "Context, 283k tokens used"; null without tokens. */
+fun gaugeSpoken(used: ULong?, window: ULong?, percent: UInt?): String? = when {
+    used == null -> null
+    window != null && percent != null -> "Context, $percent% used"
+    else -> "Context, ${tokens(used)} tokens used"
+}
+
+/** A window's name from its length: "5 hours", "Week", "<n> hours" below a day, "<n> days" from a day; "Window" without a length. */
+fun windowName(minutes: UInt?): String = when {
+    minutes == null -> "Window"
+    minutes == 300u -> "5 hours"
+    minutes == 10_080u -> "Week"
+    minutes < 1_440u -> "${maxOf(1u, minutes / 60u)} hours"
+    else -> "${minutes / 1_440u} days"
+}
+
+/** A window's share: "41% used", rounded to whole percents. */
+fun windowShare(usedPercent: Double): String = "${usedPercent.roundToInt()}% used"
+
+private fun clock(at: Long, zone: ZoneId, is24h: Boolean, locale: Locale): String =
+    DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a", locale).format(Instant.ofEpochSecond(at).atZone(zone))
+
+/** "<time>" on the day of [now], "<day> <time>" on another. */
+private fun dayClock(at: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale): String {
+    val time = clock(at, zone, is24h, locale)
+    val sameDay = Instant.ofEpochSecond(at).atZone(zone).toLocalDate() == Instant.ofEpochSecond(now).atZone(zone).toLocalDate()
+    return if (sameDay) time else "${DateTimeFormatter.ofPattern("EEE", locale).format(Instant.ofEpochSecond(at).atZone(zone))} $time"
+}
+
+/** "Resets 15:00" today, "Resets Tue 07:00" on a later day. */
+fun resetLine(resetsAt: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String =
+    "Resets ${dayClock(resetsAt, now, zone, is24h, locale)}"
+
+/** A reading older than 15 minutes: "As of 14:02" ("As of Tue 14:02" on another day); null while fresh. */
+fun asOfLine(at: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String? =
+    if (now - at <= 15 * 60) null else "As of ${dayClock(at, now, zone, is24h, locale)}"
+
+/** A window whose reset has passed: "Reset at 15:00, no reading since". */
+fun resetPassedLine(resetsAt: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String =
+    "Reset at ${clock(resetsAt, zone, is24h, locale)}, no reading since"
+
+/** A window row heard as one line: "5 hours, 41% used, resets at 15:00". */
+fun windowSpoken(w: ChatWindow, name: String, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String {
+    val reset = w.resetsAt
+    return when {
+        reset == null -> "$name, ${windowShare(w.usedPercent)}"
+        reset <= now -> "$name, ${resetPassedLine(reset, zone, is24h, locale).replaceFirstChar { it.lowercase() }}"
+        else -> "$name, ${windowShare(w.usedPercent)}, resets at ${dayClock(reset, now, zone, is24h, locale)}"
+    }
+}
+
+/** Why the sheet has no limits to show. */
+fun usageNoteText(note: UsageNote): String = when (note) {
+    UsageNote.CODEX_NOT_YET -> "Codex has not reported its limits yet."
+    UsageNote.SENSOR_OFF -> "Claude Code shares its limits only with its status line. Run kudde-push usage on at the machine to see them here."
+    UsageNote.SENSOR_NO_LIMITS -> "This Claude Code does not report its limits to its status line."
+    UsageNote.SENSOR_NO_READING -> "No reading yet. It comes when Claude Code draws its status line, unless this project sets its own."
+}
 
 /** The title bar's gauge (design D8): Codex's share of its window, Claude Code's tokens. */
 fun gaugeLabel(used: ULong?, window: ULong?, percent: UInt?): String? = when {
