@@ -176,6 +176,35 @@ class TerminalTouchTest {
         assertTrue("calls: ${view.calls}", view.calls.none { it.startsWith("click") })
     }
 
+    /** A complete phone-sized frame: the first one replaces the desk seed. */
+    private fun phoneFrame() = frameOf(53, 40, (0 until 40).associateWith { if (it == 0) cellsOf("phone row") else emptyList() })
+
+    // Review 153 F3: the press lands on the desk seed, then the phone's first complete frame
+    // replaces it before the lift. The gesture began on desk content, so it still clicks nothing.
+    @Test
+    fun aTapThatStartsOnTheDeskSeedClicksNothingWhenThePhoneFrameArrivesBeforeTheLift() {
+        val (view, _, session) = open(TermPhase.Typing, 53, 40, typing = true, seed = true)
+        val down = SystemClock.uptimeMillis()
+        send(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, midX, midY, 0))
+        session.listener.onFrame(phoneFrame())
+        idle()
+        assertFalse(session.showingWatchedFrame)
+        send(MotionEvent.obtain(down, down + 40, MotionEvent.ACTION_UP, midX, midY, 0))
+        assertTrue("calls: ${view.calls}", view.calls.none { it.startsWith("click") })
+    }
+
+    // The latch is per gesture: once the phone frame shows, the next tap clicks its cell.
+    @Test
+    fun aTapAfterThePhoneFrameReplacedTheSeedClicks() {
+        val (view, _, session) = open(TermPhase.Typing, 53, 40, typing = true, seed = true)
+        tap(midX, midY)
+        session.listener.onFrame(phoneFrame())
+        idle()
+        assertFalse(session.showingWatchedFrame)
+        tap(midX, midY)
+        assertEquals("calls: ${view.calls}", 1, view.calls.count { it.startsWith("click") })
+    }
+
     @Test
     fun aDragDownWhileWatchingScrollsBackInHistory() {
         val (view, _, _) = open(TermPhase.Watching, 96, 44, typing = false)
