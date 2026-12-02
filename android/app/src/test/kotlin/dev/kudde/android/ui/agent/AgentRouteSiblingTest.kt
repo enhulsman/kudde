@@ -27,6 +27,7 @@ import uniffi.kudde_mobile.DeskTabView
 import uniffi.kudde_mobile.HubInterface
 import uniffi.kudde_mobile.TermPhase
 import uniffi.kudde_mobile.TermState
+import uniffi.kudde_mobile.TerminalListener
 
 @RunWith(KuddeTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -151,6 +152,35 @@ class AgentRouteSiblingTest {
             assertEquals(it.rig.key, it.rig.home.openKey)
             assertEquals(calls, shown.view.calls)
             assertTrue(watch.view.calls.isEmpty())
+        } finally {
+            hub.set(hubHost, original)
+        }
+    }
+
+    // Review 148 MED 2: a sibling reaches the hub as an observer (watchTerminal), so only
+    // siblings, never the shown pane, report "Attaching" while a desk resize reattaches.
+    @Test fun hubPortsWatchSiblingsAsObserversNotAsOpenTerminals() = AgentRouteScenario().use {
+        val calls = mutableListOf<String>()
+        val hubHost = it.rig.app.hubHost
+        val hub = hubHost.javaClass.getDeclaredField("hub").apply { isAccessible = true }
+        val original = hub.get(hubHost)
+        val type = HubInterface::class.java
+        val recordingHub = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { proxy, method, args ->
+            when (method.name) {
+                "equals" -> proxy === args[0]
+                "hashCode" -> System.identityHashCode(proxy)
+                else -> { calls += "${method.name} ${args?.take(2)}"; null }
+            }
+        }
+        hub.set(hubHost, recordingHub)
+        try {
+            val listener = object : TerminalListener {
+                override fun onFrame(frame: ByteArray) {}
+                override fun onState(state: TermState) {}
+                override fun onInterrupt(report: String) {}
+            }
+            assertNull(HubPorts(it.rig.app).watchTerminal(next, listener))
+            assertEquals(listOf("watchTerminal [workstation, t2]"), calls)
         } finally {
             hub.set(hubHost, original)
         }

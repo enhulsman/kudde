@@ -210,13 +210,32 @@ fn open_themed(rig: &Rig, lead: bool, theme: Option<(u32, u32, Vec<u32>)>) -> Op
 }
 
 fn open_at(rig: &Rig, address: &str, lead: bool, theme: Option<(u32, u32, Vec<u32>)>) -> Open {
+    open_full(rig, address, lead, false, theme)
+}
+
+/// `observer`: a sibling watch of another pane in the open tab.
+fn open_as(rig: &Rig, lead: bool, observer: bool) -> Open {
+    open_full(rig, "t3", lead, observer, None)
+}
+
+fn open_full(
+    rig: &Rig,
+    address: &str,
+    lead: bool,
+    observer: bool,
+    theme: Option<(u32, u32, Vec<u32>)>,
+) -> Open {
     let (tx, rx) = mpsc::unbounded_channel();
     let cmds = term::spawn(
         &rig.hub,
         WS,
         address,
         PHONE,
-        lead,
+        match (lead, observer) {
+            (_, true) => term::Role::Sibling,
+            (true, false) => term::Role::Lead,
+            (false, false) => term::Role::Watch,
+        },
         Arc::new(Sink(tx)),
         Arc::default(),
         theme.map(|(fg, bg, ansi)| crate::TerminalTheme { fg, bg, ansi }),
@@ -238,13 +257,17 @@ fn open_at(rig: &Rig, address: &str, lead: bool, theme: Option<(u32, u32, Vec<u3
 
 /// Connected, the terminal open and watched at 80x24 on channel 5.
 async fn watching(name: &str) -> (Rig, Core, Open) {
+    watching_as(name, false).await
+}
+
+async fn watching_as(name: &str, observer: bool) -> (Rig, Core, Open) {
     let mut rig = rig(name);
     rig.add_trusted(WS, WS_KEY);
     rig.hub.resume();
     let mut core = rig.core().await;
     core.connect("0.1.15", vec![sized("t3", 80, 24)]).await;
     rig.until_state(WS, connected).await;
-    let mut o = open(&rig);
+    let mut o = open_as(&rig, false, observer);
     let params = core.attach(5, (80, 24)).await;
     assert_eq!(params["observe"], true);
     assert_eq!(params["history"], 2000);
@@ -416,16 +439,48 @@ async fn without_bracketed_paste_a_paste_with_a_line_break_types_nothing() {
 }
 
 // "Desk resizes mid-stream" and "Back at the desk": a size event that is not
-// the phone's own discards the VT and attaches afresh as a watcher.
+// the phone's own discards the VT and attaches afresh as a watcher. The shown
+// pane keeps its lifecycle (live-sibling-panes): it stays Watching through
+// the reattach, with no "Attaching" in between.
 #[tokio::test(start_paused = true)]
 async fn a_desk_size_event_reattaches_into_a_fresh_vt() {
     let (_rig, mut core, mut o) = watching("term-size").await;
+    let mark = o.screen.states.len();
     core.event(1, "size", "t3", json!({"cols": 120, "rows": 40}))
         .await;
     let close = core.frame().await;
     assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
-    // While the new reply is still pending, the listener must already know
-    // that the previous grid can no longer be used to seed a swipe.
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    assert_eq!(req["params"]["observe"], true);
+    let terminal = json!({"address": "t3", "cols": 120, "rows": 40});
+    core.reply_to(&req, json!({"channel": 7, "terminal": terminal}))
+        .await;
+    core.get((120, 40)).await;
+    let s = o
+        .screen
+        .until_state(|s| s.phase == TermPhase::Watching && s.cols == 120)
+        .await;
+    assert_eq!(s.rows, 40);
+    let between: Vec<_> = o.screen.states[mark..].iter().map(|s| &s.phase).collect();
+    assert!(
+        !between.contains(&&TermPhase::Attaching),
+        "the shown pane left Watching on a desk resize: {between:?}"
+    );
+    core.send(7, wire::DATA, b"wider").await;
+    o.screen.until_text("wider").await;
+    assert!(!o.screen.text().contains("desk paint"));
+}
+
+// A sibling watch: while the new attach is still pending after a desk resize,
+// the listener already knows the previous grid can no longer seed a swipe.
+#[tokio::test(start_paused = true)]
+async fn a_desk_size_event_marks_a_sibling_watch_attaching_until_it_reattaches() {
+    let (_rig, mut core, mut o) = watching_as("term-size-sibling", true).await;
+    core.event(1, "size", "t3", json!({"cols": 120, "rows": 40}))
+        .await;
+    let close = core.frame().await;
+    assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
     let req = core.request().await;
     assert_eq!(req["method"], "terminal.attach");
     assert_eq!(req["params"]["observe"], true);
@@ -440,9 +495,6 @@ async fn a_desk_size_event_reattaches_into_a_fresh_vt() {
         .until_state(|s| s.phase == TermPhase::Watching && s.cols == 120)
         .await;
     assert_eq!(s.rows, 40);
-    core.send(7, wire::DATA, b"wider").await;
-    o.screen.until_text("wider").await;
-    assert!(!o.screen.text().contains("desk paint"));
 }
 
 // Hiding the keyboard while typing: RESIZE on the attach, the VT follows,
@@ -556,7 +608,7 @@ async fn releasing_a_pending_observer_closes_its_late_stream_once() {
         WS,
         "t4",
         (1, 1),
-        false,
+        term::Role::Sibling,
         Arc::new(Sink(tx)),
         Arc::default(),
     );

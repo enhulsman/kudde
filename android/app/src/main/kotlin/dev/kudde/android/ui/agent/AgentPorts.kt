@@ -23,14 +23,12 @@ import uniffi.kudde_mobile.TerminalViewInterface
 /** The native objects and monotonic time used by one visit to an agent. */
 interface AgentPorts {
     fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface?
-    /** A desk-sized observer exposing only its release operation to the owner. */
-    fun watchTerminal(key: AgentKey, listener: TerminalListener): AutoCloseable? {
-        val view = openTerminal(key, 1u, 1u, false, listener, null) ?: return null
-        return AutoCloseable {
-            view.detach()
-            (view as? AutoCloseable)?.close()
-        }
-    }
+    /**
+     * A desk-sized sibling observer exposing only its release operation to the owner. The hub
+     * opens it as an observer (watchTerminal), so a desk resize marks only siblings Attaching.
+     */
+    fun watchTerminal(key: AgentKey, listener: TerminalListener): AutoCloseable? =
+        openTerminal(key, 1u, 1u, false, listener, null)?.releaseOnly()
 
     fun openChat(key: AgentKey): ChatInterface?
     fun openChanges(key: AgentKey): ChangesInterface?
@@ -69,6 +67,9 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
     override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface? =
         app.hubHost.hub?.openTerminal(key.machine, key.address, cols, rows, lead, listener, theme)
 
+    override fun watchTerminal(key: AgentKey, listener: TerminalListener): AutoCloseable? =
+        app.hubHost.hub?.watchTerminal(key.machine, key.address, listener)?.releaseOnly()
+
     override fun openChat(key: AgentKey): ChatInterface? =
         app.hubHost.hub?.openChat(key.machine, key.address)
 
@@ -93,4 +94,10 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
     }
 
     override fun now(): Long = SystemClock.uptimeMillis()
+}
+
+/** Detaches and frees the view on close; nothing else of it reaches the owner. */
+private fun TerminalViewInterface.releaseOnly(): AutoCloseable = AutoCloseable {
+    detach()
+    (this as? AutoCloseable)?.close()
 }

@@ -143,6 +143,17 @@ pub(crate) trait TermSink: Send + Sync + 'static {
     fn interrupted(&self, report: String);
 }
 
+/// How a terminal is opened.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Role {
+    /// The shown pane, opened (and reopened after a reconnect) at the phone's size.
+    Lead,
+    /// The shown pane, watching at the desk's size until the person types.
+    Watch,
+    /// A sibling watch of another pane in the open tab (live-sibling-panes).
+    Sibling,
+}
+
 /// Opens `address` on `machine`. The terminal stays open until the returned
 /// handle is dropped.
 #[allow(clippy::too_many_arguments)]
@@ -151,7 +162,7 @@ pub(crate) fn spawn(
     machine: &str,
     address: &str,
     phone: (u16, u16),
-    lead: bool,
+    role: Role,
     sink: Arc<dyn TermSink>,
     bracketed: Arc<AtomicBool>,
     theme: Option<crate::TerminalTheme>,
@@ -167,7 +178,8 @@ pub(crate) fn spawn(
         address: address.into(),
         live: live.clone(),
         phone,
-        lead,
+        lead: role == Role::Lead,
+        observer: role == Role::Sibling,
         cmds: rx,
         sink,
         bracketed: bracketed.clone(),
@@ -367,6 +379,8 @@ struct Task {
     phone: (u16, u16),
     /// Open (and reopen after a reconnect) at the phone's size, not watching.
     lead: bool,
+    /// A sibling watch of another pane in the open tab, never the shown pane.
+    observer: bool,
     cmds: mpsc::UnboundedReceiver<Cmd>,
     sink: Arc<dyn TermSink>,
     /// The program's bracketed paste mode, as of the last output: the view
@@ -622,8 +636,9 @@ impl Task {
                         if !viewer.attachment_sizes().any(|size| size == before) {
                             self.live.send_replace(None);
                         }
-                        if viewer.mode() == Mode::Watching && viewer.size() != before {
-                            // The old grid stops being ready when its stream is retired.
+                        if self.observer && viewer.mode() == Mode::Watching && viewer.size() != before {
+                            // A sibling's old grid stops being ready when its stream is
+                            // retired; the shown pane keeps its lifecycle (review 148).
                             self.state(TermPhase::Attaching, None);
                         }
                         match viewer.size_changed(c, r).await {

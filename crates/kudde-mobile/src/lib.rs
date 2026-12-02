@@ -414,62 +414,100 @@ impl Hub {
         if let Some(theme) = &theme {
             theme.validate()?;
         }
-        Ok({
-            #[cfg(feature = "vt")]
-            {
-                let (tx, rx) = std::sync::mpsc::channel::<SinkItem>();
-                // One thread per open terminal keeps the listener's calls in order.
-                let spawned =
-                    std::thread::Builder::new()
-                        .name("kudde-term".into())
-                        .spawn(move || {
-                            while let Ok(item) = rx.recv() {
-                                match item {
-                                    SinkItem::Frame(f) => listener.on_frame(f),
-                                    SinkItem::State(s) => listener.on_state(s),
-                                    SinkItem::Interrupt(r) => listener.on_interrupt(r),
-                                }
-                            }
-                        });
-                let term = spawned.ok().map(|_| {
-                    term::spawn(
-                        &self.core,
-                        &machine,
-                        &address,
-                        (phone_cols, phone_rows),
-                        at_phone_size,
-                        Arc::new(ListenerSink(tx)),
-                        Arc::default(),
-                        theme,
-                    )
+        Ok(self.terminal(
+            machine,
+            address,
+            (phone_cols, phone_rows),
+            at_phone_size,
+            false,
+            listener,
+            theme,
+        ))
+    }
+
+    /// Watches a sibling pane of the open tab: an observer attach at the
+    /// desk's grid that never takes over (live-sibling-panes). Unlike the
+    /// shown pane, it reports `Attaching` while a desk resize reattaches it,
+    /// so its old grid no longer seeds a swipe.
+    pub fn watch_terminal(
+        &self,
+        machine: String,
+        address: String,
+        listener: Arc<dyn TerminalListener>,
+    ) -> Arc<TerminalView> {
+        self.terminal(machine, address, (1, 1), false, true, listener, None)
+    }
+}
+
+impl Hub {
+    fn terminal(
+        &self,
+        machine: String,
+        address: String,
+        (phone_cols, phone_rows): (u16, u16),
+        at_phone_size: bool,
+        observer: bool,
+        listener: Arc<dyn TerminalListener>,
+        theme: Option<TerminalTheme>,
+    ) -> Arc<TerminalView> {
+        #[cfg(feature = "vt")]
+        {
+            let (tx, rx) = std::sync::mpsc::channel::<SinkItem>();
+            // One thread per open terminal keeps the listener's calls in order.
+            let spawned = std::thread::Builder::new()
+                .name("kudde-term".into())
+                .spawn(move || {
+                    while let Ok(item) = rx.recv() {
+                        match item {
+                            SinkItem::Frame(f) => listener.on_frame(f),
+                            SinkItem::State(s) => listener.on_state(s),
+                            SinkItem::Interrupt(r) => listener.on_interrupt(r),
+                        }
+                    }
                 });
-                Arc::new(TerminalView {
-                    term: Mutex::new(term),
-                    keys: Mutex::new(keys_row::KeysRow::default()),
-                })
-            }
-            #[cfg(not(feature = "vt"))]
-            {
-                let _ = (
-                    machine,
-                    address,
-                    phone_cols,
-                    phone_rows,
-                    at_phone_size,
-                    theme,
-                );
-                listener.on_state(TermState {
-                    phase: TermPhase::Failed {
-                        detail: VtError::Unavailable.to_string(),
+            let term = spawned.ok().map(|_| {
+                term::spawn(
+                    &self.core,
+                    &machine,
+                    &address,
+                    (phone_cols, phone_rows),
+                    match (at_phone_size, observer) {
+                        (_, true) => term::Role::Sibling,
+                        (true, false) => term::Role::Lead,
+                        (false, false) => term::Role::Watch,
                     },
-                    cols: 0,
-                    rows: 0,
-                });
-                Arc::new(TerminalView {
-                    keys: Mutex::new(keys_row::KeysRow::default()),
-                })
-            }
-        })
+                    Arc::new(ListenerSink(tx)),
+                    Arc::default(),
+                    theme,
+                )
+            });
+            Arc::new(TerminalView {
+                term: Mutex::new(term),
+                keys: Mutex::new(keys_row::KeysRow::default()),
+            })
+        }
+        #[cfg(not(feature = "vt"))]
+        {
+            let _ = (
+                machine,
+                address,
+                phone_cols,
+                phone_rows,
+                at_phone_size,
+                observer,
+                theme,
+            );
+            listener.on_state(TermState {
+                phase: TermPhase::Failed {
+                    detail: VtError::Unavailable.to_string(),
+                },
+                cols: 0,
+                rows: 0,
+            });
+            Arc::new(TerminalView {
+                keys: Mutex::new(keys_row::KeysRow::default()),
+            })
+        }
     }
 }
 
