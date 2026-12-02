@@ -89,6 +89,18 @@ and licence, and the collection's own MIT text ships as
   Dracula (dracula/ghostty at `b0e64590232331d9837c82cc1c5138e11ea39f76`) and
   Solarized (altercation/solarized at `62f656a02f93c5190a8753159e34b385588d5ff3`).
 
+## Reorderable
+
+The Keys screen's list with drag handles uses Reorderable, compiled into the
+app from its published Android artifact.
+
+- Version: 3.1.0 (`sh.calvin.reorderable:reorderable`, pinned in
+  `android/gradle/libs.versions.toml`, checked by Gradle dependency verification)
+- Source: https://github.com/Calvin-LL/Reorderable (tag `v3.1.0`, commit
+  `66de5751227c440bcdbd63acc94999231ed67487`)
+- Licence: Apache-2.0, `android/app/src/main/assets/licenses/Reorderable-Apache-2.0.txt`
+  (the repository's `LICENSE` at that tag; the project has no `NOTICE` file)
+
 ## herdr
 
 - Protocol code adapted from herdr (Apache-2.0): `crates/herdr-proto/`, licence in
