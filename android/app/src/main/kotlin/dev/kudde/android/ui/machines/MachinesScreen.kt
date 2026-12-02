@@ -1,5 +1,6 @@
 package dev.kudde.android.ui.machines
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -143,7 +144,11 @@ fun MachinesScreen(ui: MachinesUi, actions: MachinesActions, modifier: Modifier 
                 }
             }
         }
-        if (ui.workingLineOpen) WorkingLineDialog(ui.workingLine, actions)
+        if (ui.workingLineOpen) {
+            // System Back closes the dialog in place, as the Remove dialog does (check 225 M3).
+            BackHandler(onBack = actions.onCloseWorkingLine)
+            WorkingLineDialog(ui.workingLine, actions)
+        }
     }
 }
 

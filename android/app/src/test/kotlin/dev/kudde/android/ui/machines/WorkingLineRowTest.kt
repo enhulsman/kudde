@@ -2,6 +2,7 @@ package dev.kudde.android.ui.machines
 
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -129,6 +130,31 @@ class WorkingLineRowTest {
         assertFalse(open)
         assertTrue(semanticsNodes().any { it.texts().contains("Workshop: Measuring twice, Sawing…") })
         assertTrue(semanticsNodes().none { "The words beside the sheep while an agent works." in it.texts() })
+    }
+
+    @Test
+    fun systemBackClosesTheDialogAndStaysOnMachines() {
+        // Check 225 M3: Back closes the dialog in place, as the Remove dialog
+        // does; the app's own Back (leaving Machines) is not reached.
+        var open by mutableStateOf(true)
+        var appBack = 0
+        val actions = MachinesActions.Preview.copy(onCloseWorkingLine = { open = false })
+        val c = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        hosts += c
+        c.get().setContent {
+            BackHandler { appBack++ }
+            KuddeTheme { MachinesScreen(machinesUi(empty, null, 0, res).copy(workingLineOpen = open), actions) }
+        }
+        idle()
+        c.get().onBackPressedDispatcher.onBackPressed()
+        idle()
+        assertFalse("Back closes the dialog", open)
+        assertEquals("the app's Back is not reached", 0, appBack)
+        assertTrue(semanticsNodes().none { "The words beside the sheep while an agent works." in it.texts() })
+        // With the dialog closed, Back is the app's again.
+        c.get().onBackPressedDispatcher.onBackPressed()
+        idle()
+        assertEquals(1, appBack)
     }
 
     private fun show(ui: MachinesUi, actions: MachinesActions = MachinesActions.Preview) {

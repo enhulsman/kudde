@@ -45,10 +45,14 @@ class VerbThemesTest {
     @Test
     fun herdIsTodaysListUnchangedAndTheDefault() {
         assertEquals(VerbTheme.Herd, VerbTheme.Default)
-        assertEquals(WORKING_VERBS, verbWords(VerbTheme.Herd))
-        assertEquals(14, WORKING_VERBS.size)
-        assertEquals("Herding", WORKING_VERBS.first())
-        assertEquals("Whistling for the dog", WORKING_VERBS.last())
+        // Today's list, written out (check 225 M2): a changed word fails here.
+        val today = listOf(
+            "Herding", "Rounding up", "Ruminating", "Grazing", "Mustering", "Wrangling", "Shepherding",
+            "Corralling", "Trotting along", "Chewing the cud", "Counting sheep", "Mending fences",
+            "Crossing the pasture", "Whistling for the dog",
+        )
+        assertEquals(today, verbWords(VerbTheme.Herd))
+        assertEquals(today, WORKING_VERBS)
         // The one-argument form is still the herd.
         for (k in 0..20) assertEquals(workingVerb(k * VERB_MS), workingVerb(k * VERB_MS, VerbTheme.Herd))
     }
