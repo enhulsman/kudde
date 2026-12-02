@@ -357,10 +357,14 @@ dependency.
   sensor stores a reading's `at` in whole seconds, and BusyBox ash's
   `test -nt` compares whole seconds. When two Claude Code sessions save a
   reading in the same second, both files are printed with the same `at`,
-  and the phone keeps the first in glob order: it can show the slightly
-  older plan limits until the next status-line draw. Closing it needs a
-  finer `at`, a change to the stored format, left to the owner. Dash and
-  bash compare finer and print the newer file alone. Known limit.
+  and the phone keeps the first in glob order, unless the shown session's
+  own file is the second, whose limits then win the equal-time merge. So
+  the sheet can show older limits until a later write breaks the tie and
+  the phone reads again; an unchanged draw within 60 s writes nothing, so
+  that can outlast the next draw. Closing it needs a finer `at`, a change
+  to the stored format, left to the owner. Dash and bash compare finer
+  and print the newer file alone when the files' sub-second times differ.
+  Known limit.
 - **Clock skew.** Ages and resets are judged by the phone's clock against
   the desk's and Codex's timestamps. Minutes of skew move "As of" by
   minutes; acceptable.
