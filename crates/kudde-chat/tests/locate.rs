@@ -232,6 +232,39 @@ fn probe_threads(case: &str, threads: &[Thread]) -> String {
 /// As [`probe_threads`], with `sessions/` a link to the folder holding the
 /// rollouts when `linked`.
 fn probe_threads_at(case: &str, threads: &[Thread], linked: bool) -> String {
+    probe_threads_with(case, threads, linked, None)
+}
+
+/// The awks a desk may have: the system one, and mawk and BusyBox awk where
+/// this machine has them, each as a folder to put first on PATH.
+fn awks(case: &str) -> Vec<(String, Option<std::path::PathBuf>)> {
+    let mut all = vec![("system".to_owned(), None)];
+    for (name, bin) in [
+        ("mawk", "/usr/bin/mawk"),
+        ("busybox", "/usr/lib/initramfs-tools/bin/busybox"),
+    ] {
+        if std::path::Path::new(bin).exists() {
+            let dir = std::env::temp_dir().join(format!(
+                "kudde-locate-awk-{}-{case}-{name}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let link = dir.join("awk");
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(bin, &link).unwrap();
+            all.push((name.to_owned(), Some(dir)));
+        }
+    }
+    all
+}
+
+/// As [`probe_threads_at`], with the folder `awk` holding an `awk` put first on PATH.
+fn probe_threads_with(
+    case: &str,
+    threads: &[Thread],
+    linked: bool,
+    awk: Option<&std::path::Path>,
+) -> String {
     let dir =
         ProbeDir(std::env::temp_dir().join(format!("kudde locate {} {case}", std::process::id())));
     let locks = dir.0.join("thread-writer-locks");
@@ -271,11 +304,16 @@ fn probe_threads_at(case: &str, threads: &[Thread], linked: bool) -> String {
         for f do eval "exec $i<\"\$f\""; i=$((i + 1)); done
         exec sh -c "$script" sh "$$" codex
     "#;
-    let out = Command::new("sh")
-        .args(["-c", open_rollouts, "sh", locate::SCRIPT])
-        .args(paths)
-        .output()
-        .unwrap();
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", open_rollouts, "sh", locate::SCRIPT])
+        .args(paths);
+    if let Some(awk) = awk {
+        cmd.env(
+            "PATH",
+            format!("{}:{}", awk.display(), std::env::var("PATH").unwrap()),
+        );
+    }
+    let out = cmd.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     // The desk classifies the header; the header itself never crosses the connection.
@@ -860,6 +898,66 @@ fn a_malformed_or_sourceless_header_is_never_main() {
             "{case}: {out}"
         );
         assert!(!out.contains(OTHER_ID), "{case}: {out}");
+    }
+}
+
+#[test]
+fn a_raw_nul_or_a_repeated_read_key_is_never_main_on_any_awk() {
+    // Astra (158): a raw NUL byte passed the control check on mawk and gawk,
+    // and BusyBox awk decided on the part of the line before it; a second
+    // timestamp, cwd or cli_version was still main, though tail refuses it.
+    for (case, h) in [
+        (
+            "raw nul in source",
+            header(&format!("{{\"id\":\"{OTHER_ID}\",\"source\":\"c\0li\"}}")),
+        ),
+        (
+            "raw nul in key",
+            header(&format!("{{\"id\":\"{OTHER_ID}\",\"so\0urce\":\"cli\"}}")),
+        ),
+        (
+            "raw nul after header",
+            format!(
+                "{}\0 x",
+                header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli"}}"#))
+            ),
+        ),
+        (
+            "two timestamps",
+            format!(
+                r#"{{"timestamp":"T","timestamp":"U","type":"session_meta","payload":{{"id":"{OTHER_ID}","source":"cli"}}}}"#
+            ),
+        ),
+        (
+            "two cwds",
+            header(&format!(
+                r#"{{"id":"{OTHER_ID}","cwd":"/a","cwd":"/b","source":"cli"}}"#
+            )),
+        ),
+        (
+            "two versions",
+            header(&format!(
+                r#"{{"id":"{OTHER_ID}","cli_version":"1","cli_version":"2","source":"cli"}}"#
+            )),
+        ),
+    ] {
+        for (awk, dir) in awks(case) {
+            let newer = Thread {
+                text: format!("{h}\n"),
+                ..thread("", OTHER_ID, 200)
+            };
+            let out = probe_threads_with(
+                &format!("{case} {awk}"),
+                &[thread(main_header(), MAIN_ID, 100), newer],
+                false,
+                dir.as_deref(),
+            );
+            assert!(
+                matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+                "{case} {awk}: {out}"
+            );
+            assert!(!out.contains(OTHER_ID), "{case} {awk}: {out}");
+        }
     }
 }
 

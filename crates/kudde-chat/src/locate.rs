@@ -58,14 +58,18 @@ fi
 [ "$a" = claude ] && { echo end; exit 0; }
 kind() {
   [ "$(head -c 1048576 "$1" 2>/dev/null | head -n 1 | tail -c 1 | od -An -c | tr -d ' ')" = '\n' ] || { echo unknown; return; }
-  head -c 1048576 "$1" | head -n 1 | LC_ALL=C awk '"#,
+  # A NUL becomes 0x01, which strok refuses, before awk can split or pass it
+  # (review 158).
+  head -c 1048576 "$1" | tr '\000' '\001' | head -n 1 | LC_ALL=C awk '"#,
     json_awk!(),
     r#"
   # Main only on a clean parse with a non-empty string source (review 133);
   # a source object holding a subagent key is a subagent; all else unknown.
+  # A key tail projects, named twice, is unknown as tail refuses it (review 158).
   {
     sp="payload" SUBSEP "source"; ok=jwalk($0); t=J["type"]
     if (!ok || JN["type"] != 1 || JN["payload"] != 1 || JN[sp] != 1) print "unknown"
+    else if (JN["timestamp"] > 1 || JN["payload" SUBSEP "cwd"] > 1 || JN["payload" SUBSEP "cli_version"] > 1) print "unknown"
     else if (t !~ /^"/ || unesc(substr(t,2,length(t)-2)) != "session_meta" || BAD) print "unknown"
     else if (J[sp] == "{") print ((sp SUBSEP "subagent") in J) ? "subagent" : "unknown"
     else if (J[sp] ~ /^"/ && unesc(substr(J[sp],2,length(J[sp])-2)) != "" && !BAD) print "main"

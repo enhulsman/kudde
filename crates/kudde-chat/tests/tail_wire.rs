@@ -880,6 +880,34 @@ fn a_header_that_does_not_parse_cleanly_is_dropped() {
             "nul in key",
             r#"{"t\u0000ype":"session_meta","payload":{"instructions":"SENTINEL","cwd":"/w"}}"#,
         ),
+        // Astra (158, high 1): a raw NUL byte. mawk and gawk let it through
+        // the control check; BusyBox awk splits the line at it, so a well-formed
+        // header before it was projected and the rest passed as its own record.
+        (
+            "raw nul in value",
+            "{\"timestamp\":\"T\",\"type\":\"session_meta\",\"payload\":{\"instructions\":\"SENTINEL \0\",\"cwd\":\"/w\"}}",
+        ),
+        (
+            "raw nul in key",
+            "{\"timestamp\":\"T\",\"type\":\"session_meta\",\"payload\":{\"instruc\0tions\":\"SENTINEL\",\"cwd\":\"/w\"}}",
+        ),
+        (
+            "raw nul after header",
+            "{\"timestamp\":\"T\",\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/w\"}}\0 {\"instructions\":\"SENTINEL\"}",
+        ),
+        // Astra (158, high 2): every key the projection reads, named twice.
+        (
+            "two timestamps",
+            r#"{"timestamp":"T","timestamp":"SENTINEL","type":"session_meta","payload":{"cwd":"/w"}}"#,
+        ),
+        (
+            "two cwds",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"cwd":"/w","cwd":"SENTINEL"}}"#,
+        ),
+        (
+            "two versions",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"cli_version":"1","cli_version":"SENTINEL"}}"#,
+        ),
     ] {
         let next = row("event_msg", "{\"type\":\"item_completed\"}");
         for (how, out) in every_read(case, &format!("{meta}\n{next}")) {
@@ -892,6 +920,30 @@ fn a_header_that_does_not_parse_cleanly_is_dropped() {
                 "{case} {how}: {out}"
             );
         }
+    }
+}
+
+#[test]
+fn a_raw_nul_never_splits_a_record() {
+    // Astra (158, high 1): BusyBox awk ends a record at a NUL, so one physical
+    // line became two, the second at an offset no line starts at. Every awk
+    // must keep a line whole, whatever its bytes.
+    let first =
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"a\0 b\"}}\n";
+    let next = row("event_msg", "{\"type\":\"item_completed\"}");
+    let text = format!("{first}{next}");
+    let starts = [0u64, first.len() as u64];
+    for (how, out) in every_read("raw nul", &text) {
+        for l in out.lines() {
+            if let Some(at) = l.split_once(' ').and_then(|(a, _)| a.parse::<u64>().ok()) {
+                assert!(starts.contains(&at), "{how}: line at {at}: {out:?}");
+            }
+        }
+        assert!(
+            out.contains(&format!("\nnext {}\n", text.len())),
+            "{how}: {out:?}"
+        );
+        assert!(records(&out).contains(&next.trim_end()), "{how}: {out:?}");
     }
 }
 

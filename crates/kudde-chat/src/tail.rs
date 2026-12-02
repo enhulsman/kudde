@@ -1,7 +1,7 @@
 //! Reading a log's new lines by byte offset. `file.read` counts lines, caps a
 //! read at 8 MB and refuses files over 64 MB; most of a big log is request
 //! records and base64 images the chat never shows. So the phone runs
-//! [`SCRIPT`] through `machine.exec`: Linux /proc, sh, stat, tail, head, wc, od and awk.
+//! [`SCRIPT`] through `machine.exec`: Linux /proc, sh, stat, tail, head, wc, od, tr and awk.
 //!
 //! `sh -c SCRIPT sh <path> <start> [<end>]`: start is a byte position (a
 //! previous [`Chunk::next`] to read on, or an earlier one to read back), or
@@ -61,7 +61,10 @@ id=$(stat -Lc '%d:%i' "$f" 2>/dev/null) && echo "file $id"
 n=$((e - o))
 if [ "$n" -le 0 ]; then echo "from $o"; echo "next $o"; exit 0; fi
 HC_TAIL_F=$f; export HC_TAIL_F
-tail -c +$((o + 1)) "$f" | head -c "$n" | LC_ALL=C awk -v start="$o" -v skip="$skip" -v total="$n" -v size="$s" -v nl="$nl" -v max="$max" -v omax=8000000 '"#,
+# A NUL becomes 0x01 before awk (review 158): BusyBox awk ends a record at a
+# NUL and the others let it past the control check; 0x01 keeps every byte
+# count and is refused by strok, and no valid record holds either raw.
+tail -c +$((o + 1)) "$f" | head -c "$n" | tr '\000' '\001' | LC_ALL=C awk -v start="$o" -v skip="$skip" -v total="$n" -v size="$s" -v nl="$nl" -v max="$max" -v omax=8000000 '"#,
     json_awk!(),
     r#"
 # Recognize only the canonical key order at byte zero, within 400 bytes.
