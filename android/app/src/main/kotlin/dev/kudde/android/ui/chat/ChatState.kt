@@ -269,7 +269,9 @@ fun resetLine(resetsAt: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: L
 
 /** A reading older than 15 minutes: "As of 14:02" ("As of Tue 14:02" on another day); null while fresh. */
 fun asOfLine(at: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String? =
-    if (now - at <= 15 * 60) null else dayClock(at, now, zone, is24h, locale)?.let { "As of $it" }
+    // Both times showable and in order before the age is taken, so it cannot wrap (check 194).
+    if (zoned(now, zone) == null || at > now || now - at <= 15 * 60) null
+    else dayClock(at, now, zone, is24h, locale)?.let { "As of $it" }
 
 /** A window whose reset has passed: "Reset at 15:00, no reading since"; null for a time that cannot be shown. */
 fun resetPassedLine(resetsAt: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String? =

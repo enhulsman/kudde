@@ -176,6 +176,14 @@ class ChatStateTest {
         assertEquals("another day", "As of Tue 14:02", asOfLine(at(1, 14, 2), at(2, 9, 0), utc, true, Locale.US))
     }
 
+    // Check 194: a time that cannot be shown gives no line; the age is not taken by wrapping.
+    @Test
+    fun anUnshowableTimeGivesNoAsOfLine() {
+        assertNull("now wraps", asOfLine(1, Long.MIN_VALUE, utc, true, Locale.US))
+        assertNull("now unshowable", asOfLine(at(1, 14, 2), Long.MAX_VALUE, utc, true, Locale.US))
+        assertNull("at unshowable", asOfLine(Long.MIN_VALUE, at(1, 14, 18), utc, true, Locale.US))
+    }
+
     @Test
     fun aPassedResetSaysSoWithoutAShare() {
         assertEquals("Reset at 15:00, no reading since", resetPassedLine(at(1, 15, 0), utc, true, Locale.US))
