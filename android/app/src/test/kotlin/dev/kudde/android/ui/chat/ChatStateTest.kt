@@ -176,4 +176,86 @@ class ChatStateTest {
         assertNull(readAtMost(endless, 1000))
         assertTrue("read ${endless.read} bytes", endless.read <= 1000 + 8192)
     }
+
+    // compose-shortcuts, "Text keys show above the message box": a tap on a text key
+    // adds its text at the end of the draft, with one space before it when the draft
+    // is not empty and does not end in a space or a line break.
+    @Test
+    fun aTextKeyIntoAnEmptyDraftIsTheTextAlone() {
+        val s = ChatState()
+        s.addText("/clear")
+        assertEquals("/clear", s.draft)
+    }
+
+    @Test
+    fun aTextKeyAfterALetterOrPunctuationGetsOneSpace() {
+        val s = ChatState()
+        s.draft = "Looks good,"
+        s.addText("commit this")
+        assertEquals("Looks good, commit this", s.draft)
+        val t = ChatState()
+        t.draft = "Run"
+        t.addText("the tests")
+        assertEquals("Run the tests", t.draft)
+    }
+
+    @Test
+    fun aTextKeyAfterASpaceOrALineBreakGetsNoSpace() {
+        val s = ChatState()
+        s.draft = "Please "
+        s.addText("run the tests")
+        assertEquals("Please run the tests", s.draft)
+        val t = ChatState()
+        t.draft = "First line\n"
+        t.addText("yes")
+        assertEquals("First line\nyes", t.draft)
+    }
+
+    @Test
+    fun aSlashTextAfterOtherWordsIsAddedAsItIs() {
+        val s = ChatState()
+        s.draft = "and then"
+        s.addText("/compact")
+        assertEquals("and then /compact", s.draft)
+    }
+
+    @Test
+    fun aTextKeyAddsNoEnterAndSendsNothing() {
+        // The key's own "Press Enter after" is not the chat's business: the text goes in as it is.
+        val s = ChatState()
+        s.draft = "ok"
+        s.addText("yes, go ahead")
+        assertEquals("ok yes, go ahead", s.draft)
+        assertFalse(s.draft.contains('\n') || s.draft.contains('\r'))
+        assertTrue("nothing was sent", s.pending.isEmpty())
+        assertNull(s.refusal)
+    }
+
+    @Test
+    fun whileASendIsRefusedATextKeyStillAddsAndTheSendStaysRefused() {
+        val s = ChatState()
+        s.draft = "/usage"
+        val usage = s.send(emptyList(), "idle", now = 0)!!
+        s.typed(usage.pending.id, now = 0)
+        s.draft = "hi"
+        assertNull(s.send(emptyList(), "idle", now = WAIT_MS))
+        assertEquals(DIALOG_FIRST, s.refusal?.text)
+        s.addText("/clear")
+        assertEquals("hi /clear", s.draft)
+        assertEquals("the refusal stays", DIALOG_FIRST, s.refusal?.text)
+        assertEquals(1, s.pending.size)
+        assertNull("a send is still refused", s.send(emptyList(), "idle", now = WAIT_MS + 1))
+        assertEquals("hi /clear", s.draft)
+    }
+
+    @Test
+    fun aTextKeyChangesOnlyItsOwnTerminalsDraft() {
+        val states = ChatStates()
+        val first = states.open(dev.kudde.android.ui.agents.AgentKey("workstation", "t1"))
+        val second = states.open(dev.kudde.android.ui.agents.AgentKey("workstation", "t2"))
+        second.draft = "other"
+        first.addText("/clear")
+        assertEquals("/clear", first.draft)
+        assertEquals("other", second.draft)
+    }
 }

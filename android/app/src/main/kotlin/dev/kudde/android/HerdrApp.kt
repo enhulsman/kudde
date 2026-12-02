@@ -92,6 +92,10 @@ class KuddeApp : Application() {
     lateinit var keyBar: KeyBarSetting
         private set
 
+    /** "Show text keys in the chat", next to the key bar in the settings file. */
+    lateinit var chatKeys: dev.kudde.android.ui.chat.ChatTextKeysSetting
+        private set
+
     /** The "Stay connected" option, in its own preferences file. */
     lateinit var stayConnected: StayConnectedSetting
         private set
@@ -152,6 +156,7 @@ class KuddeApp : Application() {
     override fun onCreate() {
         super.onCreate()
         keyBar = KeyBarSetting.open(this)
+        chatKeys = dev.kudde.android.ui.chat.ChatTextKeysSetting.open(this)
         contrast = ContrastSetting.open(this)
         theme = ThemeSetting.open(this)
         NightModeAdapter(AndroidNightModePlatform(this), theme).start()
