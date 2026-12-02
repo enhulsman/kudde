@@ -183,6 +183,7 @@ fun ChatRoute(
     val waiting = state.pending.isNotEmpty() || state.poll?.status == "working" || state.turnEnd != null
     val clock = rememberUptimeTicker(waiting, everyMs = 250)
     val now = remember(clock) { { clock.value } }
+    val verbTheme by app.verbTheme.theme.collectAsState()
     BackHandler(enabled = state.viewer != null || state.sheet != null || state.card.preview != null) {
         when {
             state.viewer != null -> state.viewer = null
@@ -242,6 +243,7 @@ fun ChatRoute(
             }
         },
         animate = animate,
+        verbTheme = verbTheme,
         onChanges = onChanges,
         map = map,
         onMap = onMap,

@@ -6,6 +6,8 @@ import dev.kudde.android.R
 import dev.kudde.android.push.AlertSetup
 import dev.kudde.android.push.MachineAlerts
 import dev.kudde.android.stay.StayConnectedRow
+import dev.kudde.android.ui.chat.VerbTheme
+import dev.kudde.android.ui.chat.verbThemeDetail
 import dev.kudde.android.ui.theme.Contrast
 import dev.kudde.android.ui.transfer.TransferNoticeUi
 import uniffi.kudde_mobile.AlertsRegistration
@@ -110,6 +112,12 @@ data class MachinesUi(
     val themeDetail: String? = null,
     /** The Keys row's second line ("2 rows, 18 keys", keysRowDetail); null leaves the row out, as screens drawn before it. */
     val keysDetail: String? = null,
+    /** The "Working line" setting's theme, chosen in its dialog. */
+    val workingLine: VerbTheme = VerbTheme.Default,
+    /** Its row's second line: "Herd: Herding, Rounding up…". */
+    val workingLineDetail: String = verbThemeDetail(VerbTheme.Default),
+    /** Whether the "Working line" dialog is open (MachinesRoute keeps it). */
+    val workingLineOpen: Boolean = false,
 )
 
 /**
@@ -127,6 +135,7 @@ fun machinesUi(
     stayConnected: StayConnectedRow = StayConnectedRow.Off,
     themeDetail: String? = null,
     keysDetail: String? = null,
+    verbTheme: VerbTheme = VerbTheme.Default,
 ): MachinesUi =
     MachinesUi(
         machines = snapshot.machines.map { m ->
@@ -144,6 +153,8 @@ fun machinesUi(
             Contrast.Mac -> res.getString(R.string.machines_text_contrast_mac)
             Contrast.Aa -> null
         },
+        workingLine = verbTheme,
+        workingLineDetail = verbThemeDetail(verbTheme),
         stayConnectedOn = stayConnected != StayConnectedRow.Off,
         stayConnectedDetail = res.getString(
             when (stayConnected) {

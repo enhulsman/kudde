@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalContext
@@ -35,6 +36,7 @@ import dev.kudde.android.stay.StayConnectedService
 import dev.kudde.android.stay.StayConnectedSetting
 import dev.kudde.android.ui.components.rememberWallClock
 import dev.kudde.android.ui.flows.MachineFlows
+import dev.kudde.android.ui.chat.VerbThemeSetting
 import dev.kudde.android.ui.theme.ContrastSetting
 import dev.kudde.android.ui.theme.themeRowDetail
 import dev.kudde.android.ui.keys.keysRowDetail
@@ -86,6 +88,17 @@ fun withStayConnected(
         },
     )
 
+/**
+ * The "Working line" row opens its dialog through [setOpen]; a choice saves
+ * [setting] at once and leaves the dialog open; Done or the scrim closes it.
+ */
+fun withWorkingLine(actions: MachinesActions, setting: VerbThemeSetting, setOpen: (Boolean) -> Unit): MachinesActions =
+    actions.copy(
+        onWorkingLine = { setOpen(true) },
+        onPickWorkingLine = setting::set,
+        onCloseWorkingLine = { setOpen(false) },
+    )
+
 /** What the import picker offers: JSON, and everything, since some storage apps label JSON as something else. */
 private val IMPORT_TYPES = arrayOf("application/json", "*/*")
 
@@ -107,6 +120,8 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val lightTheme by app.theme.light.collectAsState()
     val appearance by app.theme.appearance.collectAsState()
     val keyBar by app.keyBar.bar.collectAsState()
+    val verbTheme by app.verbTheme.theme.collectAsState()
+    var workingLineOpen by rememberSaveable { mutableStateOf(false) }
     val clock = rememberWallClock()
     val res = LocalContext.current.resources
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -151,7 +166,10 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
         } catch (e: ActivityNotFoundException) {
             transfer.noPicker()
         }
-        val base = withTextContrast(flows.actions(hubActions(app.userAuth, app.hubHost, onBack)), app.contrast)
+        val base = withWorkingLine(
+            withTextContrast(flows.actions(hubActions(app.userAuth, app.hubHost, onBack)), app.contrast),
+            app.verbTheme,
+        ) { workingLineOpen = it }
         withStayConnected(
             base,
             app.stayConnected,
@@ -222,10 +240,10 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     // Read from the stored choice, never from the configuration (appearance spec).
     val themeDetail = themeRowDetail(res, darkTheme, lightTheme, appearance)
     val keysDetail = keysRowDetail(res, keyBar)
-    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, themeDetail, keysDetail) {
+    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, themeDetail, keysDetail, verbTheme) {
         machinesUi(
             snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow,
-            themeDetail, keysDetail,
+            themeDetail, keysDetail, verbTheme,
         )
     }
     val ui = machines.copy(
@@ -233,6 +251,7 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
         removing = flows.removing,
         // A trust dialog over this screen shows its own error.
         error = flows.error.takeIf { flows.trusting == null },
+        workingLineOpen = workingLineOpen,
     )
     MachinesScreen(ui, actions)
 }
