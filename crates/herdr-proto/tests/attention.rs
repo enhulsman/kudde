@@ -79,7 +79,11 @@ fn only_a_leading_codex_spinner_frame_is_removed_from_a_codex_title() {
     // Codex's ten spinner frames, each followed by a space, then the title.
     for frame in ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] {
         let title = format!("{frame} website");
-        assert_eq!(name_for(&mut t, with(codex("t1"), "title", json!(title))), "website", "{title:?}");
+        assert_eq!(
+            name_for(&mut t, with(codex("t1"), "title", json!(title))),
+            "website",
+            "{title:?}"
+        );
     }
     for (title, name) in [
         ("website", "website"),
@@ -96,7 +100,11 @@ fn only_a_leading_codex_spinner_frame_is_removed_from_a_codex_title() {
         ("⠙website", "⠙website"),
         ("web ⠙ site", "web ⠙ site"),
     ] {
-        assert_eq!(name_for(&mut t, with(codex("t1"), "title", json!(title))), name, "{title:?}");
+        assert_eq!(
+            name_for(&mut t, with(codex("t1"), "title", json!(title))),
+            name,
+            "{title:?}"
+        );
     }
 }
 
@@ -119,7 +127,10 @@ fn another_programs_braille_title_is_shown_whole() {
 fn a_terminal_name_is_never_stripped() {
     let mut t = tracker_knowing_wsl();
     let terminal = with(codex("t1"), "title", json!("⠙ website"));
-    assert_eq!(name_for(&mut t, with(terminal, "name", json!("⠼ docs"))), "⠼ docs");
+    assert_eq!(
+        name_for(&mut t, with(terminal, "name", json!("⠼ docs"))),
+        "⠼ docs"
+    );
 }
 
 // ---- the spec table ----
