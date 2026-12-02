@@ -65,8 +65,12 @@ class VerbThemeSettingTest {
     @Test
     fun itSharesTheSettingsFileButOnlyWritesItsOwnKey() {
         assertEquals(ContrastSetting.FILE, VerbThemeSetting.FILE)
+        // Text contrast already set (check 225): a write that cleared the file would lose it.
+        prefs().edit().putString(ContrastSetting.KEY, "high").commit()
         VerbThemeSetting(prefs()).set(VerbTheme.Plain)
-        assertEquals(setOf(VerbThemeSetting.KEY), prefs().all.keys)
+        assertEquals(setOf(VerbThemeSetting.KEY, ContrastSetting.KEY), prefs().all.keys)
+        assertEquals("high", prefs().getString(ContrastSetting.KEY, null))
+        assertEquals("plain", prefs().getString(VerbThemeSetting.KEY, null))
         assertEquals("working_line", VerbThemeSetting.KEY)
     }
 
