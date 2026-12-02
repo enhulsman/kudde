@@ -592,3 +592,68 @@ async fn parser_is_unlocked_and_rechecks_epoch() {
 async fn parser_is_unlocked_and_rechecks_version() {
     parsing_rechecks_identity(false).await;
 }
+
+/// Review 141 (medium): after a layout change, a refresh that fails leaves
+/// the child's placement unknown. The drawn desk stays, but the old index no
+/// longer offers the child; a later good read offers it again, and a failure
+/// that started before a newer good read changes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_failed_refresh_stops_offering_children_until_a_newer_read() {
+    let mut r = rig("desk-failed-refresh");
+    let mut c = connect(
+        &mut r,
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let s = ready(&mut r, &mut c, doc("website")).await;
+    assert_eq!(offered(&s), ["t3"]);
+
+    // The desk gives t3 a pane; the read that would show it fails.
+    c.event(1, "doc", "", json!({"name":"herdr-app"})).await;
+    let req = read(&mut c).await;
+    c.refuse(&req, "failed", "cannot read").await;
+    barrier(&r, &mut c).await;
+    let s = r.hub.snapshot();
+    assert_eq!(first_name(&s), "website", "the drawn desk stays");
+    assert!(
+        offered(&s).is_empty(),
+        "placement unknown after a failed refresh"
+    );
+
+    // A good read proves it pane-less again.
+    c.event(2, "doc", "", json!({"name":"herdr-app"})).await;
+    let req = read(&mut c).await;
+    answer(&mut c, &req, doc("website"), 3).await;
+    let s = r.until("offered again", |s| offered(s) == ["t3"]).await;
+    assert_eq!(first_name(&s), "website");
+
+    // An older read fails after a newer one answered: the newer index stands.
+    c.event(3, "doc", "", json!({"name":"herdr-app"})).await;
+    let older = read(&mut c).await;
+    c.event(4, "doc", "", json!({"name":"herdr-app"})).await;
+    let newer = read(&mut c).await;
+    answer(&mut c, &newer, doc("newer"), 4).await;
+    r.until("newer", |s| first_name(s) == "newer").await;
+    c.refuse(&older, "failed", "cannot read").await;
+    barrier(&r, &mut c).await;
+    assert_eq!(
+        offered(&r.hub.snapshot()),
+        ["t3"],
+        "a late failure keeps the newer index"
+    );
+
+    // A newer read fails after an older one answers late: still unknown.
+    c.event(5, "doc", "", json!({"name":"herdr-app"})).await;
+    let older = read(&mut c).await;
+    c.event(6, "doc", "", json!({"name":"herdr-app"})).await;
+    let newer = read(&mut c).await;
+    c.refuse(&newer, "failed", "cannot read").await;
+    barrier(&r, &mut c).await;
+    assert!(offered(&r.hub.snapshot()).is_empty());
+    answer(&mut c, &older, doc("older"), 5).await;
+    r.until("older drawn", |s| first_name(s) == "older").await;
+    assert!(
+        offered(&r.hub.snapshot()).is_empty(),
+        "an answer older than the failure proves nothing about now"
+    );
+}

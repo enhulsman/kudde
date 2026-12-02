@@ -189,6 +189,7 @@ pub(super) async fn read_layout_with(
     client: Client,
     parse: impl FnOnce(&serde_json::Value) -> Result<layout::Desk, layout::DeskNote>,
 ) {
+    let ticket = hub.with(|_, st| st.desk_reads.entry(name.clone()).or_default().ask());
     let (spaces, read) = match client.call("doc.get", json!({"name": LAYOUT_DOC})).await {
         Ok(got) => {
             let spaces = layout::spaces(&got["value"]);
@@ -212,6 +213,12 @@ pub(super) async fn read_layout_with(
         };
         // The start sheet retains its existing behavior even for a late read.
         live.places.spaces = Some(spaces);
+        let reads = st.desk_reads.entry(name.clone()).or_default();
+        if read.is_none() {
+            // The drawn desk stays; which children have a pane is unknown now.
+            reads.failed(ticket, st.desks.get_mut(&name));
+        }
+        let known = reads.current(ticket);
         let (newer, keep) = match (&read, st.desks.get(&name)) {
             (Some((version, read, ..)), held) => (
                 held.is_none_or(|h| version.unwrap_or(0) >= h.version),
@@ -235,6 +242,8 @@ pub(super) async fn read_layout_with(
                         assigned,
                         &live.terminals,
                         fresh,
+                        ticket,
+                        known,
                     ),
                 );
             }

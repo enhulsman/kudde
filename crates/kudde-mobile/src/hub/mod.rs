@@ -398,6 +398,8 @@ struct State {
     /// Each machine's installed-agents check, kept while the app runs.
     checks: HashMap<String, start::CheckState>,
     desks: HashMap<String, desk::HeldDesk>,
+    /// Each machine's desk reads in the order they were asked (review 141).
+    desk_reads: HashMap<String, desk::DeskReads>,
 }
 
 pub(crate) struct HubCore {
@@ -719,6 +721,7 @@ impl HubCore {
             push: None,
             checks: HashMap::new(),
             desks: HashMap::new(),
+            desk_reads: HashMap::new(),
         };
         let snapshot = build_snapshot(&state);
         Arc::new(HubCore {
