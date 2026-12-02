@@ -17,9 +17,10 @@ quoted for `/bin/sh`, plus every other member of the original entry (such
 as `padding` or `refreshInterval`) unchanged. Every byte of the file
 outside that entry SHALL stay as it was. A settings file that is a
 symbolic link SHALL be written through, the link kept. The write SHALL be
-atomic and SHALL be made only if the file is unchanged since it was read;
-otherwise it SHALL read again and retry once, then stop with nothing
-changed.
+atomic and SHALL be made only if the file, read again just before the
+write, is unchanged since it was first read; otherwise it SHALL read again
+and retry once, then stop with nothing changed. An edit saved between that
+last read and the write is not caught (design, Risks: a known limit).
 
 An entry SHALL count as the sensor's when its `type` is `command` and its
 command, split as `/bin/sh` would split it, is a program whose file name

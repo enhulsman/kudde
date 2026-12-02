@@ -1297,3 +1297,87 @@ fn usage_recognises_only_the_command_it_wrote() {
     d.off();
     assert_eq!(read(&settings)["statusLine"], original("printf kept"));
 }
+
+#[test]
+fn usage_off_takes_the_readings_lock_before_it_puts_the_status_line_back() {
+    // Astra (160, F3): off restored the settings before it held the lock a
+    // draw saves under, so a draw past its check could still write after off.
+    let d = Desk::new();
+    let installed = d.install(Some(original("printf kept")));
+    let held = fs::File::open(d.readings()).unwrap();
+    held.lock().unwrap();
+    let mut cmd = d.cmd("timeout");
+    cmd.args(["8"]).arg(&d.bin).args(["usage", "off"]);
+    let child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        command(&d.settings()),
+        installed,
+        "off put the status line back while a draw held the readings lock"
+    );
+    drop(held);
+    desk_message(
+        child.wait_with_output().unwrap(),
+        0,
+        &off_message(&d.settings()),
+    );
+    assert_eq!(read(d.settings())["statusLine"], original("printf kept"));
+}
+
+#[test]
+fn usage_off_changes_nothing_when_the_readings_folder_cannot_be_locked() {
+    // Astra (160, F3): off ignored a failed open or lock of the readings
+    // folder, then restored, removed the kept file and reported success.
+    let d = Desk::new();
+    d.install(Some(original("printf kept")));
+    let keep = d.backup();
+    let before = fs::read(d.settings()).unwrap();
+    fs::set_permissions(d.readings(), fs::Permissions::from_mode(0o300)).unwrap();
+    let out = d.run("off");
+    // Before the fix off went on and removed the folder, so this may find none.
+    let _ = fs::set_permissions(d.readings(), fs::Permissions::from_mode(0o700));
+    desk_message(
+        out,
+        2,
+        &format!(
+            "Not changed: {}: {} cannot be locked: Permission denied (os error 13)",
+            d.settings().display(),
+            d.readings().display()
+        ),
+    );
+    assert_eq!(fs::read(d.settings()).unwrap(), before);
+    assert!(keep.exists());
+    d.off();
+    assert_eq!(read(d.settings())["statusLine"], original("printf kept"));
+}
+
+#[test]
+fn usage_status_wants_the_kept_file_spelled_as_on_writes_it() {
+    // Astra (160, F4): status compared paths, which ignore a trailing `/`, so
+    // it said on while every draw failed to open the kept file.
+    let d = Desk::new();
+    let installed = d.install(Some(original("printf kept")));
+    let keep = d.backup();
+    let settings = d.settings();
+    desk_message(d.run("status"), 0, &format!("on: {}", settings.display()));
+    let keep_text = keep.to_str().unwrap();
+    let parent = keep.parent().unwrap().to_str().unwrap();
+    let name = keep.file_name().unwrap().to_str().unwrap();
+    for spelling in [format!("{keep_text}/"), format!("{parent}//{name}")] {
+        let mut data = read(&settings);
+        data["statusLine"]["command"] = json!(installed.replace(keep_text, &spelling));
+        fs::write(&settings, data.to_string()).unwrap();
+        desk_message(
+            d.run("status"),
+            0,
+            &format!(
+                "on: {}, but its command is not the one kudde-push usage on writes. Run kudde-push usage on to repair it.",
+                settings.display()
+            ),
+        );
+    }
+}

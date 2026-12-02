@@ -564,6 +564,24 @@ fn desk(verb: &str) -> Result<String, String> {
                 }
                 return Ok(not_on());
             }
+            // Hold the lock a draw saves under before the settings change, so
+            // a draw past its kept-file check finishes first and none after
+            // off writes (review 160). A folder draws never save in (none, a
+            // link, or one others can write) needs no lock.
+            let readings = readings_dir(&home);
+            let _guard = if private_folder(&readings) {
+                let cannot = |error: io::Error| {
+                    io_message(io::Error::other(format!(
+                        "{} cannot be locked: {error}",
+                        readings.display()
+                    )))
+                };
+                let guard = File::open(&readings).map_err(cannot)?;
+                guard.lock().map_err(cannot)?;
+                Some(guard)
+            } else {
+                None
+            };
             let staged = if is_sensor {
                 let restored_text = current.edit(backup.as_ref().unwrap().text.as_deref());
                 Some(
@@ -583,18 +601,12 @@ fn desk(verb: &str) -> Result<String, String> {
             if let Some(staged) = staged {
                 staged.rename_to(&current.target).map_err(io_message)?;
             }
-            // A draw saves while holding this folder's lock and only with its
-            // kept file there, so once off returns no draw writes (review 156).
-            let readings = readings_dir(&home);
-            let guard = private_folder(&readings)
-                .then(|| File::open(&readings).ok())
-                .flatten();
-            if let Some(guard) = &guard {
-                let _ = guard.lock();
-            }
+            // A draw saves while holding the readings lock, held here since
+            // before the restore, and only with its kept file there, so once
+            // off returns no draw writes (reviews 156 and 160).
             fs::remove_file(&kept).map_err(io_message)?;
             if no_backups(&directory) {
-                remove_readings(&readings_dir(&home));
+                remove_readings(&readings);
             }
             return Ok(if is_sensor {
                 format!("Usage sensor off for {settings}. Your status line is back as it was.")
@@ -736,7 +748,9 @@ fn status(current: &Settings, path: &Path, directory: &Path) -> String {
             expected.display()
         );
     }
-    if Path::new(&words[4]) != expected {
+    // The exact spelling on writes: path equality ignores a trailing `/`,
+    // which the draw's open does not (review 160).
+    if words[4] != expected.to_string_lossy() {
         return foreign();
     }
     format!("on: {settings}")
