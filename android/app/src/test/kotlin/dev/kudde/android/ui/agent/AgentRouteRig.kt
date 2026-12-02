@@ -309,14 +309,16 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     override fun waitChange(timeoutMs: UInt): Boolean = io.waitForEvent(signal)
     override fun leave() = io.call { signal.release() }
     override fun image(key: String): ByteArray? = null
-    override fun enterAgain() = false
+    override fun enterAgain(): Boolean { sent += "enter again"; return false }
     /** Every sheet open and close the route told the hub, in order. */
     val usageOpens = CopyOnWriteArrayList<Boolean>()
     override fun setUsageOpen(open: Boolean) = io.call { usageOpens += open; Unit }
-    override fun send(text: String): ChatSent = ChatSent.Typed
-    override fun sendWithImages(text: String, images: List<ChatUpload>): ChatSent = ChatSent.Typed
-    override fun answerQuestion(id: String, step: UInt, choice: ChatChoice): ChatAnswer = io.call { ChatAnswer.Done }
-    override fun sendAnswers(id: String, answers: List<ChatChoice>, from: UInt): ChatAnswer = io.call { ChatAnswer.Done }
+    /** Everything the route handed to the terminal session through the chat, in order. */
+    val sent = CopyOnWriteArrayList<String>()
+    override fun send(text: String): ChatSent { sent += "send $text"; return ChatSent.Typed }
+    override fun sendWithImages(text: String, images: List<ChatUpload>): ChatSent { sent += "send $text"; return ChatSent.Typed }
+    override fun answerQuestion(id: String, step: UInt, choice: ChatChoice): ChatAnswer = io.call { sent += "answer $id"; ChatAnswer.Done }
+    override fun sendAnswers(id: String, answers: List<ChatChoice>, from: UInt): ChatAnswer = io.call { sent += "answers $id"; ChatAnswer.Done }
     fun answer(row: ChatRow) {
         current = current.copy(rows = current.rows + row)
         signal.release()

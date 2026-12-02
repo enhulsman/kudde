@@ -2021,7 +2021,9 @@ impl Chat {
                 Some(Sensor::On { .. }) => Some(UsageNote::SensorNoLimits),
                 None => None,
             },
-            sensor_window_missing: sensor_on && session_reading.and_then(|r| r.window).is_none(),
+            // Only when this session has no reading of its own (decisions.md,
+            // 2 December): its own reading without a window size is not "yet".
+            sensor_window_missing: sensor_on && session_reading.is_none(),
             queued: v.queued.clone(),
             timings: times.0,
             question,

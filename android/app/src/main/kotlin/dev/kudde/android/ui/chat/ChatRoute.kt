@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.kudde.android.KuddeApp
@@ -47,6 +48,12 @@ import uniffi.kudde_mobile.ChatUpload
 
 /** How long the terminal view waits for an event before its next look at the terminal. */
 private const val WATCH_MS = 10_000L
+
+/** What one route told the hub of the usage sheet, and whether its screen is started (main thread). */
+private class UsageTeller {
+    var seen = false
+    var told: Boolean? = null
+}
 
 /** One visit to a terminal: its chat in the hub, the state held for it, the switch and the poll lock. */
 class ChatVisit(val key: AgentKey, val chat: ChatInterface?, val state: ChatState, val switch: ChatSwitch) {
@@ -190,15 +197,50 @@ fun ChatRoute(
             else -> state.closeSheet()
         }
     }
-    // The hub reads the plan limits on the sheet's opening and while it stays open (design D1).
-    // A closed sheet is the hub's start, so it hears only an opening and the closing after it.
-    val toldOpen = remember(visit) { booleanArrayOf(false) }
-    LaunchedEffect(visit.chat, state.usageOpen) {
-        val chat = visit.chat ?: return@LaunchedEffect
-        val open = state.usageOpen
-        if (!open && !toldOpen[0]) return@LaunchedEffect
-        toldOpen[0] = open
-        withContext(Dispatchers.IO) { chat.setUsageOpen(open) }
+    // The hub reads the plan limits on the sheet's opening and while it is seen (design D1,
+    // review 206): the sheet shows and this route is on a started screen. Leaving the chat
+    // closes the sheet; a stop (the background, a rotation) only tells the hub, and the sheet
+    // stays for the return or the rebuilt route. Each change reaches the hub on the app's scope,
+    // which a route that goes cannot cancel, one at a time and as what is seen when it is
+    // told, so an older call cannot undo a newer one. A route tells it first, whatever came before.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val usage = remember(visit) { UsageTeller() }
+    val tellUsage = remember(visit) {
+        {
+            visit.chat?.let { chat ->
+                app.chatScope.launch {
+                    state.usageTold.withLock {
+                        val open = state.usageShows && usage.seen
+                        if (usage.told != open) {
+                            usage.told = open
+                            withContext(Dispatchers.IO) { chat.setUsageOpen(open) }
+                        }
+                    }
+                }
+            }
+            Unit
+        }
+    }
+    LaunchedEffect(visit, state.usageShows) { tellUsage() }
+    DisposableEffect(visit, lifecycle) {
+        // Added to a started screen, it hears ON_START at once.
+        val seen = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> usage.seen = true
+                Lifecycle.Event.ON_STOP -> usage.seen = false
+                else -> return@LifecycleEventObserver
+            }
+            tellUsage()
+        }
+        lifecycle.addObserver(seen)
+        onDispose {
+            lifecycle.removeObserver(seen)
+            usage.seen = false
+            // Gone from a started screen: the person left the chat, and the sheet goes with it.
+            // A screen being rebuilt (a rotation) is stopped first, and keeps the sheet.
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) state.usageOpen = false
+            tellUsage()
+        }
     }
     ChatScreen(
         header = header,

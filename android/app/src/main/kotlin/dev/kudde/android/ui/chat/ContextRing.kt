@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.accessibilityClassName
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -30,9 +31,13 @@ import dev.kudde.android.ui.theme.KuddeTheme
 // the border colour and the share drawn clockwise from the top, capped at
 // full, in [shareColor]; track only without a share. A 48 dp button, read as
 // one node: its spoken value, the role of a button, the action "Show usage",
-// and range information only with a share.
+// and range information only with a share. Compose UI (1.11.4) names a node
+// with range information android.widget.ProgressBar to Android, over its role;
+// the ring names itself a button again, which Compose applies last (review 202).
 
 const val SHOW_USAGE = "Show usage"
+
+private const val ANDROID_BUTTON = "android.widget.Button"
 
 /** A share's colour (decision 7): the text colour below 80%, working from 80%, needs-you from 95%. */
 fun shareColor(percent: UInt, c: KuddeColors): Color = when {
@@ -54,6 +59,7 @@ fun ContextRing(used: ULong?, window: ULong?, percent: UInt?, onShow: () -> Unit
             .clickable(role = Role.Button, onClickLabel = SHOW_USAGE, onClick = onShow)
             .clearAndSetSemantics {
                 role = Role.Button
+                accessibilityClassName = ANDROID_BUTTON
                 stateDescription = spoken
                 onClick(label = SHOW_USAGE) { onShow(); true }
                 if (share != null) progressBarRangeInfo = ProgressBarRangeInfo(minOf(share, 100u).toFloat(), 0f..100f)

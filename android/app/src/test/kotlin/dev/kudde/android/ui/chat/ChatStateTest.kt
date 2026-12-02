@@ -166,6 +166,21 @@ class ChatStateTest {
     }
 
     @Test
+    fun oneHourAndOneDayAreSingular() {
+        // The owner's wording (2 December): "1 hour" for 60 to 119 minutes, "1 day" for 1,440 to 2,879.
+        assertEquals("1 hour", windowName(60u))
+        assertEquals("1 hour", windowName(119u))
+        assertEquals("2 hours", windowName(120u))
+        assertEquals("1 day", windowName(1_440u))
+        assertEquals("1 day", windowName(2_879u))
+        assertEquals("2 days", windowName(2_880u))
+        // The spoken row takes the sheet's name.
+        val now = at(1, 9, 0)
+        assertEquals("1 hour, 41% used, resets at 09:30", windowSpoken(ChatWindow(60u, 41.0, now + 1_800), usageWindowName(60u, null), now, utc, true, Locale.US))
+        assertEquals("1 day · Turbo, 5% used", windowSpoken(ChatWindow(1_440u, 5.0, null), usageWindowName(1_440u, "Turbo"), now, utc, true, Locale.US))
+    }
+
+    @Test
     fun aResetReadsTodayOrWithItsDay() {
         val now = at(1, 9, 0) // a Tuesday
         assertEquals("Resets 15:00", resetLine(at(1, 15, 0), now, utc, true, Locale.US))

@@ -15,7 +15,6 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import dev.kudde.android.testing.KuddeTestRunner
-import dev.kudde.android.testing.click
 import dev.kudde.android.testing.descriptions
 import dev.kudde.android.testing.focused
 import dev.kudde.android.testing.semanticsNodes
@@ -23,6 +22,8 @@ import dev.kudde.android.testing.stateText
 import dev.kudde.android.testing.texts
 import dev.kudde.android.testing.unmergedSemanticsNodes
 import dev.kudde.android.ui.agent.AgentRouteScenario
+import dev.kudde.android.ui.agent.FakeAgentChat
+import dev.kudde.android.ui.agent.advanceBoth
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TitleBarFixtures
 import dev.kudde.android.ui.theme.KuddeTheme
@@ -265,9 +266,13 @@ class UsageSheetTest {
 
     @Test
     fun nothingToActOn() {
-        show(codex)
+        // Spec "Nothing to act on": a Codex token count with credits ("12.50") and a plan type
+        // ("team"). The hub's poll of it carries neither (usage_tests.rs,
+        // codex_credits_and_plan_type_never_reach_the_poll): one weekly window, no limit name.
+        show(poll(limits = listOf(ChatWindow(10_080u, 6.0, tuesday7)), name = null))
+        assertInOrder(listOf("Plan limits", "Week", "6% used"))
         val texts = sheetTexts().joinToString(" ").lowercase()
-        for (word in listOf("credit", "spend", "plan type", "team", "buy", "reset now")) assertFalse(word, word in texts)
+        for (word in listOf("credit", "12.50", "balance", "spend", "plan type", "team", "buy", "reset now")) assertFalse(word, word in texts)
         assertTrue(
             "no button in the sheet, and the chat behind is not reachable",
             semanticsNodes().none { it.config.getOrNull(SemanticsActions.OnClick) != null },
@@ -279,6 +284,7 @@ class UsageSheetTest {
     @Test
     fun aFreshReadingHasNoAsOfLine() {
         show(codex, clock(14, 9))
+        assertInOrder(listOf("Plan limits", "Week", "6% used"))
         assertTrue(sheetTexts().none { it.startsWith("As of") })
     }
 
@@ -369,6 +375,17 @@ class UsageSheetTest {
     }
 
     @Test
+    fun aReadingOfThisSessionWithoutAWindowSizeShowsTheTokensOnly() {
+        // Review 206: the session's own reading holds limits but no window size. The hub sets no
+        // "missing" flag for it (usage_tests.rs), and the context shows the tokens used and no other line.
+        show(poll(agent = "claude", used = 283_000u, window = null, percent = null, limits = listOf(ChatWindow(300u, 41.0, today(15, 0))), at = today(14, 5)))
+        val texts = sheetTexts()
+        val context = texts.subList(texts.indexOf("Context") + 1, texts.indexOf("Plan limits"))
+        assertEquals("the tokens used and no other line", listOf("283k tokens used"), context)
+        assertInOrder(listOf("Plan limits", "5 hours", "41% used"))
+    }
+
+    @Test
     fun aSensorWithNoReadingAtAll() {
         // decisions.md 2026-12-02: the tokens only, and the limits section's note.
         show(poll(agent = "claude", used = 283_000u, window = null, percent = null, limits = emptyList(), at = null, note = UsageNote.SENSOR_NO_READING, missing = true))
@@ -396,8 +413,8 @@ class UsageSheetTest {
         field.config[SemanticsActions.RequestFocus].action!!.invoke()
         idle()
         assertTrue(unmergedSemanticsNodes().any { it.focused() && it.config.getOrNull(SemanticsActions.SetText) != null })
-        assertTrue(ringNode().click())
-        idle()
+        val ring = ringNode().boundsInWindow
+        tap(ring.center.x, ring.center.y)
         assertTrue(state.usageOpen)
         assertEquals(listOf("Usage"), unmergedSemanticsNodes().single { it.focused() }.texts())
     }
@@ -439,29 +456,155 @@ class UsageSheetTest {
 
     @Test
     fun theSheetHasNoControlUnder48dp() {
-        // Its only ways to act are Back, a tap above and a swipe down; any control it gains must be 48 dp.
+        // Its ways to act are Back, a tap above and a swipe down on its handle; the handle and any
+        // control it gains must be 48 dp to the touch.
         show(sensor)
         val px = 48 * activity.resources.displayMetrics.density - 0.5f
         val sheet = pane()!!.boundsInWindow
-        val controls = semanticsNodes().filter { it.config.getOrNull(SemanticsActions.OnClick) != null && it.boundsInWindow.overlaps(sheet) }
-        assertTrue(controls.all { it.boundsInWindow.width >= px && it.boundsInWindow.height >= px })
+        val handle = unmergedSemanticsNodes().filter { it.config.getOrNull(SemanticsProperties.TestTag) == USAGE_HANDLE }
+        assertEquals("the drag handle is a control of the sheet", 1, handle.size)
+        val controls = handle + semanticsNodes().filter { it.config.getOrNull(SemanticsActions.OnClick) != null && it.boundsInWindow.overlaps(sheet) }
+        assertTrue("controls to measure", controls.isNotEmpty())
+        for (c in controls) {
+            val b = c.boundsInWindow
+            assertTrue("${c.config} is ${b.width} x ${b.height} px, at least $px", b.width >= px && b.height >= px)
+        }
+    }
+
+    @Test
+    fun theChatBehindIsHiddenFromAScreenReaderWhileTheSheetShows() {
+        val state = show(codex, open = false)
+        fun chatHeard() = semanticsNodes().any { n -> n.texts().any { said in it } }
+        fun barHeard() = semanticsNodes().any { it.stateText()?.startsWith("Context, ") == true }
+        assertTrue(chatHeard() && barHeard())
+        state.usageOpen = true
+        idle()
+        assertNotNull(pane())
+        assertFalse("the messages are not read behind the sheet", chatHeard())
+        assertFalse("nor the title bar", barHeard())
+        activity.onBackPressedDispatcher.onBackPressed()
+        idle()
+        assertNull(pane())
+        assertTrue("both are read again once it closes", chatHeard() && barHeard())
     }
 
     // --- The route: Back closes the sheet first, and the hub knows while it is open ---
 
+    // Review 206: the hub reads limits only while the sheet shows, so every way the sheet goes
+    // reaches it, and a new route tells it what shows rather than trusting an older route.
+
+    /** The route's chat at 283k tokens, shown, with the sheet opened by a finger on the ring. */
+    private fun AgentRouteScenario.openedByTouch(): FakeAgentChat {
+        val chat = rig.ports.chat(rig.key)
+        chat.current = chat.current.copy(gaugeUsed = 283_000u, rows = rows)
+        show(chat = true)
+        val ring = ringNode().boundsInWindow
+        val down = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, ring.center.x, ring.center.y, down)
+        touch(MotionEvent.ACTION_UP, ring.center.x, ring.center.y, down)
+        rig.await("the hub is told the sheet opened") { chat.usageOpens.lastOrNull() == true }
+        assertTrue(state.usageOpen)
+        rig.frames()
+        draw()
+        assertEquals("its title shows", "Usage", pane()?.config?.getOrNull(SemanticsProperties.PaneTitle))
+        return chat
+    }
+
+    /** Waits out every call on its way, then gives what the hub was told after its last opening. */
+    private fun AgentRouteScenario.toldAfterOpening(chat: FakeAgentChat): List<Boolean> {
+        rig.advanceBoth(300)
+        val told = chat.usageOpens.toList()
+        return told.drop(told.indexOf(true) + 1)
+    }
+
     @Test
     fun theRouteTellsTheHubAndBackClosesTheSheetFirst() = AgentRouteScenario().use {
-        val chat = it.rig.ports.chat(it.rig.key)
-        chat.current = chat.current.copy(gaugeUsed = 283_000u)
-        it.show(chat = true)
-        assertTrue(ringNode().click())
-        it.rig.frames()
-        it.rig.await("the hub is told the sheet opened") { chat.usageOpens.toList() == listOf(true) }
-        assertTrue(it.state.usageOpen)
+        val chat = it.openedByTouch()
         it.back()
         assertFalse("Back closed the sheet", it.state.usageOpen)
         assertEquals("and stayed in the chat", it.rig.key, it.rig.home.openKey)
-        it.rig.await("the hub is told the sheet closed") { chat.usageOpens.toList() == listOf(true, false) }
+        it.rig.await("the hub is told the sheet closed") { chat.usageOpens.lastOrNull() == false }
+        assertEquals("a new route tells what shows first: no sheet", listOf(false, true, false), chat.usageOpens.toList())
+    }
+
+    @Test
+    fun aTapOnTheRingOpensTheSheetAndSendsNothingToTheSession() = AgentRouteScenario().use {
+        val chat = it.openedByTouch()
+        it.rig.advanceBoth(300)
+        assertEquals("nothing reached the session through the chat", emptyList<String>(), chat.sent.toList())
+        val typed = it.rig.ports.opens.flatMap { o -> o.view.calls }.filter { c -> listOf("paste", "type", "tap", "click", "backspace", "interrupt").any(c::startsWith) }
+        assertEquals("nor through the terminal", emptyList<String>(), typed)
+    }
+
+    @Test
+    fun dismissedThenLeftBeforeTheCloseIsToldTheHubHearsIt() = AgentRouteScenario().use {
+        val chat = it.openedByTouch()
+        // Back and leaving the agent in one go, with no frame between them.
+        it.back(frames = false)
+        it.rig.home.close()
+        it.rig.frames()
+        it.rig.await("the close reaches the hub") { chat.usageOpens.lastOrNull() == false }
+        assertFalse(it.state.usageOpen)
+        val told = it.toldAfterOpening(chat)
+        assertTrue("$told: closed, never opened again", told.isNotEmpty() && told.none { open -> open })
+    }
+
+    @Test
+    fun leavingTheChatWithTheSheetOpenClosesIt() = AgentRouteScenario().use {
+        val chat = it.openedByTouch()
+        it.rig.home.close()
+        it.rig.frames()
+        it.rig.await("the hub is told the sheet went") { chat.usageOpens.lastOrNull() == false }
+        assertFalse("the sheet does not wait for the return", it.state.usageOpen)
+        // Coming back opens the chat, not the sheet, and the hub hears no opening.
+        it.rig.home.open(it.rig.key)
+        it.rig.advanceBoth(300)
+        assertNull(pane())
+        assertTrue("no true for a sheet nobody sees", it.toldAfterOpening(chat).none { open -> open })
+    }
+
+    @Test
+    fun theBackgroundTellsTheHubAndKeepsTheSheet() = AgentRouteScenario().use {
+        val chat = it.openedByTouch()
+        it.controller!!.pause().stop()
+        it.rig.await("the hub is told nobody sees the sheet") { chat.usageOpens.lastOrNull() == false }
+        assertTrue("the sheet stays for the return", it.state.usageOpen)
+        it.controller!!.start().resume()
+        it.rig.await("the hub is told it is seen again") { chat.usageOpens.lastOrNull() == true }
+        it.rig.frames()
+        it.draw()
+        assertEquals("Usage", pane()?.config?.getOrNull(SemanticsProperties.PaneTitle))
+        assertEquals(listOf(false, true), it.toldAfterOpening(chat))
+    }
+
+    @Test
+    fun aRotationKeepsTheSheet() = AgentRouteScenario().use {
+        val chat = it.openedByTouch()
+        it.recreate()
+        it.rig.await("the rebuilt route tells the hub the sheet is seen") {
+            chat.usageOpens.toList().let { told -> told.size > 2 && told.last() }
+        }
+        assertTrue(it.state.usageOpen)
+        assertEquals("the sheet shows in the rebuilt screen", "Usage", pane()?.config?.getOrNull(SemanticsProperties.PaneTitle))
+        assertEquals("closed while the screen was rebuilt, then open", listOf(false, true), it.toldAfterOpening(chat))
+    }
+
+    @Test
+    fun aNewRouteDoesNotTrustAnOpenHub() = AgentRouteScenario().use {
+        // The hub still holds an opening an earlier route told it; this route shows no sheet.
+        val chat = it.rig.ports.chat(it.rig.key)
+        chat.current = chat.current.copy(gaugeUsed = 283_000u)
+        chat.setUsageOpen(true)
+        it.show(chat = true)
+        it.rig.await("the route tells it the sheet is closed") { chat.usageOpens.toList() == listOf(true, false) }
+    }
+
+    @Test
+    fun theSheetGoingWithTheGaugeIsToldToTheHub() = AgentRouteScenario().use {
+        val chat = it.openedByTouch()
+        chat.current = chat.current.copy(gaugeUsed = null)
+        it.rig.await("the poll without a token count closes the sheet's reading") { chat.usageOpens.lastOrNull() == false }
+        assertNull(pane())
     }
 
     private fun ringNode(): SemanticsNode = semanticsNodes().single { it.stateText()?.startsWith("Context, ") == true }

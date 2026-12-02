@@ -129,6 +129,25 @@ async fn codex_poll_carries_windows_time_name_and_missing_note() {
 }
 
 #[tokio::test]
+async fn codex_credits_and_plan_type_never_reach_the_poll() {
+    // Spec "Nothing to act on": the token count has credits and a plan type;
+    // the poll the sheet draws from carries neither.
+    let (chat, _, _) = fake_chat(String::new());
+    let count = json!({"type":"event_msg","timestamp":"2026-11-20T09:00:00Z",
+        "payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100},"model_context_window":1000},
+        "rate_limits":{"limit_name":null,"primary":{"window_minutes":10080,"used_percent":6.0,"resets_at":1795500000i64},
+        "credits":{"has_credits":true,"unlimited":false,"balance":"12.50"},"plan_type":"team"}}});
+    load(&chat, Agent::Codex, LOG, &count.to_string());
+    let p = chat.view("idle", true, Times::default(), None);
+    assert_eq!(p.limits, vec![window(10080, 6.0, Some(1795500000))]);
+    assert_eq!(p.limits_name, None);
+    let all = format!("{p:?}");
+    for word in ["team", "12.50", "credit", "balance", "plan"] {
+        assert!(!all.contains(word), "{word} in {all}");
+    }
+}
+
+#[tokio::test]
 async fn codex_scan_only_on_sheet_open_and_each_minute() {
     let (chat, c, calls) = fake_chat(reading(11, 35.0));
     load(&chat, Agent::Codex, LOG, &reading(9, 20.0));
@@ -594,6 +613,32 @@ async fn claude_sensor_cases_give_the_note_window_and_limits() {
             window: None,
             percent: None,
             missing: true,
+            limits: vec![window(300, 41.0, Some(1795208400))],
+            at: Some(1000),
+        },
+        // Review 206: this session's own reading without a window size is a
+        // reading, so the sheet says nothing of a missing one (decisions.md,
+        // 2 December: that line is for another session's reading only).
+        Case {
+            name: "this session, limits and no window size",
+            out: sensor(Some(&sensor_reading(1000, None, five_41.clone())), None),
+            note: None,
+            window: None,
+            percent: None,
+            missing: false,
+            limits: vec![window(300, 41.0, Some(1795208400))],
+            at: Some(1000),
+        },
+        Case {
+            name: "this session without a window size, and another session's reading",
+            out: sensor(
+                Some(&sensor_reading(1000, None, five_41.clone())),
+                Some(&sensor_reading(900, Some(200_000), Value::Null)),
+            ),
+            note: None,
+            window: None,
+            percent: None,
+            missing: false,
             limits: vec![window(300, 41.0, Some(1795208400))],
             at: Some(1000),
         },

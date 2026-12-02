@@ -87,6 +87,9 @@ data class UsageClock(val now: Long, val zone: ZoneId, val is24h: Boolean, val l
 /** The test tag of a share's bar: bars are drawn only, never read. */
 const val USAGE_BAR = "usage-bar"
 
+/** The test tag of the drag handle's touch target. */
+const val USAGE_HANDLE = "usage-handle"
+
 const val USAGE = "Usage"
 const val USAGE_CONTEXT = "Context"
 const val USAGE_PLAN_LIMITS = "Plan limits"
@@ -166,7 +169,7 @@ internal fun UsageSheet(poll: ChatPoll, machine: String?, clock: UsageClock, onC
         Box(Modifier.fillMaxSize().background(KuddeScrim).pointerInput(Unit) { detectTapGestures { close() } })
         val title = remember { FocusRequester() }
         LaunchedEffect(Unit) { title.requestFocus() }
-        Column(
+        Box(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -180,22 +183,26 @@ internal fun UsageSheet(poll: ChatPoll, machine: String?, clock: UsageClock, onC
                 .nestedScroll(nested)
                 .semantics { paneTitle = USAGE },
         ) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(c.input))
+                }
+                Column(
+                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                        .navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 16.dp),
+                ) {
+                    BasicText(USAGE, Modifier.focusRequester(title).focusable(), style = KuddeType.sheetTitle.copy(color = c.fg))
+                    if (machine != null) Line("${usageAgentName(poll.agent)} on $machine", c.muted)
+                    ContextSection(poll)
+                    LimitsSection(poll, clock)
+                }
+            }
+            // The handle's touch target: 48 dp from the sheet's top edge, over the drawn handle
+            // and the top of the content, so a swipe down there moves the sheet. Drawn nothing.
             Box(
-                Modifier.fillMaxWidth().draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) })
-                    .padding(top = 10.dp, bottom = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(c.input))
-            }
-            Column(
-                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    .navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 16.dp),
-            ) {
-                BasicText(USAGE, Modifier.focusRequester(title).focusable(), style = KuddeType.sheetTitle.copy(color = c.fg))
-                if (machine != null) Line("${usageAgentName(poll.agent)} on $machine", c.muted)
-                ContextSection(poll)
-                LimitsSection(poll, clock)
-            }
+                Modifier.fillMaxWidth().height(48.dp).testTag(USAGE_HANDLE)
+                    .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+            )
         }
     }
 }

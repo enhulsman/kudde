@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.kudde.android.ui.agents.AgentKey
+import kotlinx.coroutines.sync.Mutex
 import uniffi.kudde_mobile.ChatCall
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
@@ -74,6 +75,13 @@ class ChatState {
     var olderLoads by mutableIntStateOf(0)
     /** Whether the usage sheet is open (a tap on the ring). */
     var usageOpen by mutableStateOf(false)
+
+    /** The sheet shows: open, over a chat with a gauge to show it from. */
+    val usageShows: Boolean
+        get() = usageOpen && poll?.let { gaugeSpoken(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) } != null
+
+    /** The hub hears the sheet's changes one at a time, in order (ChatRoute). */
+    val usageTold = Mutex()
 
     /** The question card's taps and field, and what TalkBack heard of it. */
     val card = QuestionCard()
@@ -242,7 +250,9 @@ fun windowName(minutes: UInt?): String = when {
     minutes == null -> "Window"
     minutes == 300u -> "5 hours"
     minutes == 10_080u -> "Week"
+    minutes in 60u..119u -> "1 hour"
     minutes < 1_440u -> "${maxOf(1u, minutes / 60u)} hours"
+    minutes < 2_880u -> "1 day"
     else -> "${minutes / 1_440u} days"
 }
 
