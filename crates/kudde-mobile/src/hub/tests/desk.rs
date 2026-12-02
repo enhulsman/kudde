@@ -871,3 +871,77 @@ async fn a_newer_version_after_a_proven_read_keeps_placement_known() {
         "a version above a proven read is proven too"
     );
 }
+
+/// Review 200 (R3): A, B and C asked in order; C proves placement at version
+/// 4, A answers at version 5 and inherits that proof, and only then B fails.
+/// B was asked before C, so its failure says nothing about C's proof.
+#[tokio::test(start_paused = true)]
+async fn an_older_failure_after_an_inherited_proof_keeps_placement_known() {
+    let mut r = rig("desk-inherited-proof");
+    let mut c = connect(
+        &mut r,
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let s = ready(&mut r, &mut c, doc("website")).await;
+    assert_eq!(offered(&s), ["t3"]);
+
+    c.event(1, "doc", "", json!({"name":"herdr-app"})).await;
+    let a = read(&mut c).await;
+    c.event(2, "doc", "", json!({"name":"herdr-app"})).await;
+    let b = read(&mut c).await;
+    c.event(3, "doc", "", json!({"name":"herdr-app"})).await;
+    let newest = read(&mut c).await;
+    answer(&mut c, &newest, doc("proven"), 4).await;
+    r.until("C's document", |s| first_name(s) == "proven").await;
+    answer(&mut c, &a, doc("later"), 5).await;
+    r.until("A's newer document", |s| first_name(s) == "later")
+        .await;
+    assert_eq!(offered(&r.hub.snapshot()), ["t3"]);
+    c.refuse(&b, "failed", "cannot read").await;
+    barrier(&r, &mut c).await;
+    assert_eq!(
+        offered(&r.hub.snapshot()),
+        ["t3"],
+        "B was asked before C, which proved placement"
+    );
+}
+
+/// Review 200 (R1): an attempt replaced before it began its link (its worker
+/// paused between subscribing and `begin_link`) must not clear the placement
+/// the newer attempt has proven since.
+#[tokio::test(start_paused = true)]
+async fn a_replaced_attempt_beginning_its_link_late_keeps_the_new_placement() {
+    let mut r = rig("desk-late-begin");
+    let mut c = connect(
+        &mut r,
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let s = ready(&mut r, &mut c, doc("website")).await;
+    assert_eq!(offered(&s), ["t3"]);
+    let old_epoch = r.hub.state.lock().unwrap().live[WS].epoch;
+
+    // The same endpoint saved again: a new attempt replaces the old one.
+    r.hub.update_machine(WS, WS, 22, "dev").unwrap();
+    let mut c = r.core().await;
+    c.serve_start = true;
+    c.connect(
+        "0.1.15",
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let req = read(&mut c).await;
+    answer(&mut c, &req, doc("website"), 2).await;
+    r.until("offered again", |s| offered(s) == ["t3"]).await;
+    assert_ne!(r.hub.state.lock().unwrap().live[WS].epoch, old_epoch);
+
+    // The replaced attempt reaches begin_link only now.
+    assert_eq!(r.hub.begin_link(WS, old_epoch), None);
+    barrier(&r, &mut c).await;
+    assert_eq!(
+        offered(&r.hub.snapshot()),
+        ["t3"],
+        "a replaced attempt cleared the new link's proof"
+    );
+}

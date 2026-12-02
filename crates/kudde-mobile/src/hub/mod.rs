@@ -1271,6 +1271,23 @@ impl HubCore {
     }
 
     /// Takes the machine's terminals after a snapshot or a push.
+    /// A connection of attempt `epoch` starts its desk link (see
+    /// [`desk::DeskReads::begin_link`]); its id.
+    /// None when the attempt was replaced, under the same lock as the
+    /// replacement: a replaced attempt leaves the newer link's placement
+    /// alone (review 200 R1).
+    pub(super) fn begin_link(self: &Arc<Self>, name: &str, epoch: u64) -> Option<u64> {
+        self.with(|_, st| {
+            st.live.get(name).filter(|l| l.epoch == epoch)?;
+            Some(
+                st.desk_reads
+                    .entry(name.to_owned())
+                    .or_default()
+                    .begin_link(st.desks.get_mut(name)),
+            )
+        })
+    }
+
     fn observe(
         self: &Arc<Self>,
         name: &str,
@@ -1548,12 +1565,9 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
         Err(e) => return Outcome::retry(unreachable(e.to_string())),
     };
     // Before the terminals are published: the old index proves nothing now.
-    let link = hub.with(|_, st| {
-        st.desk_reads
-            .entry(name.to_owned())
-            .or_default()
-            .begin_link(st.desks.get_mut(name))
-    });
+    let Some(link) = hub.begin_link(name, epoch) else {
+        return Outcome::wait(MachineState::Paused);
+    };
     let mut lines = EventLines::new(&snapshot);
     let connected_at = Instant::now();
     if !hub.observe(

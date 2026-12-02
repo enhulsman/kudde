@@ -125,7 +125,7 @@ impl DeskReads {
     pub fn failed(&mut self, ticket: u64, held: Option<&mut HeldDesk>) {
         self.failed = self.failed.max(ticket);
         if let Some(held) = held
-            && held.ticket < ticket
+            && held.proof < ticket
         {
             held.placement_known = false;
         }
@@ -148,9 +148,13 @@ impl DeskReads {
 /// Kept outside Live so a lost connection keeps the last seated view.
 pub(super) struct HeldDesk {
     pub version: u64,
-    /// The read it came from, and whether no newer read failed since.
+    /// The read it came from, which orders later answers.
     pub ticket: u64,
+    /// Whether no read newer than `proof` failed since; `proof` is the
+    /// newest read behind the placement, which an inherited proof keeps
+    /// (review 200 R3).
     pub placement_known: bool,
+    pub proof: u64,
     pub read: Result<Desk, DeskNote>,
     pub seated: DeskView,
     /// Read on the connection there is now, and no read failed since: only
@@ -169,12 +173,14 @@ impl HeldDesk {
         fresh: bool,
         ticket: u64,
         placement_known: bool,
+        proof: u64,
     ) -> Self {
         let seated = seated(&read, terminals);
         Self {
             version,
             ticket,
             placement_known,
+            proof,
             read,
             seated,
             fresh,

@@ -253,21 +253,28 @@ pub(super) async fn read_layout_with(
                 // connection's (rename-from-phone D4).
                 let fresh = version.is_some() && !client.is_ended();
                 // A document at least as new as a read that proved placement
-                // proves it too, whatever its ticket (review 164).
-                let known = proven
-                    || st.desks.get(&name).is_some_and(|h| {
-                        h.placement_known && version.unwrap_or(0) >= h.version
-                    });
+                // proves it too, whatever its ticket (review 164). Review 200
+                // R3: it keeps that read's ticket as its proof, so a failure
+                // asked before the proving read does not clear it.
+                let version = version.unwrap_or(0);
+                let inherited = st
+                    .desks
+                    .get(&name)
+                    .filter(|h| h.placement_known && version >= h.version)
+                    .map(|h| h.proof);
+                let known = proven || inherited.is_some();
+                let proof = inherited.map_or(ticket, |p| p.max(ticket));
                 st.desks.insert(
                     name,
                     super::desk::HeldDesk::new(
-                        version.unwrap_or(0),
+                        version,
                         read,
                         assigned,
                         &live.terminals,
                         fresh,
                         ticket,
                         known,
+                        proof,
                     ),
                 );
             }
