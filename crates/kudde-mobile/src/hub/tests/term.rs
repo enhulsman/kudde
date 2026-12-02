@@ -656,6 +656,96 @@ async fn a_sibling_size_that_appears_and_goes_stays_unhandled() {
     );
 }
 
+/// Waits until the hub's published size for t3 is `size`.
+async fn until_published(rig: &Rig, size: Option<(u16, u16)>) {
+    let sizes = rig.hub.connection(WS).borrow().clone().unwrap().sizes;
+    while sizes.borrow().get("t3").copied() != size {
+        tokio::task::yield_now().await;
+    }
+}
+
+// Review 208 B1: while a reattach for 100x30 is outstanding, t3 goes to
+// 120x40 and back to 100x30. The reply comes at 120x40. The task reads only
+// the latest publication, 100x30 again, but it is a new one for t3, so the
+// sibling asks again instead of staying pending for good.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_asks_again_when_its_terminal_went_away_and_back_meanwhile() {
+    let (rig, mut core, mut o) = watching_as("term-a-b-a", true).await;
+    core.event(1, "size", "t3", json!({"cols": 100, "rows": 30}))
+        .await;
+    let close = core.frame().await;
+    assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    core.event(2, "size", "t3", json!({"cols": 120, "rows": 40}))
+        .await;
+    until_published(&rig, Some((120, 40))).await;
+    core.event(3, "size", "t3", json!({"cols": 100, "rows": 30}))
+        .await;
+    until_published(&rig, Some((100, 30))).await;
+    let terminal = json!({"address": "t3", "cols": 120, "rows": 40});
+    core.reply_to(&req, json!({"channel": 7, "terminal": terminal}))
+        .await;
+    let again = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let f = core.frame().await;
+            if (f.channel, f.kind) == (7, wire::CLOSE) {
+                return;
+            }
+            if f.channel == 0 && f.kind == wire::DATA {
+                let req: Value = serde_json::from_slice(&f.payload).unwrap();
+                if req["method"] == "terminal.get" {
+                    core.reply_to(&req, json!({"address": "t3", "cols": 120, "rows": 40}))
+                        .await;
+                }
+            }
+        }
+    })
+    .await;
+    assert!(again.is_ok(), "the sibling did not ask again for 100x30");
+    let params = core.attach(9, (100, 30)).await;
+    assert_eq!(params["observe"], true);
+    core.get((100, 30)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching && s.cols == 100)
+        .await;
+    settle().await;
+    assert!(!o.cmds.size_unhandled());
+}
+
+// Review 208 B2: the size appears and goes again before the task's first
+// read (no settle between them). The task sees no size, as before the
+// attach, but t3 had one meanwhile, so the attach's grid is not handled.
+#[tokio::test(start_paused = true)]
+async fn a_size_that_came_and_went_before_the_first_read_stays_unhandled() {
+    let mut rig = rig("term-came-went");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![agent("t3", "blocked", 1)])
+        .await;
+    rig.until_state(WS, connected).await;
+    let mut o = open_as(&rig, false, true);
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    core.event(1, "size", "t3", json!({"cols": 80, "rows": 24}))
+        .await;
+    until_published(&rig, Some((80, 24))).await;
+    core.event(2, "removed", "t3", json!({})).await;
+    until_published(&rig, None).await;
+    let terminal = json!({"address": "t3", "cols": 80, "rows": 24});
+    core.reply_to(&req, json!({"channel": 5, "terminal": terminal}))
+        .await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching)
+        .await;
+    settle().await;
+    assert!(
+        o.cmds.size_unhandled(),
+        "a size came and went before the first read"
+    );
+}
+
 // Review 153 F2 and 182 F1: a sibling watch is observe-only even through its
 // exported view. No command takes over, types, clicks, resizes or interrupts,
 // and after a reconnect it attaches as an observer again.

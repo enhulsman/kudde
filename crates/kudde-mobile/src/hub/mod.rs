@@ -403,15 +403,50 @@ pub(crate) type Sizes = Arc<Published>;
 pub(crate) struct Published {
     pub seq: u64,
     pub sizes: HashMap<String, (u16, u16)>,
+    /// For each terminal whose size came, changed or went on this
+    /// connection, the publication that last did so. A task that reads only
+    /// the latest publication still sees that a size changed and changed
+    /// back meanwhile (review 208).
+    pub changed: HashMap<String, u64>,
 }
 
 impl Published {
-    pub(crate) fn new(sizes: HashMap<String, (u16, u16)>) -> Self {
+    fn next_seq() -> u64 {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+
+    /// A connection's first publication: every size it holds is new.
+    pub(crate) fn new(sizes: HashMap<String, (u16, u16)>) -> Self {
+        let seq = Self::next_seq();
+        let changed = sizes.keys().map(|a| (a.clone(), seq)).collect();
         Published {
-            seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
+            seq,
             sizes,
+            changed,
         }
+    }
+
+    /// The publication after this one on the same connection.
+    pub(crate) fn next(&self, sizes: HashMap<String, (u16, u16)>) -> Self {
+        let seq = Self::next_seq();
+        let mut changed = self.changed.clone();
+        for address in self.sizes.keys().chain(sizes.keys()) {
+            if self.sizes.get(address) != sizes.get(address) {
+                changed.insert(address.clone(), seq);
+            }
+        }
+        Published {
+            seq,
+            sizes,
+            changed,
+        }
+    }
+
+    /// The publication that last changed this terminal's size; 0 for none.
+    #[cfg_attr(not(feature = "vt"), allow(dead_code))]
+    pub(crate) fn changed_at(&self, address: &str) -> u64 {
+        self.changed.get(address).copied().unwrap_or(0)
     }
 }
 
@@ -1503,7 +1538,7 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
                     if s.sizes == now {
                         false
                     } else {
-                        *s = Arc::new(Published::new(now));
+                        *s = Arc::new(s.next(now));
                         true
                     }
                 });

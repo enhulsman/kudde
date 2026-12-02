@@ -436,9 +436,13 @@ impl Task {
                 return;
             };
             self.state(TermPhase::Attaching, None);
-            let (before, before_seq) = {
+            let (before, before_seq, before_at) = {
                 let sizes = conn.sizes.borrow();
-                (sizes.get(self.address.as_ref()).copied(), sizes.seq)
+                (
+                    sizes.get(self.address.as_ref()).copied(),
+                    sizes.seq,
+                    sizes.changed_at(self.address.as_ref()),
+                )
             };
             let mode = if self.lead {
                 Mode::Typing
@@ -448,7 +452,7 @@ impl Task {
             let over = match Viewer::open(&conn.client, &self.address, self.phone, mode).await {
                 Ok((viewer, attached)) => {
                     self.check_observe_size(&conn, before, &attached);
-                    self.attached(&conn, viewer, attached, before, before_seq)
+                    self.attached(&conn, viewer, attached, before, before_seq, before_at)
                         .await
                 }
                 Err(e) => {
@@ -598,6 +602,7 @@ impl Task {
     /// Runs one attach. `seen` is the size the event stream reported when the
     /// attach was asked for: a size reported since then (even before the
     /// attach reply) is applied, so a resize during the attach is not lost.
+    /// `seen_at` is the publication that last changed it (review 208).
     async fn attached(
         &mut self,
         conn: &Conn,
@@ -605,6 +610,7 @@ impl Task {
         attached: Attached,
         mut seen: Option<(u16, u16)>,
         seen_seq: u64,
+        mut seen_at: u64,
     ) -> Over {
         let Some(mut vt) = self.fresh_vt(conn.epoch, &attached) else {
             return Over::Pause;
@@ -618,9 +624,10 @@ impl Task {
             || seen.is_none_or(|s| s == (attached.cols, attached.rows));
         let first = if ready { seen_seq } else { NOT_HANDLED };
         self.handled.store(first, Ordering::SeqCst);
-        // A published size the desk answered with another grid: not asked
-        // again until the hub publishes another size for this terminal.
-        let mut refused: Option<(u16, u16)> = None;
+        // The publication of this terminal's size that the desk answered with
+        // another grid: not asked again until a later publication changes
+        // this terminal's size, even to the same size (review 208 B1).
+        let mut refused: Option<u64> = None;
         // Look at the current size once at the start, whatever was marked seen.
         sizes.mark_changed();
         // A closed sizes channel answers changed() at once, forever: stop
@@ -664,9 +671,13 @@ impl Task {
                         sizes_open = false;
                         continue;
                     }
-                    let (size, seq) = {
+                    let (size, seq, at) = {
                         let sizes = sizes.borrow_and_update();
-                        (sizes.get(self.address.as_ref()).copied(), sizes.seq)
+                        (
+                            sizes.get(self.address.as_ref()).copied(),
+                            sizes.seq,
+                            sizes.changed_at(self.address.as_ref()),
+                        )
                     };
                     // A watching sibling's grid is the desk's: compare with it, not with the
                     // size seen when asking, which the attach reply may differ from (review 192).
@@ -674,24 +685,27 @@ impl Task {
                     let same = if watching { size.is_none_or(|s| s == viewer.size()) } else { size == seen };
                     if same {
                         // Nothing to do for this terminal. A size that went missing stays
-                        // unhandled: its grid is not the desk's any more.
-                        if size.is_some() || seen.is_none() {
+                        // unhandled: its grid is not the desk's any more. So does one that
+                        // came and went between two reads (review 208 B2).
+                        if size.is_some() || (seen.is_none() && at == seen_at) {
                             self.handled.store(seq, Ordering::SeqCst);
                         }
                         if size.is_some() {
                             // Seen, so its going missing later is a change (review 198 B2).
                             seen = size;
+                            seen_at = at;
                             refused = None;
                         }
                         continue;
                     }
-                    if watching && size == refused {
+                    if watching && refused == Some(at) {
                         // A publication about another terminal: the desk already
                         // answered this size with another grid, which stays
                         // unhandled without a reattach each time (review 198 B1).
                         continue;
                     }
                     seen = size;
+                    seen_at = at;
                     if let Some((c, r)) = size {
                         let before = (c, r);
                         if !viewer.attachment_sizes().any(|size| size == before) {
@@ -719,7 +733,7 @@ impl Task {
                                         refused = None;
                                         self.handled.store(seq, Ordering::SeqCst);
                                     } else {
-                                        refused = size;
+                                        refused = Some(at);
                                     }
                                 }
                             }
