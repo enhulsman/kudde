@@ -732,9 +732,10 @@ fn usage_atomic_replacement_idle_throttle_and_pruning() {
 #[cfg(feature = "usage-test-faults")]
 #[test]
 fn usage_settings_changed_before_the_last_compare_retries_once_on_and_off() {
-    // The fault hook rewrites the file just before the compare that precedes
-    // the rename. A write between that compare and the rename is not caught:
-    // design.md, Risks, "A write in the last instant".
+    // The fault hook rewrites the file just before the first compare (for
+    // off the only one; on compares again just before its rename). A write
+    // between the last compare and the rename is not caught: design.md,
+    // Risks, "A write in the last instant".
     let d = Desk::new();
     let original = r#"{"statusLine":null,"other":0}"#;
     let settings = d.settings();
@@ -1042,8 +1043,152 @@ fn usage_a_fifo_reading_does_not_hang_the_draw() {
     let reading = d.readings().join(SESSION);
     mkfifo(&d, &reading);
     streams(d.draw(&installed, PAYLOAD), 0, b"kept", b"");
-    assert!(reading.is_file());
-    assert_eq!(read(&reading)["window"], 1_000_000);
+    // Not a reading, so not replaced either (review 156).
+    use std::os::unix::fs::FileTypeExt;
+    assert!(
+        fs::symlink_metadata(&reading)
+            .unwrap()
+            .file_type()
+            .is_fifo()
+    );
+}
+
+#[test]
+fn usage_a_reading_never_replaces_a_file_it_did_not_write() {
+    // Astra (156, high): session id `notes` renamed its reading over notes.json.
+    let d = Desk::new();
+    let installed = d.install(None);
+    let notes = d.readings().join("notes.json");
+    aged_file(&notes, b"my own notes", 0);
+    let input =
+        json!({"session_id":"notes","context_window":{"context_window_size":5}}).to_string();
+    streams(d.draw(&installed, input.as_bytes()), 0, b"", b"");
+    assert_eq!(fs::read(&notes).unwrap(), b"my own notes");
+    // A file without the `at` every reading has is not one.
+    let bare = d.readings().join("Old-2.json");
+    aged_file(&bare, br#"{"v":1}"#, 8);
+    streams(d.draw(&installed, PAYLOAD), 0, b"", b"");
+    assert!(bare.exists());
+    // A temporary name the sensor never makes stays through off.
+    let odd = d.readings().join(".kudde-usage-notes.tmp");
+    aged_file(&odd, b"x", 0);
+    d.off();
+    assert!(odd.exists() && notes.exists() && bare.exists());
+}
+
+#[test]
+fn usage_a_draw_in_flight_saves_nothing_once_off_returns() {
+    // Astra (156, high): a draw that loaded its kept file before off wrote after it.
+    let d = Desk::new();
+    let alternate = d.home.join("alternate");
+    fs::create_dir(&alternate).unwrap();
+    fs::write(alternate.join("settings.json"), "{}").unwrap();
+    assert!(
+        d.cli("on")
+            .env("CLAUDE_CONFIG_DIR", &alternate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let started = d.home.join("started");
+    let installed = d.install(Some(original(&format!(
+        "touch '{}'; cat >/dev/null",
+        started.display()
+    ))));
+    let mut child = d
+        .cmd("timeout")
+        .args(["8", "/bin/sh", "-c", &installed])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..500 {
+        if started.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(started.exists(), "the draw never started its original");
+    d.off();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(PAYLOAD).unwrap();
+    drop(stdin);
+    streams(child.wait_with_output().unwrap(), 0, b"", b"");
+    assert!(!d.readings().join(SESSION).exists());
+    assert!(d.readings().exists(), "the other profile keeps the folder");
+}
+
+#[test]
+fn usage_a_too_large_status_line_is_not_kept() {
+    // Astra (156, high): on kept a file its own draw and off then refused.
+    let d = Desk::new();
+    let settings = d.settings();
+    let entry = json!({"type":"command","command":"printf kept","note":"x".repeat(1024 * 1024)});
+    fs::write(&settings, json!({"statusLine": entry}).to_string()).unwrap();
+    let before = fs::read(&settings).unwrap();
+    desk_message(
+        d.run("on"),
+        2,
+        &format!(
+            "Not changed: {}: the status line is too large to keep.",
+            settings.display()
+        ),
+    );
+    assert_eq!(fs::read(&settings).unwrap(), before);
+    assert_eq!(fs::read_dir(d.backups()).unwrap().count(), 0);
+}
+
+#[test]
+fn usage_desk_commands_refuse_a_kept_folder_that_is_no_folder() {
+    // Astra (156, medium): off opened a FIFO in the kept folder's place to lock it.
+    let d = Desk::new();
+    fs::write(d.settings(), "{}").unwrap();
+    fs::create_dir_all(d.backups().parent().unwrap()).unwrap();
+    mkfifo(&d, &d.backups());
+    let mut cmd = d.cmd("timeout");
+    cmd.args(["8"]).arg(&d.bin).args(["usage", "off"]);
+    desk_message(
+        cmd.output().unwrap(),
+        2,
+        &format!(
+            "Not changed: {}: {} is a link or not a folder.",
+            d.settings().display(),
+            d.backups().display()
+        ),
+    );
+}
+
+#[cfg(feature = "usage-test-faults")]
+#[test]
+fn usage_a_settings_file_replaced_during_the_last_read_retries() {
+    // Astra (156): a replacement while the final read ran passed the compare,
+    // which read the old open file.
+    let d = Desk::new();
+    let settings = d.settings();
+    for verb in ["on", "off"] {
+        fs::write(&settings, r#"{"statusLine":null,"other":0}"#).unwrap();
+        if verb == "off" {
+            d.on();
+        }
+        let first = fs::read_to_string(&settings)
+            .unwrap()
+            .replace("\"other\":0", "\"other\":1");
+        let out = d
+            .cli(verb)
+            .env("KUDDE_TEST_USAGE_REPLACE_IN_READ", &first)
+            .output()
+            .unwrap();
+        if verb == "on" {
+            desk_message(out, 0, &on_message(&settings));
+            assert_eq!(read(&settings)["other"], 1);
+            d.off();
+        } else {
+            desk_message(out, 0, &off_message(&settings));
+            assert_eq!(read(&settings)["other"], 1);
+            assert_eq!(read(&settings)["statusLine"], Value::Null);
+        }
+    }
 }
 
 #[test]
@@ -1051,6 +1196,10 @@ fn usage_reading_fits_the_phone_read() {
     let d = Desk::new();
     let installed = d.install(None);
     let mut limits = serde_json::Map::new();
+    // Unusable members first (keys sort): they must not take the 8 places.
+    for n in 0..8 {
+        limits.insert(format!("bad{n}"), json!({"used_percentage": "x"}));
+    }
     limits.insert("x".repeat(65), json!({"used_percentage": 1}));
     limits.insert("has space".into(), json!({"used_percentage": 1}));
     for n in 0..40 {
@@ -1122,6 +1271,25 @@ fn usage_recognises_only_the_command_it_wrote() {
         ),
     );
     assert!(command(&settings).ends_with("printf mine"));
+
+    // A private copy named by the command while the expected kept file is
+    // gone: off looks for the expected one, so status says it is missing.
+    let copy = d.backups().join("statusline-copy.json");
+    fs::copy(&keep, &copy).unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&keep, d.home.join("aside.json")).unwrap();
+    with_command(&installed.replace(keep.to_str().unwrap(), copy.to_str().unwrap()));
+    desk_message(
+        d.run("status"),
+        0,
+        &format!(
+            "on: {}, but the kept status line {} is missing. kudde-push usage off cannot put it back.",
+            settings.display(),
+            keep.display()
+        ),
+    );
+    fs::remove_file(&copy).unwrap();
+    fs::rename(d.home.join("aside.json"), &keep).unwrap();
 
     // The sensor run through exec is still the sensor.
     with_command(&format!("exec {installed}"));

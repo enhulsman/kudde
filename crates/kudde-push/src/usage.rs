@@ -194,8 +194,21 @@ fn sensor_words(command: &str) -> Option<Vec<String>> {
             words.push(word);
         }
     }
+    // `NAME=value` first is an assignment: the shell runs the next word.
+    let assignment = |word: &String| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            name.bytes().next().is_some_and(|c| !c.is_ascii_digit())
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+    };
+    if words.first().is_some_and(assignment) {
+        return None;
+    }
     if words.first().is_some_and(|word| word == "exec") {
         words.remove(0);
+    }
+    if words.first().is_some_and(assignment) {
+        return None;
     }
     (words.len() >= 3
         && Path::new(&words[0])
@@ -252,13 +265,22 @@ impl Backup {
         })
     }
 
-    fn keep(path: &Path, settings: &Path, original: Option<&str>) -> io::Result<()> {
+    /// The kept file's content, refused when `load` could not read it back.
+    fn record(settings: &Path, original: Option<&str>) -> io::Result<String> {
         let settings = utf8_path(settings)?;
         let mut data = json!({"v":1, "settings":settings, "present":original.is_some()});
         if let Some(original) = original {
             data["text"] = json!(original);
         }
-        let staged = TempFile::write_next_to(path, data.to_string().as_bytes(), 0o600)?;
+        let data = data.to_string();
+        if data.len() > CAPTURE_LIMIT {
+            return Err(io::Error::other("the status line is too large to keep."));
+        }
+        Ok(data)
+    }
+
+    fn keep(path: &Path, data: &str) -> io::Result<()> {
+        let staged = TempFile::write_next_to(path, data.as_bytes(), 0o600)?;
         // Create the backup only if no kept file has taken its place.
         fs::hard_link(&staged.0, path)
     }
@@ -425,14 +447,31 @@ impl Settings {
     }
 
     fn unchanged(&self, path: &Path) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
         if path.canonicalize()? != self.target {
             return Ok(false);
         }
         let mut file = File::open(&self.target)?;
-        let mode = file.metadata()?.permissions().mode();
+        let opened = file.metadata()?;
         let mut text = Vec::new();
         file.read_to_end(&mut text)?;
-        Ok(mode == self.mode && text == self.text.as_bytes())
+        #[cfg(feature = "usage-test-faults")]
+        {
+            static FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if let Some(text) = env::var_os("KUDDE_TEST_USAGE_REPLACE_IN_READ")
+                && !FIRED.swap(true, Ordering::Relaxed)
+            {
+                let swap = self.target.with_extension("swap");
+                fs::write(&swap, text.as_encoded_bytes())?;
+                fs::rename(&swap, &self.target)?;
+            }
+        }
+        // A file renamed into place while it was read is another file: the
+        // bytes read are the old one's (review 156).
+        let now = fs::metadata(&self.target)?;
+        Ok(opened.permissions().mode() == self.mode
+            && text == self.text.as_bytes()
+            && (now.dev(), now.ino()) == (opened.dev(), opened.ino()))
     }
 }
 
@@ -474,9 +513,16 @@ fn desk(verb: &str) -> Result<String, String> {
     let io_message = |error| format!("Not changed: {settings}: {error}");
     let first = Settings::load(&path).ok_or_else(invalid)?;
     if verb == "status" {
-        return Ok(status(&first, &path));
+        return Ok(status(&first, &path, &directory));
     }
     let not_on = || format!("Usage sensor is not on for {settings}.");
+    // Never open a FIFO or follow a link to lock or keep files in.
+    if fs::symlink_metadata(&directory).is_ok_and(|meta| !meta.is_dir()) {
+        return Err(io_message(io::Error::other(format!(
+            "{} is a link or not a folder.",
+            directory.display()
+        ))));
+    }
     // Serialize the desk commands across settings files to keep backup creation
     // and last-backup cleanup consistent. Status-line draws take no such lock.
     if verb == "on" {
@@ -537,6 +583,15 @@ fn desk(verb: &str) -> Result<String, String> {
             if let Some(staged) = staged {
                 staged.rename_to(&current.target).map_err(io_message)?;
             }
+            // A draw saves while holding this folder's lock and only with its
+            // kept file there, so once off returns no draw writes (review 156).
+            let readings = readings_dir(&home);
+            let guard = private_folder(&readings)
+                .then(|| File::open(&readings).ok())
+                .flatten();
+            if let Some(guard) = &guard {
+                let _ = guard.lock();
+            }
             fs::remove_file(&kept).map_err(io_message)?;
             if no_backups(&directory) {
                 remove_readings(&readings_dir(&home));
@@ -556,6 +611,11 @@ fn desk(verb: &str) -> Result<String, String> {
                 "Not changed: an earlier status line from a previous usage on is kept in {keep_name}. Delete that file if you no longer need it, then run kudde-push usage on again."
             ));
         }
+        let record = if backup.is_none() {
+            Some(Backup::record(&current.target, current.original()).map_err(io_message)?)
+        } else {
+            None
+        };
         let exe = env::current_exe().map_err(io_message)?;
         let command = format!(
             "{} usage sensor --original {}",
@@ -581,8 +641,8 @@ fn desk(verb: &str) -> Result<String, String> {
         }
         private_dir(&readings_dir(&home)).map_err(io_message)?;
         let new_backup = backup.is_none();
-        if new_backup {
-            Backup::keep(&kept, &current.target, current.original()).map_err(io_message)?;
+        if let Some(record) = &record {
+            Backup::keep(&kept, record).map_err(io_message)?;
         }
         let applied = current.unchanged(&path).and_then(|unchanged| {
             if unchanged {
@@ -637,7 +697,7 @@ fn check_settings(current: &Settings, path: &Path, attempt: usize) -> io::Result
     current.unchanged(path)
 }
 
-fn status(current: &Settings, path: &Path) -> String {
+fn status(current: &Settings, path: &Path, directory: &Path) -> String {
     let settings = path.display();
     let Some(words) = &current.sensor else {
         return format!("off: {settings}");
@@ -659,18 +719,25 @@ fn status(current: &Settings, path: &Path) -> String {
             exe.display()
         );
     }
-    // The sensor draws only with exactly `--original <file>` (see `run`).
-    if words.len() != 5 || words[3] != "--original" {
-        return format!(
+    // The sensor draws only with exactly `--original <file>` (see `run`),
+    // and off restores only the kept file at its expected place.
+    let foreign = || {
+        format!(
             "on: {settings}, but its command is not the one kudde-push usage on writes. Run kudde-push usage on to repair it."
-        );
+        )
+    };
+    if words.len() != 5 || words[3] != "--original" {
+        return foreign();
     }
-    let named = Path::new(&words[4]);
-    if matching_backup(named, &current.target).is_none() {
+    let expected = backup_path(directory, &current.target);
+    if matching_backup(&expected, &current.target).is_none() {
         return format!(
             "on: {settings}, but the kept status line {} is missing. kudde-push usage off cannot put it back.",
-            named.display()
+            expected.display()
         );
+    }
+    if Path::new(&words[4]) != expected {
+        return foreign();
     }
     format!("on: {settings}")
 }
@@ -706,7 +773,7 @@ fn sensor(original: &Path) -> u8 {
     });
     let capture = capture.unwrap_or_else(|_| copy_input(pipe));
     if let Some(capture) = capture.filter(|_| backup.is_some()) {
-        let _ = std::panic::catch_unwind(|| save_reading(&capture));
+        let _ = std::panic::catch_unwind(|| save_reading(&capture, original));
     }
     child.map_or(0, |mut child| {
         child.wait().map_or(0, |status| {
@@ -751,7 +818,7 @@ fn valid_session(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
-fn save_reading(input: &[u8]) -> Option<()> {
+fn save_reading(input: &[u8], original: &Path) -> Option<()> {
     #[cfg(feature = "usage-test-faults")]
     match env::var("KUDDE_TEST_USAGE_SAVE").as_deref() {
         Ok("error") => return None,
@@ -767,7 +834,14 @@ fn save_reading(input: &[u8]) -> Option<()> {
     }
     let directory = File::open(&dir).ok()?;
     directory.lock().ok()?;
+    // Under the lock off takes to remove it: the kept file still there means
+    // off has not finished, so this save is not after it.
+    Backup::load(original)?;
     let path = dir.join(format!("{session}.json"));
+    // Replace only a reading: never a file kudde-push did not write.
+    if fs::symlink_metadata(&path).is_ok() && !is_reading(&path) {
+        return None;
+    }
     let now = SystemTime::now();
     let at = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
     if let Some(bytes) = read_private(&path, READING_LIMIT)
@@ -816,6 +890,7 @@ fn is_reading(path: &Path) -> bool {
             .and_then(|value| value.as_object().cloned())
             .is_some_and(|fields| {
                 fields.get("v") == Some(&json!(1))
+                    && fields.get("at").is_some_and(Value::is_u64)
                     && fields
                         .keys()
                         .all(|key| matches!(key.as_str(), "v" | "at" | "window" | "windows"))
@@ -833,8 +908,16 @@ fn remove_readings(dir: &Path) {
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let staged = name.starts_with(".kudde-usage-")
-            && name.ends_with(".tmp")
+        // Exactly the names TempFile makes: `.kudde-usage-<pid>-<n>.tmp`.
+        let staged = name
+            .strip_prefix(".kudde-usage-")
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(pid, n)| {
+                [pid, n]
+                    .iter()
+                    .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+            })
             && entry.file_type().is_ok_and(|kind| kind.is_file());
         if staged || is_reading(&path) {
             let _ = fs::remove_file(&path);
@@ -870,7 +953,6 @@ fn parse_reading(input: &[u8]) -> Option<(String, Value)> {
         let windows: Vec<_> = object_members(&text[span.clone()])
             .into_iter()
             .filter(|(id, _, _)| valid_window(id))
-            .take(MAX_WINDOWS)
             .filter_map(|(id, _, _)| {
                 let entry = &limits[&id];
                 let share = &entry["used_percentage"];
@@ -883,6 +965,7 @@ fn parse_reading(input: &[u8]) -> Option<(String, Value)> {
                 }
                 Some(window)
             })
+            .take(MAX_WINDOWS)
             .collect();
         if !windows.is_empty() {
             reading["windows"] = json!(windows);
@@ -958,6 +1041,8 @@ mod tests {
             "'kudde-push usage sensor",
             "kudde-push usage sensor --original x # note\necho extra",
             "kudde-push usage sensor --original x #\r\necho extra",
+            "TOOL=/opt/kudde-push usage sensor",
+            "exec TOOL=/opt/kudde-push usage sensor",
         ] {
             assert!(sensor_words(command).is_none(), "{command}");
         }

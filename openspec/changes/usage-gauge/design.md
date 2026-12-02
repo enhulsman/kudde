@@ -259,13 +259,16 @@ the file keeps it, so a later app can name it without a new sensor. A
 `session_id` outside `[0-9A-Za-z-]{1,64}` saves nothing.
 Files older than 7 days are removed on a save. Size: under 300 bytes.
 
-Only what the sensor wrote is ever removed: a regular file with a
-session id as its name holding a version 1 reading's fields and nothing
-else. `on` keeps a folder it finds there but refuses a link. A draw
-saves only while its kept file is valid, and never into a link or a
-folder others can write, so a draw left over after `off` writes nothing.
+Only what the sensor wrote is ever removed or replaced: a regular file
+with a session id as its name holding a version 1 reading's fields,
+`at` included, and nothing else (a session id that names another file
+saves nothing), and temporary files of exactly the sensor's own name. `on` keeps a folder it finds there but refuses a link. A draw
+saves only while its kept file is valid, checked again under the
+folder's lock just before it writes; `off` removes the kept file under
+that same lock, so no draw writes once `off` returns. Never into a link
+or a folder others can write.
 A rate-limit id is kept when it is 1 to 64 letters, digits, `-` or `_`;
-at most 8 windows, in the payload's order; a reading over 4,096 bytes
+at most 8 usable windows (a numeric share), in the payload's order; a reading over 4,096 bytes
 (the phone's read) is not saved. A previous reading is read only when it
 is a plain private file, so a FIFO there cannot hang a draw.
 
@@ -349,12 +352,22 @@ dependency.
   that compare and the rename is replaced, and lost. Closing it needs a
   lock Claude Code honours, which it has none of. The window is the
   length of one rename after one read; `on` and `off` run only on the
-  person's command. Known limit.
+  person's command. The last read also checks the path still names the
+  file it read, so a replacement during that read restarts the write.
+  `on` refuses an original too large to keep (over 1 MB) before it
+  changes anything. Known limit.
 - **The kept file is the person's own.** It is checked to be a private
   plain file, not to be unaltered: whoever can write it as the person can
   also write the settings file, so a changed `text` runs on the next draw
   and comes back on `off`. Not defended against; out of scope for a
   desk tool running as the person.
+- **Ownership and the folders above** (Codex checks, reports 150 and
+  156). The checks are by type and mode, with no owner check, and they
+  look at the last folder only. A file another account owns but leaves
+  readable, a linked or replaceable folder higher up, or a swap of a path
+  between its check and its use needs another account controlling the
+  person's home folders, which the person's own account already outranks.
+  Out of scope, like the kept file's content above.
 - **Process start every draw.** A Rust binary starts in a few
   milliseconds; the person's own command dominates. Measured in task 3.3.
 - **Shared title bar with `spaces-navigation`.** Both touch
