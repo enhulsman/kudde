@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import org.robolectric.RuntimeEnvironment
 import dev.kudde.android.testing.KuddeTestRunner
 import dev.kudde.android.ui.agents.ProgramIcon
+import dev.kudde.android.ui.keys.TextKey
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalHeader
 import dev.kudde.android.ui.theme.KuddeTheme
@@ -109,12 +110,19 @@ class ChatScreenshotTest {
         gaugeUsed = used, gaugeWindow = window, gaugePercent = percent, queued = queued, timings = "",
     )
 
-    private fun capture(scene: String, poll: ChatPoll?, changes: (() -> Unit)? = null, state: () -> ChatState = { ChatState() }) {
-        for (dark in listOf(false, true)) {
+    private fun capture(
+        scene: String,
+        poll: ChatPoll?,
+        changes: (() -> Unit)? = null,
+        keys: List<TextKey> = emptyList(),
+        themes: List<Boolean> = listOf(false, true),
+        state: () -> ChatState = { ChatState() },
+    ) {
+        for (dark in themes) {
             val s = state()
             captureRoboImage("src/test/snapshots/chat-$scene-${if (dark) "graphite" else "paper"}.png") {
                 KuddeTheme(dark = dark) {
-                    ChatScreen(header, actions, poll, s, source, { now }, onTerminal = {}, onPick = {}, onSend = {}, animate = false, onChanges = changes)
+                    ChatScreen(header, actions, poll, s, source, { now }, onTerminal = {}, onPick = {}, onSend = {}, animate = false, onChanges = changes, textKeys = keys)
                 }
             }
         }
@@ -290,4 +298,35 @@ class ChatScreenshotTest {
             attached = listOf(Attachment("a.png", ByteArray(0), shots.getValue("log:s:100:0")), Attachment("b.png", ByteArray(0), shots.getValue("log:s:200:0")))
         }
     }
+
+    // --- compose-shortcuts (render chat-text-keys): the person's text keys in one row above the
+    // message box. Still frames: nothing holds the focus, so no cursor blinks. ---
+
+    private val sampleKeys = listOf(
+        "clear" to "/clear", "yes" to "yes, go ahead", "commit" to "commit this", "next" to "continue",
+        "tests" to "run the tests", "compact" to "/compact", "review" to "review this", "diff" to "show the diff",
+        "check" to "check the build", "docs" to "update the docs", "resume" to "continue where you left off",
+        "status" to "give me a status update",
+    ).mapIndexed { i, (label, text) -> TextKey(i + 1, label, text, enter = i == 0) }
+
+    /** Render "Three keys", graphite and paper. */
+    @Test
+    fun textKeys() = capture("text-keys", poll(), keys = sampleKeys.take(3))
+
+    /** Twice the font size, with the render's draft "Looks good, commit this": the keys grow, the row stays one line. */
+    @Test
+    fun textKeysTwiceTheFont() {
+        RuntimeEnvironment.setFontScale(2f)
+        try {
+            capture("text-keys-2x", poll(), keys = sampleKeys.take(3), themes = listOf(true)) {
+                ChatState().apply { draft = "Looks good, commit this" }
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
+    }
+
+    /** Render "Twelve keys": the first keys on one line, the rest past the edge, reached by scrolling the row. */
+    @Test
+    fun textKeysTwelve() = capture("text-keys-twelve", poll(), keys = sampleKeys, themes = listOf(true))
 }

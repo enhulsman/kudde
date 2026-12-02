@@ -145,6 +145,6 @@ class KeysScreenScreenshotTest {
 
     private companion object {
         /** The whole screen with the standard bar and every key to add, top to bottom. */
-        const val FULL_HEIGHT_DP = 2520
+        const val FULL_HEIGHT_DP = 2620
     }
 }
