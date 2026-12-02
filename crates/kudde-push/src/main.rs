@@ -6,6 +6,8 @@
 //! Config: `$XDG_CONFIG_HOME/kudde-push/config` (see `config.rs`). State (what
 //! was alerted): `$XDG_STATE_HOME/kudde-push/state.json`.
 
+mod usage;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -20,6 +22,10 @@ fn xdg(var: &str, home: &std::path::Path, fallback: &str) -> PathBuf {
 }
 
 fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "usage") {
+        return usage::run(args);
+    }
     match start() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

@@ -1,0 +1,854 @@
+//! Opt-in Claude Code status-line chaining, with local-only usage readings.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::ops::Range;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+const NESTED: &str = "KUDDE_USAGE_SENSOR";
+const CAPTURE_LIMIT: usize = 1024 * 1024;
+
+pub fn run(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+    let verb = args.next();
+    if verb.as_deref().is_some_and(|verb| verb == "sensor") {
+        let original = match (args.next(), args.next(), args.next()) {
+            (Some(flag), Some(path), None) if flag == "--original" => PathBuf::from(path),
+            _ => return ExitCode::SUCCESS,
+        };
+        return ExitCode::from(sensor(&original));
+    }
+    let result = match (verb.as_deref().and_then(|verb| verb.to_str()), args.next()) {
+        (Some(verb @ ("on" | "off" | "status")), None) => desk(verb),
+        _ => Err("Usage: kudde-push usage on|off|status".into()),
+    };
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+type Span = Range<usize>;
+type Member = (String, Span, Span);
+
+/// Scan already validated JSON, recording each decoded key, entry and value.
+fn object_members(source: &str) -> Vec<Member> {
+    let bytes = source.as_bytes();
+    let mut at = source.find('{').unwrap() + 1;
+    let mut result = Vec::new();
+    loop {
+        at = skip_space(bytes, at);
+        if bytes[at] == b'}' {
+            break;
+        }
+        let key_end = string_end(bytes, at);
+        let key = serde_json::from_str(&source[at..key_end]).unwrap();
+        let colon = skip_space(bytes, key_end);
+        let start = skip_space(bytes, colon + 1);
+        let end = value_end(bytes, start);
+        result.push((key, at..end, start..end));
+        at = skip_space(bytes, end);
+        if bytes[at] != b',' {
+            break;
+        }
+        at += 1;
+    }
+    result
+}
+
+#[cfg(test)]
+fn members(source: &str) -> Option<Vec<Member>> {
+    let parsed: Value = serde_json::from_str(source).ok()?;
+    parsed.is_object().then(|| object_members(source))
+}
+
+fn skip_space(bytes: &[u8], mut at: usize) -> usize {
+    while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+        at += 1;
+    }
+    at
+}
+
+fn string_end(bytes: &[u8], mut at: usize) -> usize {
+    at += 1;
+    loop {
+        match bytes[at] {
+            b'"' => return at + 1,
+            b'\\' => at += 2,
+            _ => at += 1,
+        }
+    }
+}
+
+fn value_end(bytes: &[u8], mut at: usize) -> usize {
+    let mut depth = 0;
+    match bytes[at] {
+        b'"' => return string_end(bytes, at),
+        b'{' | b'[' => {}
+        _ => {
+            while !matches!(bytes[at], b',' | b'}' | b']') && !bytes[at].is_ascii_whitespace() {
+                at += 1;
+            }
+            return at;
+        }
+    }
+    loop {
+        match bytes[at] {
+            b'"' => {
+                at = string_end(bytes, at);
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            _ => {}
+        }
+        at += 1;
+        if depth == 0 {
+            return at;
+        }
+    }
+}
+
+/// Split literal shell words. Operators and expansions cannot name a literal
+/// sensor invocation. Single and double quotes can concatenate with bare text.
+fn sensor_words(command: &str) -> Option<Vec<String>> {
+    let mut chars = command.chars().peekable();
+    let mut words = Vec::new();
+    'words: while chars.peek().is_some() {
+        if matches!(chars.peek(), Some(' ' | '\t')) {
+            chars.next();
+            continue;
+        }
+        let mut word = String::new();
+        let mut started = false;
+        while let Some(c) = chars.next_if(|c| !matches!(c, ' ' | '\t')) {
+            match c {
+                '\'' => {
+                    started = true;
+                    loop {
+                        match chars.next()? {
+                            '\'' => break,
+                            c => word.push(c),
+                        }
+                    }
+                }
+                '"' => {
+                    started = true;
+                    loop {
+                        match chars.next()? {
+                            '"' => break,
+                            '$' | '`' => return None,
+                            '\\' => match chars.next()? {
+                                '\n' => {}
+                                c @ ('"' | '\\' | '$' | '`') => word.push(c),
+                                c => {
+                                    word.push('\\');
+                                    word.push(c);
+                                }
+                            },
+                            c => word.push(c),
+                        }
+                    }
+                }
+                '\\' => {
+                    let escaped = chars.next()?;
+                    if escaped != '\n' {
+                        started = true;
+                        word.push(escaped);
+                    }
+                }
+                '#' if !started => break 'words,
+                '\n' | '\r' | '\0' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '$' | '`' | '*'
+                | '?' | '[' | '~' => return None,
+                c => {
+                    started = true;
+                    word.push(c);
+                }
+            }
+        }
+        if started {
+            words.push(word);
+        }
+    }
+    (words.len() >= 3
+        && Path::new(&words[0])
+            .file_name()
+            .is_some_and(|name| name == "kudde-push")
+        && words[1] == "usage"
+        && words[2] == "sensor")
+        .then_some(words)
+}
+
+fn utf8_path(path: &Path) -> io::Result<&str> {
+    path.to_str()
+        .ok_or_else(|| io::Error::other("path is not valid UTF-8"))
+}
+
+fn shell_quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+fn original_command(entry: &Value) -> Option<&str> {
+    (entry["type"] == "command")
+        .then(|| entry["command"].as_str())
+        .flatten()
+}
+
+struct Backup {
+    settings: String,
+    text: Option<String>,
+}
+
+impl Backup {
+    fn load(path: &Path) -> Option<Self> {
+        let data: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        if data["v"] != 1 {
+            return None;
+        }
+        let settings = data["settings"].as_str()?;
+        if !Path::new(settings).is_absolute() {
+            return None;
+        }
+        let text = if data["present"].as_bool()? {
+            let text = data["text"].as_str()?;
+            serde_json::from_str::<Value>(text).ok()?;
+            Some(text.to_owned())
+        } else {
+            None
+        };
+        Some(Self {
+            settings: settings.into(),
+            text,
+        })
+    }
+
+    fn keep(path: &Path, settings: &Path, original: Option<&str>) -> io::Result<()> {
+        let settings = utf8_path(settings)?;
+        let mut data = json!({"v":1, "settings":settings, "present":original.is_some()});
+        if let Some(original) = original {
+            data["text"] = json!(original);
+        }
+        let staged = TempFile::write_next_to(path, data.to_string().as_bytes(), 0o600)?;
+        // Create the backup only if no kept file has taken its place.
+        fs::hard_link(&staged.0, path)
+    }
+}
+
+struct TempFile(PathBuf);
+
+impl TempFile {
+    fn write_next_to(path: &Path, bytes: &[u8], mode: u32) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = path.with_file_name(format!(
+                ".kudde-usage-{}-{sequence}.tmp",
+                std::process::id()
+            ));
+            let mut file = match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&name)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            };
+            let temp = Self(name);
+            file.write_all(bytes)?;
+            file.set_permissions(Permissions::from_mode(mode))?;
+            return Ok(temp);
+        }
+    }
+
+    fn rename_to(&self, path: &Path) -> io::Result<()> {
+        fs::rename(&self.0, path)
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn private_dir(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    fs::set_permissions(path, Permissions::from_mode(0o700))
+}
+
+fn readings_dir(home: &Path) -> PathBuf {
+    home.join(".local/state/kudde-push/usage/claude")
+}
+
+fn backup_path(directory: &Path, target: &Path) -> PathBuf {
+    let key = target
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+    directory.join(format!("statusline-{key:016x}.json"))
+}
+
+struct Settings {
+    target: PathBuf,
+    text: String,
+    mode: u32,
+    members: Vec<Member>,
+    entry: Option<usize>,
+    sensor: Option<Vec<String>>,
+}
+
+impl Settings {
+    fn load(path: &Path) -> Option<Self> {
+        let target = path.canonicalize().ok()?;
+        let mut file = File::open(&target).ok()?;
+        let mode = file.metadata().ok()?.permissions().mode();
+        let mut text = String::new();
+        file.read_to_string(&mut text).ok()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
+        if !value.is_object() {
+            return None;
+        }
+        let members = object_members(&text);
+        let entry = members.iter().rposition(|(key, _, _)| key == "statusLine");
+        let sensor = original_command(&value["statusLine"]).and_then(sensor_words);
+        Some(Self {
+            target,
+            text,
+            mode,
+            members,
+            entry,
+            sensor,
+        })
+    }
+
+    fn original(&self) -> Option<&str> {
+        self.entry
+            .map(|index| &self.text[self.members[index].2.clone()])
+    }
+
+    fn edit(&self, value: Option<&str>) -> String {
+        let mut text = self.text.clone();
+        match (self.entry, value) {
+            (Some(index), Some(value)) => text.replace_range(self.members[index].2.clone(), value),
+            (None, Some(value)) => {
+                let comma = if self.members.is_empty() { "" } else { "," };
+                let insert = text.find('{').unwrap() + 1;
+                text.insert_str(insert, &format!("\"statusLine\":{value}{comma}"));
+            }
+            (Some(index), None) => {
+                let entry = &self.members[index].1;
+                let range = if index + 1 < self.members.len() {
+                    let comma = skip_space(text.as_bytes(), entry.end);
+                    entry.start..comma + 1
+                } else if index > 0 {
+                    let comma = skip_space(text.as_bytes(), self.members[index - 1].1.end);
+                    comma..entry.end
+                } else {
+                    entry.clone()
+                };
+                text.replace_range(range, "");
+            }
+            (None, None) => {}
+        }
+        text
+    }
+
+    fn unchanged(&self, path: &Path) -> io::Result<bool> {
+        if path.canonicalize()? != self.target {
+            return Ok(false);
+        }
+        let mut file = File::open(&self.target)?;
+        let mode = file.metadata()?.permissions().mode();
+        let mut text = Vec::new();
+        file.read_to_end(&mut text)?;
+        Ok(mode == self.mode && text == self.text.as_bytes())
+    }
+}
+
+fn new_entry(original: Option<&str>, command: &str, already_sensor: bool) -> String {
+    let command = json!(command);
+    if already_sensor {
+        let mut text = original.unwrap().to_owned();
+        let members = object_members(&text);
+        let value_span = &members
+            .iter()
+            .rfind(|(key, _, _)| key == "command")
+            .unwrap()
+            .2;
+        text.replace_range(value_span.clone(), &command.to_string());
+        return text;
+    }
+    let mut entry = format!("{{\"type\":\"command\",\"command\":{command}");
+    if let Some(text) = original.filter(|text| text.starts_with('{')) {
+        for (key, span, _) in object_members(text) {
+            if key != "type" && key != "command" {
+                entry.push(',');
+                entry.push_str(&text[span]);
+            }
+        }
+    }
+    entry.push('}');
+    entry
+}
+
+fn desk(verb: &str) -> Result<String, String> {
+    let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?);
+    let path = env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| home.join(".claude"), PathBuf::from)
+        .join("settings.json");
+    let directory = home.join(".config/kudde-push/usage");
+    let settings = path.display();
+    let invalid = || format!("Not changed: {settings} is not valid JSON.");
+    let io_message = |error| format!("Not changed: {settings}: {error}");
+    let first = Settings::load(&path).ok_or_else(invalid)?;
+    if verb == "status" {
+        return Ok(status(&first, &path, &directory));
+    }
+    let not_on = || format!("Usage sensor is not on for {settings}.");
+    // Serialize the desk commands across settings files to keep backup creation
+    // and last-backup cleanup consistent. Status-line draws take no such lock.
+    if verb == "on" {
+        private_dir(&directory).map_err(io_message)?;
+    }
+    let lock = match File::open(&directory) {
+        Ok(lock) => Some(lock),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(io_message(error)),
+    };
+    if let Some(lock) = &lock {
+        lock.lock().map_err(io_message)?;
+    }
+
+    for attempt in 1..=2 {
+        let current = Settings::load(&path).ok_or_else(invalid)?;
+        let kept = backup_path(&directory, &current.target);
+        let backup = matching_backup(&kept, &current.target);
+        let keep_name = kept.display();
+        let is_sensor = current.sensor.is_some();
+        let restored = backup
+            .as_ref()
+            .is_some_and(|b| b.text.as_deref() == current.original());
+        let lost = || {
+            format!(
+                "Not changed: the earlier status line kept in {keep_name} is missing or unreadable, so it cannot be put back. Change statusLine in {settings} by hand."
+            )
+        };
+
+        if verb == "off" {
+            if is_sensor && backup.is_none() {
+                return Err(lost());
+            }
+            if !is_sensor && !restored {
+                if kept.exists() {
+                    return Err(format!(
+                        "Not changed: the status line in {settings} is no longer the sensor. Your earlier status line is kept in {keep_name}."
+                    ));
+                }
+                return Ok(not_on());
+            }
+            let staged = if is_sensor {
+                let restored_text = current.edit(backup.as_ref().unwrap().text.as_deref());
+                Some(
+                    TempFile::write_next_to(
+                        &current.target,
+                        restored_text.as_bytes(),
+                        current.mode,
+                    )
+                    .map_err(io_message)?,
+                )
+            } else {
+                None
+            };
+            if !check_settings(&current, &path, attempt).map_err(io_message)? {
+                continue;
+            }
+            if let Some(staged) = staged {
+                staged.rename_to(&current.target).map_err(io_message)?;
+            }
+            fs::remove_file(&kept).map_err(io_message)?;
+            if no_backups(&directory) {
+                let _ = fs::remove_dir_all(readings_dir(&home));
+            }
+            return Ok(if is_sensor {
+                format!("Usage sensor off for {settings}. Your status line is back as it was.")
+            } else {
+                not_on()
+            });
+        }
+
+        if is_sensor && backup.is_none() {
+            return Err(lost());
+        }
+        if !is_sensor && !restored && kept.exists() {
+            return Err(format!(
+                "Not changed: an earlier status line from a previous usage on is kept in {keep_name}. Delete that file if you no longer need it, then run kudde-push usage on again."
+            ));
+        }
+        let exe = env::current_exe().map_err(io_message)?;
+        let command = format!(
+            "{} usage sensor --original {}",
+            shell_quote(utf8_path(&exe).map_err(io_message)?),
+            shell_quote(utf8_path(&kept).map_err(io_message)?)
+        );
+        if is_sensor
+            && current.sensor.as_ref().is_some_and(|words| {
+                words.len() == 5
+                    && words[0] == exe.to_string_lossy()
+                    && words[3] == "--original"
+                    && words[4] == kept.to_string_lossy()
+            })
+        {
+            return Ok(format!("Usage sensor is already on for {settings}."));
+        }
+        let entry = new_entry(current.original(), &command, is_sensor);
+        let text = current.edit(Some(&entry));
+        let staged = TempFile::write_next_to(&current.target, text.as_bytes(), current.mode)
+            .map_err(io_message)?;
+        if !check_settings(&current, &path, attempt).map_err(io_message)? {
+            continue;
+        }
+        private_dir(&readings_dir(&home)).map_err(io_message)?;
+        let new_backup = backup.is_none();
+        if new_backup {
+            Backup::keep(&kept, &current.target, current.original()).map_err(io_message)?;
+        }
+        let applied = current.unchanged(&path).and_then(|unchanged| {
+            if unchanged {
+                staged.rename_to(&current.target)?;
+            }
+            Ok(unchanged)
+        });
+        if !matches!(applied, Ok(true)) && new_backup {
+            fs::remove_file(&kept).map_err(io_message)?;
+        }
+        if !applied.map_err(io_message)? {
+            continue;
+        }
+        return Ok(if is_sensor {
+            format!(
+                "Usage sensor on for {settings}, now run from {}.",
+                exe.display()
+            )
+        } else {
+            format!(
+                "Usage sensor on for {settings}. Claude Code's status line now runs through kudde-push and shows what it showed before. Undo: kudde-push usage off"
+            )
+        });
+    }
+    Err(format!(
+        "Not changed: {settings} kept changing while kudde-push wrote it. Try again."
+    ))
+}
+
+fn matching_backup(path: &Path, target: &Path) -> Option<Backup> {
+    Backup::load(path).filter(|backup| Path::new(&backup.settings) == target)
+}
+
+fn no_backups(directory: &Path) -> bool {
+    fs::read_dir(directory).is_ok_and(|mut entries| {
+        !entries.any(|entry| {
+            entry.map_or(true, |entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("statusline-") && name.ends_with(".json")
+            })
+        })
+    })
+}
+
+fn check_settings(current: &Settings, path: &Path, attempt: usize) -> io::Result<bool> {
+    #[cfg(feature = "usage-test-faults")]
+    if let Some(rewrite) = env::var_os(format!("KUDDE_TEST_USAGE_REWRITE_{attempt}")) {
+        fs::write(&current.target, rewrite.as_encoded_bytes())?;
+    }
+    let _ = attempt;
+    current.unchanged(path)
+}
+
+fn status(current: &Settings, path: &Path, directory: &Path) -> String {
+    let settings = path.display();
+    let Some(words) = &current.sensor else {
+        return format!("off: {settings}");
+    };
+    let exe = Path::new(&words[0]);
+    let executable = |path: &Path| {
+        fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    let found = if exe.components().count() == 1 && !words[0].contains('/') {
+        env::var_os("PATH")
+            .is_some_and(|path| env::split_paths(&path).any(|p| executable(&p.join(exe))))
+    } else {
+        executable(exe)
+    };
+    if !found {
+        return format!(
+            "on: {settings}, but it runs {}, which is missing. Run kudde-push usage on to repair it.",
+            exe.display()
+        );
+    }
+    let expected = backup_path(directory, &current.target);
+    let named = words
+        .get(3..5)
+        .filter(|args| args[0] == "--original")
+        .map_or(expected.as_path(), |args| Path::new(&args[1]));
+    if matching_backup(named, &current.target).is_none() {
+        return format!(
+            "on: {settings}, but the kept status line {} is missing. kudde-push usage off cannot put it back.",
+            named.display()
+        );
+    }
+    format!("on: {settings}")
+}
+
+fn sensor(original: &Path) -> u8 {
+    if env::var_os(NESTED).is_some_and(|value| value == "1") {
+        return 0;
+    }
+    // This is a separate, silent CLI process. Catching a panic alone still
+    // calls the default (stderr) hook.
+    std::panic::set_hook(Box::new(|_| {}));
+    let entry = Backup::load(original)
+        .and_then(|backup| backup.text)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or(Value::Null);
+    let mut child = original_command(&entry).and_then(|command| {
+        Command::new("/bin/sh")
+            .args(["-c", command])
+            .env(NESTED, "1")
+            .stdin(Stdio::piped())
+            .spawn()
+            .ok()
+    });
+    let mut pipe = child.as_mut().and_then(|child| child.stdin.take());
+    let capture = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .spawn_scoped(scope, || copy_input(pipe.take()))
+            .map(|writer| writer.join().ok().flatten())
+    });
+    let capture = capture.unwrap_or_else(|_| copy_input(pipe));
+    if let Some(capture) = capture {
+        let _ = std::panic::catch_unwind(|| save_reading(&capture));
+    }
+    child.map_or(0, |mut child| {
+        child.wait().map_or(0, |status| {
+            status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)) as u8
+        })
+    })
+}
+
+fn copy_input(mut pipe: Option<ChildStdin>) -> Option<Vec<u8>> {
+    let mut input = io::stdin().lock();
+    let mut capture = Some(Vec::new());
+    let mut buf = [0; 8192];
+    loop {
+        let read = match input.read(&mut buf) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        if read == 0 {
+            return capture;
+        }
+        let bytes = &buf[..read];
+        if pipe
+            .as_mut()
+            .is_some_and(|pipe| pipe.write_all(bytes).is_err())
+        {
+            pipe = None;
+        }
+        if let Some(kept) = &mut capture {
+            if kept.len() + bytes.len() <= CAPTURE_LIMIT {
+                kept.extend_from_slice(bytes);
+            } else {
+                capture = None;
+            }
+        }
+    }
+}
+
+fn valid_session(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
+fn save_reading(input: &[u8]) -> Option<()> {
+    #[cfg(feature = "usage-test-faults")]
+    match env::var("KUDDE_TEST_USAGE_SAVE").as_deref() {
+        Ok("error") => return None,
+        Ok("panic") => panic!("injected usage save panic"),
+        _ => {}
+    }
+    let (session, mut reading) = parse_reading(input)?;
+    let dir = readings_dir(Path::new(&env::var_os("HOME")?));
+    // The opt-in command creates this directory. A draw after off may still
+    // finish, but it must never recreate storage.
+    let directory = File::open(&dir).ok()?;
+    directory.lock().ok()?;
+    let path = dir.join(format!("{session}.json"));
+    let now = SystemTime::now();
+    let at = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    if let Ok(bytes) = fs::read(&path)
+        && let Ok(Value::Object(mut prior)) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(previous_at) = prior.remove("at").and_then(|value| value.as_u64())
+        && at >= previous_at
+        && at - previous_at < 60
+        && Value::Object(prior) == reading
+    {
+        return Some(());
+    }
+    reading["at"] = json!(at);
+    let staged = TempFile::write_next_to(&path, reading.to_string().as_bytes(), 0o600).ok()?;
+    staged.rename_to(&path).ok()?;
+    for entry in fs::read_dir(&dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "json")
+            && path
+                .file_stem()
+                .and_then(|id| id.to_str())
+                .is_some_and(valid_session)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| {
+                    now.duration_since(modified)
+                        .is_ok_and(|age| age > Duration::from_secs(7 * 86400))
+                })
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    Some(())
+}
+
+fn parse_reading(input: &[u8]) -> Option<(String, Value)> {
+    let text = std::str::from_utf8(input).ok()?;
+    let payload: Value = serde_json::from_str(text).ok()?;
+    let session = payload["session_id"]
+        .as_str()
+        .filter(|id| valid_session(id))?;
+    let mut reading = json!({"v":1});
+    let window = &payload["context_window"]["context_window_size"];
+    if window.is_number() {
+        reading["window"] = window.clone();
+    }
+    // serde_json's object map sorts keys. Use the validated spans to keep the
+    // order in which the source payload reported its rate limits.
+    if let Some(limits) = payload["rate_limits"].as_object() {
+        let members = object_members(text);
+        let (_, _, span) = members.iter().rfind(|(key, _, _)| key == "rate_limits")?;
+        let windows: Vec<_> = object_members(&text[span.clone()])
+            .into_iter()
+            .filter_map(|(id, _, _)| {
+                let entry = &limits[&id];
+                let share = &entry["used_percentage"];
+                if !share.is_number() {
+                    return None;
+                }
+                let mut window = json!({"id":id, "used_percent":share});
+                if entry["resets_at"].is_number() {
+                    window["resets_at"] = entry["resets_at"].clone();
+                }
+                Some(window)
+            })
+            .collect();
+        if !windows.is_empty() {
+            reading["windows"] = json!(windows);
+        }
+    }
+    Some((session.to_owned(), reading))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_member_spans() {
+        for (source, expected) in [
+            (
+                r#" { "statusLine" : {"command":"say \"}\"","nested":[{},["{"]]}, "other" : true } "#,
+                Some(r#"{"command":"say \"}\"","nested":[{},["{"]]}"#),
+            ),
+            (
+                "{\r\n\t\"env\":{\"statusLine\":8}, \"status\\u004cine\" \t: null }",
+                Some("null"),
+            ),
+            (
+                r#"{"statusLine" : [1,{"quoted":"}"}]}"#,
+                Some(r#"[1,{"quoted":"}"}]"#),
+            ),
+            (r#"{"env":{"statusLine":1}}"#, None),
+        ] {
+            let entries = members(source).unwrap();
+            let entry = entries.iter().find(|(key, _, _)| key == "statusLine");
+            assert_eq!(entry.map(|(_, _, value)| &source[value.clone()]), expected);
+            if let Some((_, span, value)) = entry {
+                assert!(source[span.clone()].starts_with('"'));
+                assert_eq!(span.end, value.end);
+            }
+        }
+        assert!(members("[]").is_none());
+        assert!(members("{\"key\":}").is_none());
+    }
+
+    #[test]
+    fn usage_shell_words() {
+        for (command, path) in [
+            ("kudde-push usage sensor", "kudde-push"),
+            (
+                "  '/my tools/kudde-push' \tusage   sensor   ",
+                "/my tools/kudde-push",
+            ),
+            (
+                "\"/my tools/kudde-push\" usage sensor",
+                "/my tools/kudde-push",
+            ),
+            (
+                r"'/a'\''b/kudde-push' usage sensor --original 'x y'",
+                "/a'b/kudde-push",
+            ),
+            (
+                r"/my\ tools/kudde-push usage sensor",
+                "/my tools/kudde-push",
+            ),
+        ] {
+            assert_eq!(
+                sensor_words(command).unwrap()[..3],
+                [path, "usage", "sensor"]
+            );
+        }
+        for command in [
+            "kudde-push-old usage sensor",
+            "kudde-push usage on",
+            "kudde-push usage sensor; echo extra",
+            "'kudde-push usage sensor",
+        ] {
+            assert!(sensor_words(command).is_none(), "{command}");
+        }
+    }
+}
