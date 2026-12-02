@@ -117,12 +117,17 @@ Code chat is open, `kudde-mobile` runs through `machine.exec`:
 ```
 
 `USAGE_SCRIPT` (`claude_usage.sh`) prints `none` when the folder is
-missing or a link; otherwise a `session` line and a `newest` line, each
-followed by its file's first 4,097 bytes in hex, so a file's own newlines
-never frame a line, or by `-` when there is no such plain file (a link or
-a FIFO counts as none). The newest file is picked with `test -nt` among the
-plain files named like a session id. A file over 4,096 bytes counts as no
-reading. One call gives the window and the freshest account limits
+missing or a link; otherwise a `session` line and one to five `newest`
+lines, each followed by its file's first 4,097 bytes in hex, so a file's
+own newlines never frame a line, or by `-` when there is no such plain file
+(a link or a FIFO counts as none). The newest file is picked with `test -nt`
+among the plain files named like a session id; files tied with it to the
+shell's precision (BusyBox ash compares whole seconds) are printed too, up
+to five lines, and the phone takes the one whose limits have the latest
+`at`. Each line counts for its file alone: an empty, cut, garbled or
+oversized one (over 4,096 bytes, checked before decoding) is no reading for
+that file, and the other still counts (review 180). Leaving the chat resets
+the minute, so coming back reads at once. One call gives the window and the freshest account limits
 (decision 8, pick): of the two readings, the windows of the one with the
 later `at` among those that hold windows are shown; the window size comes
 from this session's file only. The session id is

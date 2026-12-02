@@ -831,6 +831,8 @@ impl Chat {
     /// looks up and reads only what was written since (design D12).
     pub fn leave(&self) {
         self.state.lock().unwrap().leave();
+        // Coming back is a chat opening, which reads the usage at once.
+        self.usage.lock().unwrap().last = None;
     }
 
     /// Waits up to `timeout_ms` for a status, turn or title event of this
@@ -2683,40 +2685,61 @@ fn sensor_session(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// The script's output: `none`, or a `session` and a `newest` line, each a
-/// file's first bytes in hex or `-`. Any other shape is no answer (None).
+/// The script's output: `none`, or a `session` line and one to five
+/// `newest` lines, each a file's first bytes in hex or `-`. Any other shape
+/// is no answer (None).
 fn parse_sensor(out: &str) -> Option<Sensor> {
     let mut lines = out.lines();
     let first = lines.next()?;
-    let sensor = if first == "none" {
-        Sensor::Off
-    } else {
-        Sensor::On {
-            session: sensor_line(first, "session")?,
-            newest: sensor_line(lines.next()?, "newest")?,
-        }
-    };
-    lines.next().is_none().then_some(sensor)
+    if first == "none" {
+        return lines.next().is_none().then_some(Sensor::Off);
+    }
+    let session = sensor_line(first, "session")?;
+    let newest = lines
+        .map(|line| sensor_line(line, "newest"))
+        .collect::<Option<Vec<_>>>()?;
+    if !(1..=5).contains(&newest.len()) {
+        return None;
+    }
+    Some(Sensor::On {
+        session,
+        newest: freshest(newest.into_iter().flatten()),
+    })
 }
 
+/// Files tied for newest to the shell's precision: the one whose limits are
+/// freshest by the reading's own time stands for them.
+fn freshest(readings: impl Iterator<Item = SensorReading>) -> Option<SensorReading> {
+    readings.reduce(|best, r| {
+        let take = match (&best.limits, &r.limits) {
+            (None, Some(_)) => true,
+            (Some(old), Some(new)) => new.at.is_some() && new.at > old.at,
+            _ => false,
+        };
+        if take { r } else { best }
+    })
+}
+
+/// One file's line. The label and its space frame the line; what follows
+/// counts for that file alone, so an empty, cut, garbled or oversized file is
+/// no reading and the other file still counts (review 180).
 fn sensor_line(line: &str, label: &str) -> Option<Option<SensorReading>> {
     let rest = line.strip_prefix(label)?.strip_prefix(' ')?;
-    if rest == "-" {
+    // Over the phone's read (4,096 bytes) counts as no reading, checked
+    // before anything is decoded.
+    if rest == "-"
+        || rest.is_empty()
+        || rest.len() > 2 * 4096
+        || rest.len() % 2 != 0
+        || !rest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         return Some(None);
-    }
-    if rest.is_empty() || rest.len() % 2 != 0 || !rest.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
     }
     let bytes: Vec<u8> = (0..rest.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&rest[i..i + 2], 16).unwrap())
         .collect();
-    // Over the phone's read (4,096 bytes) counts as no reading.
-    Some(
-        (bytes.len() <= 4096)
-            .then(|| sensor_reading(&bytes))
-            .flatten(),
-    )
+    Some(sensor_reading(&bytes))
 }
 
 /// A version 1 reading with its time; anything else is no reading.

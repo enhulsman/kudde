@@ -205,8 +205,9 @@ session and the sensor's newest file of any session on the agent's
 machine, when the chat opens, when the sheet opens, and at most once a
 minute while the chat shows. The session file's window size SHALL give
 the share of "A context gauge shows in the top bar". Limits are the
-account's, so the windows of the reading with the latest time among the
-two SHALL be the sheet's plan limits, `five_hour` as "5 hours" first and `seven_day` as
+account's, so of the two readings that hold windows, the windows of the
+one with the later time SHALL be the sheet's plan limits (a newer reading
+without windows leaves the older one's), `five_hour` as "5 hours" first and `seven_day` as
 "Week" second; a window of another id SHALL be left out, as its length is
 not known. The app SHALL read only
 the window size, the windows and the time of the reading; a file that is
