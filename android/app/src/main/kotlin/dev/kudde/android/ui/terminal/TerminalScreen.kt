@@ -879,7 +879,10 @@ private fun BoxScope.StatusChip(
         TermPhase.Typing -> return
         TermPhase.Watching -> if (screen.inputOpen) return else null
         TermPhase.Waiting -> stringResource(R.string.terminal_waiting, machine)
-        is TermPhase.Ended -> phase.reason.takeIf { it.isNotBlank() }?.let { stringResource(R.string.terminal_ended_reason, it) }
+        // A peek's observer reattaches after a close while the child may run
+        // on (review 147); only a confirmed end (ended above) says so.
+        is TermPhase.Ended -> if (watchOnly) stringResource(R.string.terminal_attaching)
+        else phase.reason.takeIf { it.isNotBlank() }?.let { stringResource(R.string.terminal_ended_reason, it) }
             ?: stringResource(R.string.terminal_ended)
         is TermPhase.Failed -> stringResource(R.string.terminal_failed, phase.detail)
         TermPhase.Attaching, null -> stringResource(R.string.terminal_attaching)

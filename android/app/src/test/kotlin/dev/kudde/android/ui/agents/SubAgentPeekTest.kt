@@ -18,6 +18,7 @@ import dev.kudde.android.testing.clickable
 import dev.kudde.android.testing.focused
 import dev.kudde.android.testing.nodeSaying
 import dev.kudde.android.testing.semanticsNodes
+import dev.kudde.android.testing.descriptions
 import dev.kudde.android.testing.texts
 import dev.kudde.android.testing.unmergedSemanticsNodes
 import dev.kudde.android.ui.agent.AgentRouteRig
@@ -329,6 +330,7 @@ class SubAgentPeekTest {
         rig.frames()
         draw()
         assertNull("a close is not confirmed absence", nodeSaying("Ended."))
+        assertChipReopens()
         assertFalse("observer kept", "detach" in opened.view.calls)
         assertNotNull(nodeSaying("Terminal"))
 
@@ -350,7 +352,52 @@ class SubAgentPeekTest {
         rig.frames()
         draw()
         assertNull(nodeSaying("Ended."))
+        assertChipReopens()
         assertFalse("observer kept while membership is unknown", "detach" in opened.view.calls)
+    }
+
+    /** Review 147 (medium 4): a close of a child that may run on is not "the terminal ended". */
+    private fun assertChipReopens() {
+        assertNotNull("the chip says the peek reopens", nodeSaying("Opening the terminal"))
+        val ended = semanticsNodes().flatMap { it.texts() + it.descriptions() }.filter { "The terminal ended" in it }
+        assertTrue("no end message while the child may run on: $ended", ended.isEmpty())
+    }
+
+    /**
+     * Review 147 (medium 1): once a fresh list proved the child gone, the peek
+     * stays ended when the machine then goes away (membership unknown), and an
+     * activity start does not reopen it.
+     */
+    @Test
+    fun aConfirmedEndStaysEndedWhenTheMachineGoesAway() {
+        val stay = rig.app.stayConnected
+        val wasOn = stay.isOn()
+        if (!wasOn) stay.toggle()
+        try {
+            showParent()
+            openPeek()
+            val opened = rig.ports.opens.single()
+            rig.publish(subAgentSnapshot(subAgents.drop(1)))
+            rig.frames()
+            draw()
+            assertNotNull(nodeSaying("Ended."))
+            assertTrue("detach" in opened.view.calls)
+
+            rig.publish(subAgentSnapshot().copy(machines = listOf(unreachable("workstation", lastConnected = 0L))))
+            rig.frames()
+            draw()
+            assertNotNull("unknown membership does not undo a confirmed end", nodeSaying("Ended."))
+
+            controller!!.pause().stop()
+            rig.frames()
+            controller!!.restart().start().resume().visible()
+            rig.frames()
+            draw()
+            assertEquals("no observer reopened after a confirmed end", 1, rig.ports.opens.size)
+            assertNotNull(nodeSaying("Ended."))
+        } finally {
+            if (!wasOn) stay.toggle()
+        }
     }
 
     @Test

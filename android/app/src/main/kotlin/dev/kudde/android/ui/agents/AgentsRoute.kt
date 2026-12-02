@@ -193,9 +193,9 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
             // the desk takes it off that list while it runs on. It has ended only
             // when a connected machine's fresh list lacks it; while the machine
             // is away that is unknown, and the peek waits for it.
-            val present = childLive(snapshot, child.key) != false
+            val live = childLive(snapshot, child.key)
             Box(Modifier.fillMaxSize().layer(covered = false, top = true)) {
-                SubAgentPeek(child, present, ports, closePeek)
+                SubAgentPeek(child, live, ports, closePeek)
             }
         }
     }

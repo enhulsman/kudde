@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,13 +67,20 @@ import dev.kudde.android.ui.theme.KuddeType
 @Composable
 internal fun BoxScope.SubAgentPeek(
     child: SubAgentUi,
-    childPresent: Boolean,
+    childLive: Boolean?,
     ports: AgentPorts,
     onClose: () -> Unit,
 ) {
     val main = LocalContext.current.mainExecutor
     var session by remember(child.key, main) { mutableStateOf(TerminalSession(child.key, main)) }
-    val presentOnStart by rememberUpdatedState(childPresent)
+    // Only a fresh list without the child ends the peek. A stream close
+    // (observer.ended) is not that: the child may run on, and a start retries.
+    // A confirmed end holds for the peek's lifetime (review 147): a later
+    // unknown list, the machine away, does not bring the child back.
+    var gone by remember(child.key) { mutableStateOf(false) }
+    val ended = gone || childLive == false
+    SideEffect { if (ended) gone = true }
+    val presentOnStart by rememberUpdatedState(!ended)
     LifecycleStartEffect(child.key, main, ports) {
         if (presentOnStart) {
             val lastFrame = session.grid.toFullFrameOrNull()
@@ -86,9 +94,6 @@ internal fun BoxScope.SubAgentPeek(
         onStopOrDispose { observer.close() }
     }
     val observer = session
-    // Only a fresh list without the child ends the peek. A stream close
-    // (observer.ended) is not that: the child may run on, and a start retries.
-    val ended = !childPresent
     LaunchedEffect(observer, ended) {
         if (ended) {
             observer.markEnded()
