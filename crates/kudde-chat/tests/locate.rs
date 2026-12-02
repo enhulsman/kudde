@@ -237,7 +237,8 @@ fn probe_threads_at(case: &str, threads: &[Thread], linked: bool) -> String {
 
 /// The awks a desk may have: the system one, and mawk and BusyBox awk where
 /// this machine has them, each as a folder to put first on PATH.
-fn awks(case: &str) -> Vec<(String, Option<std::path::PathBuf>)> {
+/// Each folder goes when its entry is dropped.
+fn awks(case: &str) -> Vec<(String, Option<ProbeDir>)> {
     let mut all = vec![("system".to_owned(), None)];
     for (name, bin) in [
         ("mawk", "/usr/bin/mawk"),
@@ -252,7 +253,7 @@ fn awks(case: &str) -> Vec<(String, Option<std::path::PathBuf>)> {
             let link = dir.join("awk");
             let _ = fs::remove_file(&link);
             std::os::unix::fs::symlink(bin, &link).unwrap();
-            all.push((name.to_owned(), Some(dir)));
+            all.push((name.to_owned(), Some(ProbeDir(dir))));
         }
     }
     all
@@ -950,7 +951,7 @@ fn a_raw_nul_or_a_repeated_read_key_is_never_main_on_any_awk() {
                 &format!("{case} {awk}"),
                 &[thread(main_header(), MAIN_ID, 100), newer],
                 false,
-                dir.as_deref(),
+                dir.as_ref().map(|dir| dir.0.as_path()),
             );
             assert!(
                 matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),

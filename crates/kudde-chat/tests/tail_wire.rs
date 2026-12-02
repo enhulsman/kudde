@@ -699,9 +699,18 @@ fn a_record_that_only_mentions_session_meta_passes_unchanged() {
 
 // ---- Review 133 (round 3): the header projection fails closed.
 
+/// A folder removed when dropped.
+struct AwkDir(std::path::PathBuf);
+
+impl Drop for AwkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The awk implementations a desk may have: the system one, and mawk and
 /// BusyBox awk where this machine has them (each put first on PATH as `awk`).
-fn awks() -> Vec<(String, Option<std::path::PathBuf>)> {
+fn awks() -> Vec<(String, Option<AwkDir>)> {
     let mut all = vec![("system".to_owned(), None)];
     for (name, bin) in [
         ("mawk", "/usr/bin/mawk"),
@@ -719,14 +728,14 @@ fn awks() -> Vec<(String, Option<std::path::PathBuf>)> {
             let link = dir.join("awk");
             let _ = std::fs::remove_file(&link);
             std::os::unix::fs::symlink(bin, &link).unwrap();
-            all.push((name.to_owned(), Some(dir)));
+            all.push((name.to_owned(), Some(AwkDir(dir))));
         }
     }
     all
 }
 
 /// Runs the script with these arguments under one awk, as a first read or a read-back would.
-fn wire_with(awk: &Option<std::path::PathBuf>, name: &str, text: &str, args: &[&str]) -> String {
+fn wire_with(awk: Option<&std::path::Path>, name: &str, text: &str, args: &[&str]) -> String {
     let path = std::env::temp_dir().join(format!("tail-wire-{}-{name}.jsonl", std::process::id()));
     std::fs::write(&path, text).unwrap();
     let mut cmd = Command::new("sh");
@@ -761,7 +770,12 @@ fn every_read(name: &str, text: &str) -> Vec<(String, String)> {
         ] {
             outs.push((
                 format!("{awk}/{how}"),
-                wire_with(&dir, &format!("{name}-{awk}-{how}"), text, &args),
+                wire_with(
+                    dir.as_ref().map(|dir| dir.0.as_path()),
+                    &format!("{name}-{awk}-{how}"),
+                    text,
+                    &args,
+                ),
             ));
         }
     }
