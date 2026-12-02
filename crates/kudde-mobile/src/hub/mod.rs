@@ -1444,12 +1444,15 @@ async fn run_machine(hub: Arc<HubCore>, name: String, epoch: u64) {
             return;
         }
         let outcome = attempt(&hub, &name, epoch, target).await;
-        // Whatever the desk said over that link proves no placement now.
+        // Whatever the desk said over that link proves no placement now,
+        // unless a newer task owns the machine (review 164).
         hub.with(|_, st| {
-            st.desk_reads
-                .entry(name.clone())
-                .or_default()
-                .lost(st.desks.get_mut(&name));
+            if st.live.get(&name).is_some_and(|l| l.epoch == epoch) {
+                st.desk_reads
+                    .entry(name.clone())
+                    .or_default()
+                    .lost(st.desks.get_mut(&name));
+            }
         });
         if outcome.connected_for.is_some_and(|d| d >= STABLE) {
             backoff.reset();
@@ -1544,6 +1547,13 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
         Ok(subscribed) => subscribed,
         Err(e) => return Outcome::retry(unreachable(e.to_string())),
     };
+    // Before the terminals are published: the old index proves nothing now.
+    let link = hub.with(|_, st| {
+        st.desk_reads
+            .entry(name.to_owned())
+            .or_default()
+            .begin_link(st.desks.get_mut(name))
+    });
     let mut lines = EventLines::new(&snapshot);
     let connected_at = Instant::now();
     if !hub.observe(
@@ -1585,6 +1595,7 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
         name.to_owned(),
         epoch,
         client.clone(),
+        link,
     ));
     start::check_if_needed(hub, name, epoch, client.clone());
     let why = loop {
@@ -1600,6 +1611,7 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
                         name.to_owned(),
                         epoch,
                         client.clone(),
+                        link,
                     ));
                 }
                 if pushed.docs && hub.push_relevant(name) {

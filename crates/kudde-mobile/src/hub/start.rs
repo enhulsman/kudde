@@ -175,8 +175,15 @@ fn words() -> Vec<&'static str> {
 }
 
 /// Reads the desk's layout for the sheet's spaces.
-pub(crate) async fn read_layout(hub: Arc<HubCore>, name: String, epoch: u64, client: Client) {
-    read_layout_with(hub, name, epoch, client, layout::desk).await;
+/// `link` is the desk link `client` belongs to.
+pub(crate) async fn read_layout(
+    hub: Arc<HubCore>,
+    name: String,
+    epoch: u64,
+    client: Client,
+    link: u64,
+) {
+    read_layout_with(hub, name, epoch, client, link, layout::desk).await;
 }
 
 /// Keep parsing separate from publication so neither the tree walk nor its
@@ -187,6 +194,7 @@ pub(super) async fn read_layout_with(
     name: String,
     epoch: u64,
     client: Client,
+    link: u64,
     parse: impl FnOnce(&serde_json::Value) -> Result<layout::Desk, layout::DeskNote>,
 ) {
     let ticket = hub.with(|_, st| st.desk_reads.entry(name.clone()).or_default().ask());
@@ -206,7 +214,7 @@ pub(super) async fn read_layout_with(
                 st.desk_reads
                     .entry(name.clone())
                     .or_default()
-                    .lost(st.desks.get_mut(&name));
+                    .lost_on(link, st.desks.get_mut(&name));
             });
             return;
         }
@@ -226,7 +234,7 @@ pub(super) async fn read_layout_with(
             // The drawn desk stays; which children have a pane is unknown now.
             reads.failed(ticket, st.desks.get_mut(&name));
         }
-        let known = reads.current(ticket);
+        let proven = reads.current(ticket);
         let (newer, keep) = match (&read, st.desks.get(&name)) {
             (Some((version, read, ..)), held) => (
                 // At the same version only a newer read replaces the held one
@@ -244,6 +252,12 @@ pub(super) async fn read_layout_with(
                 // A read whose connection has since gone is not this
                 // connection's (rename-from-phone D4).
                 let fresh = version.is_some() && !client.is_ended();
+                // A document at least as new as a read that proved placement
+                // proves it too, whatever its ticket (review 164).
+                let known = proven
+                    || st.desks.get(&name).is_some_and(|h| {
+                        h.placement_known && version.unwrap_or(0) >= h.version
+                    });
                 st.desks.insert(
                     name,
                     super::desk::HeldDesk::new(

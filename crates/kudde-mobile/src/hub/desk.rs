@@ -92,8 +92,30 @@ pub(super) fn assigned(doc: &Value) -> Option<BTreeSet<String>> {
 pub(super) struct DeskReads {
     asked: u64,
     failed: u64,
+    /// The machine's current link; each connection starts a new one.
+    link: u64,
 }
 impl DeskReads {
+    /// A connection starts, before its terminals are published: nothing read
+    /// over an earlier link proves placement now (review 164: a suspend ends
+    /// a link without the machine task's cleanup). The new link's id.
+    pub fn begin_link(&mut self, held: Option<&mut HeldDesk>) -> u64 {
+        self.link += 1;
+        self.lost(held);
+        self.link
+    }
+    /// The current link's id.
+    #[cfg(test)]
+    pub fn link(&self) -> u64 {
+        self.link
+    }
+    /// A read asked on `link` was lost with it. Only the current link's end
+    /// matters: a later link's reads stand (review 164).
+    pub fn lost_on(&mut self, link: u64, held: Option<&mut HeldDesk>) {
+        if link == self.link {
+            self.lost(held);
+        }
+    }
     /// The next read's ticket.
     pub fn ask(&mut self) -> u64 {
         self.asked += 1;

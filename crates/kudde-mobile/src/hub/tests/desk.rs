@@ -550,6 +550,7 @@ async fn parsing_rechecks_identity(change_epoch: bool) {
     barrier(&r, &mut core).await;
     let hub = r.hub.clone();
     let conn = hub.live_conn(WS).unwrap();
+    let link = hub.state.lock().unwrap().desk_reads[WS].link();
     let task = tokio::spawn(async move {
         let during_parse = hub.clone();
         super::super::start::read_layout_with(
@@ -557,6 +558,7 @@ async fn parsing_rechecks_identity(change_epoch: bool) {
             WS.into(),
             conn.epoch,
             conn.client,
+            link,
             move |value| {
                 assert!(
                     during_parse.state.try_lock().is_ok(),
@@ -755,4 +757,117 @@ async fn a_lost_link_leaves_placement_unknown_until_the_new_read() {
     answer(&mut c, &req, doc("website"), 2).await;
     r.until("offered again", |s| offered(s) == ["t3"]).await;
     barrier(&r, &mut c).await;
+}
+
+/// Review 164 (medium 1): a `Lost` for a read asked on the old link, handled
+/// after the new link's first read proved placement, leaves that proof alone.
+#[tokio::test(start_paused = true)]
+async fn a_late_lost_from_the_old_link_keeps_the_new_links_placement() {
+    let mut r = rig("desk-late-lost");
+    let mut c = connect(
+        &mut r,
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let s = ready(&mut r, &mut c, doc("website")).await;
+    assert_eq!(offered(&s), ["t3"]);
+    let old = r.hub.live_conn(WS).unwrap().client;
+
+    r.dialer.fail(WS, Some(Fail::Unreachable));
+    c.exit(0, "");
+    r.until_state(WS, |s| matches!(s, MachineState::Unreachable { .. }))
+        .await;
+    r.dialer.fail(WS, None);
+    r.hub.retry();
+    let mut c = r.core().await;
+    c.serve_start = true;
+    c.connect(
+        "0.1.15",
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let req = read(&mut c).await;
+    answer(&mut c, &req, doc("website"), 2).await;
+    r.until("offered again", |s| offered(s) == ["t3"]).await;
+
+    // The old link's read comes back Lost only now.
+    let epoch = r.hub.state.lock().unwrap().live[WS].epoch;
+    let new_link = r.hub.state.lock().unwrap().desk_reads[WS].link();
+    super::super::start::read_layout(r.hub.clone(), WS.to_owned(), epoch, old, new_link - 1).await;
+    barrier(&r, &mut c).await;
+    assert_eq!(
+        offered(&r.hub.snapshot()),
+        ["t3"],
+        "the old link's Lost cleared the new link's proof"
+    );
+}
+
+/// Review 164 (medium 2): a suspend ends the link without the machine task's
+/// cleanup; on resume the old index proves nothing until the new read.
+#[tokio::test(start_paused = true)]
+async fn after_a_suspend_placement_is_unknown_until_the_new_read() {
+    let mut r = rig("desk-suspend");
+    let mut c = connect(
+        &mut r,
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let s = ready(&mut r, &mut c, doc("website")).await;
+    assert_eq!(offered(&s), ["t3"]);
+
+    r.hub.suspend();
+    r.hub.resume();
+    let mut c = r.core().await;
+    c.serve_start = true;
+    c.connect(
+        "0.1.15",
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let req = read(&mut c).await;
+    let s = r.hub.snapshot();
+    assert_eq!(first_name(&s), "website", "the drawn desk stays");
+    assert!(
+        offered(&s).is_empty(),
+        "the desk may have seated the child while suspended: {:?}",
+        offered(&s)
+    );
+    answer(&mut c, &req, doc("website"), 2).await;
+    r.until("offered again", |s| offered(s) == ["t3"]).await;
+    barrier(&r, &mut c).await;
+}
+
+/// Review 164 (medium 3): A asked first, B fails, C proves placement at
+/// version 4, then A answers at version 5. A's document is newer than C's
+/// proven one, so it proves placement too.
+#[tokio::test(start_paused = true)]
+async fn a_newer_version_after_a_proven_read_keeps_placement_known() {
+    let mut r = rig("desk-newer-version");
+    let mut c = connect(
+        &mut r,
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let s = ready(&mut r, &mut c, doc("website")).await;
+    assert_eq!(offered(&s), ["t3"]);
+
+    c.event(1, "doc", "", json!({"name":"herdr-app"})).await;
+    let a = read(&mut c).await;
+    c.event(2, "doc", "", json!({"name":"herdr-app"})).await;
+    let b = read(&mut c).await;
+    c.event(3, "doc", "", json!({"name":"herdr-app"})).await;
+    let newest = read(&mut c).await;
+    c.refuse(&b, "failed", "cannot read").await;
+    barrier(&r, &mut c).await;
+    assert!(offered(&r.hub.snapshot()).is_empty());
+    answer(&mut c, &newest, doc("proven"), 4).await;
+    r.until("offered again", |s| offered(s) == ["t3"]).await;
+    answer(&mut c, &a, doc("later"), 5).await;
+    r.until("A's newer document", |s| first_name(s) == "later")
+        .await;
+    assert_eq!(
+        offered(&r.hub.snapshot()),
+        ["t3"],
+        "a version above a proven read is proven too"
+    );
 }
