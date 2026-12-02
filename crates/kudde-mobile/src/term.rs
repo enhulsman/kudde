@@ -727,6 +727,8 @@ impl Task {
                             }
                         }
                         Cmd::Click(..) => {}
+                        // A sibling only observes, whoever holds its handle (review 153 F2).
+                        Cmd::Lead | Cmd::Watch if self.observer => {}
                         Cmd::Lead | Cmd::Watch => {
                             // A reattach after a reconnect keeps the choice.
                             self.lead = matches!(cmd, Cmd::Lead);
@@ -838,7 +840,7 @@ impl Task {
         dirty: &mut bool,
         bytes: &[u8],
     ) -> Result<(), Over> {
-        if bytes.is_empty() {
+        if bytes.is_empty() || self.observer {
             return Ok(());
         }
         vt.scroll_to_live();

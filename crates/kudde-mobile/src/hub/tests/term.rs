@@ -497,6 +497,44 @@ async fn a_desk_size_event_marks_a_sibling_watch_attaching_until_it_reattaches()
     assert_eq!(s.rows, 40);
 }
 
+// Review 153 F2: a sibling watch is observe-only even through its exported
+// handle. Lead, keys, a paste and a full-screen scroll send nothing and never
+// take over; the interrupt behind them is the first thing on the wire.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_watch_never_takes_over_or_types() {
+    let (_rig, mut core, mut o) = watching_as("term-sibling-observe", true).await;
+    core.send(5, wire::DATA, b"\x1b[?1049hfull screen").await;
+    o.screen.until_text("full screen").await;
+    o.cmds.send(Cmd::Lead).unwrap();
+    key(&o, 'y');
+    o.cmds.send(Cmd::Paste("pasted".into())).unwrap();
+    o.cmds.send(Cmd::Scroll(-3)).unwrap();
+    o.cmds.send(Cmd::Interrupt).unwrap();
+    loop {
+        let f = core.frame().await;
+        if f.channel == 0 {
+            let req: Value = serde_json::from_slice(&f.payload).unwrap();
+            assert_eq!(
+                req["method"], "terminal.interrupt",
+                "the sibling sent {req}"
+            );
+            break;
+        }
+        assert!(
+            !matches!(
+                f.kind,
+                wire::DATA | wire::RESIZE | wire::FOCUS | wire::FACTS | wire::CLOSE
+            ),
+            "the sibling sent {f:?}"
+        );
+    }
+    assert!(
+        !o.screen.states.iter().any(|s| s.phase == TermPhase::Typing),
+        "the sibling took over: {:?}",
+        o.screen.states
+    );
+}
+
 // Hiding the keyboard while typing: RESIZE on the attach, the VT follows,
 // and the phone's own size event changes nothing.
 #[tokio::test(start_paused = true)]

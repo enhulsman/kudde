@@ -99,7 +99,7 @@ internal class SiblingPanes(private val ports: AgentPorts) {
      * grid crosses threads, and snapshot and retirement share its monitor.
      */
     private class Watch : TerminalListener {
-        var handle: AutoCloseable? = null
+        var handle: SiblingHandle? = null
         private var watching = false
         private var released = false
         private var grid = TerminalGrid()
@@ -121,7 +121,9 @@ internal class SiblingPanes(private val ports: AgentPorts) {
         fun release(takeFrame: Boolean = false): ByteArray? {
             val frame = synchronized(this) {
                 released = true
-                val frame = if (takeFrame) grid.toFullFrameOrNull() else null
+                // A state still on its way clears this grid when it lands: the desk may have
+                // retired it already (review 153 F1). Checked under the lock its delivery needs.
+                val frame = if (takeFrame && handle?.statePending() != true) grid.toFullFrameOrNull() else null
                 grid = TerminalGrid()
                 frame
             }

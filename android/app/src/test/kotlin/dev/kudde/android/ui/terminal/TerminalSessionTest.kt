@@ -424,6 +424,9 @@ class FakeTerminalView : TerminalViewInterface, AutoCloseable {
     val calls = mutableListOf<String>()
     val themes = mutableListOf<uniffi.kudde_mobile.TerminalTheme>()
     var armedAfterTap = Armed(ctrl = false, alt = false)
+    /** True: a state is queued for, or being handed to, the listener (review 153 F1). */
+    var pendingState = false
+    override fun statePending() = pendingState
 
     override fun armed() = armedAfterTap
     override fun setTheme(theme: uniffi.kudde_mobile.TerminalTheme) {

@@ -255,6 +255,22 @@ class AgentRouteSiblingTest {
         assertFalse(heard("delta without base"))
     }
 
+    // Review 153 F1: the desk resized B and Rust queued Attaching, but the listener has not
+    // heard it yet. The step must not take the retired grid.
+    @Test fun aStateStillOnItsWayKeepsTheOldGridFromSeedingTheStep() = AgentRouteScenario().use {
+        it.readerOn()
+        it.rig.ports.paintOnOpen = { open -> open.key != next }
+        it.show()
+        val b = it.watch(next)
+        b.deskFrame("pre resize", "old row")
+        b.view.pendingState = true
+        it.rig.cache.store(next, frameOf(80, 2, mapOf(0 to cellsOf("opening fallback"))))
+        it.rig.ports.clock = { 0 }
+        assertTrue(it.rig.home.tab(true))
+        it.rig.await("the existing fallback opens", realWaitMs = 2_500) { heard("opening fallback") }
+        assertFalse(heard("pre resize"))
+    }
+
     @Test fun reconnectAndFreshAttachDiscardTheOldImage() = AgentRouteScenario().use {
         it.readerOn()
         it.rig.ports.paintOnOpen = { open -> open.key != next }

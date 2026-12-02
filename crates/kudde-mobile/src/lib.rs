@@ -452,20 +452,9 @@ impl Hub {
     ) -> Arc<TerminalView> {
         #[cfg(feature = "vt")]
         {
-            let (tx, rx) = std::sync::mpsc::channel::<SinkItem>();
-            // One thread per open terminal keeps the listener's calls in order.
-            let spawned = std::thread::Builder::new()
-                .name("kudde-term".into())
-                .spawn(move || {
-                    while let Ok(item) = rx.recv() {
-                        match item {
-                            SinkItem::Frame(f) => listener.on_frame(f),
-                            SinkItem::State(s) => listener.on_state(s),
-                            SinkItem::Interrupt(r) => listener.on_interrupt(r),
-                        }
-                    }
-                });
-            let term = spawned.ok().map(|_| {
+            let spawned = listener_sink(listener);
+            let pending = spawned.as_ref().map(|(_, p)| p.clone()).unwrap_or_default();
+            let term = spawned.map(|(sink, _)| {
                 term::spawn(
                     &self.core,
                     &machine,
@@ -476,7 +465,7 @@ impl Hub {
                         (true, false) => term::Role::Lead,
                         (false, false) => term::Role::Watch,
                     },
-                    Arc::new(ListenerSink(tx)),
+                    Arc::new(sink),
                     Arc::default(),
                     theme,
                 )
@@ -484,6 +473,7 @@ impl Hub {
             Arc::new(TerminalView {
                 term: Mutex::new(term),
                 keys: Mutex::new(keys_row::KeysRow::default()),
+                pending,
             })
         }
         #[cfg(not(feature = "vt"))]
@@ -623,10 +613,51 @@ pub struct TerminalView {
     #[cfg(feature = "vt")]
     term: Mutex<Option<term::Term>>,
     keys: Mutex<keys_row::KeysRow>,
+    /// States sent to the listener and not yet handed over (review 153 F1).
+    #[cfg(feature = "vt")]
+    pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[cfg(feature = "vt")]
-struct ListenerSink(std::sync::mpsc::Sender<SinkItem>);
+struct ListenerSink {
+    tx: std::sync::mpsc::Sender<SinkItem>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// The listener's sink and the count of its states still on their way. One
+/// thread per open terminal keeps the listener's calls in order; a state
+/// counts until `on_state` has returned. None when the thread cannot start.
+#[cfg(feature = "vt")]
+fn listener_sink(
+    listener: Arc<dyn TerminalListener>,
+) -> Option<(ListenerSink, Arc<std::sync::atomic::AtomicUsize>)> {
+    use std::sync::atomic::Ordering;
+    let (tx, rx) = std::sync::mpsc::channel::<SinkItem>();
+    let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let delivered = pending.clone();
+    std::thread::Builder::new()
+        .name("kudde-term".into())
+        .spawn(move || {
+            while let Ok(item) = rx.recv() {
+                match item {
+                    SinkItem::Frame(f) => listener.on_frame(f),
+                    SinkItem::State(s) => {
+                        listener.on_state(s);
+                        delivered.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    SinkItem::Interrupt(r) => listener.on_interrupt(r),
+                }
+            }
+        })
+        .ok()?;
+    Some((
+        ListenerSink {
+            tx,
+            pending: pending.clone(),
+        },
+        pending,
+    ))
+}
 
 #[cfg(feature = "vt")]
 enum SinkItem {
@@ -638,13 +669,18 @@ enum SinkItem {
 #[cfg(feature = "vt")]
 impl term::TermSink for ListenerSink {
     fn frame(&self, bytes: Vec<u8>) {
-        let _ = self.0.send(SinkItem::Frame(bytes));
+        let _ = self.tx.send(SinkItem::Frame(bytes));
     }
     fn state(&self, state: TermState) {
-        let _ = self.0.send(SinkItem::State(state));
+        use std::sync::atomic::Ordering;
+        // Counted before it is queued, so the listener thread never sees it uncounted.
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        if self.tx.send(SinkItem::State(state)).is_err() {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+        }
     }
     fn interrupted(&self, report: String) {
-        let _ = self.0.send(SinkItem::Interrupt(report));
+        let _ = self.tx.send(SinkItem::Interrupt(report));
     }
 }
 
@@ -915,6 +951,19 @@ impl TerminalView {
         self.send(term::Cmd::Interrupt);
     }
 
+    /// True while a state is queued for, or being handed to, the listener:
+    /// a grid the listener holds may already be retired (review 153 F1).
+    pub fn state_pending(&self) -> bool {
+        #[cfg(feature = "vt")]
+        {
+            self.pending.load(std::sync::atomic::Ordering::SeqCst) > 0
+        }
+        #[cfg(not(feature = "vt"))]
+        {
+            false
+        }
+    }
+
     /// Detaches; the view sends nothing after this.
     pub fn close(&self) {
         #[cfg(feature = "vt")]
@@ -944,6 +993,62 @@ mod tests {
             TerminalSpike::new(80, 24),
             Err(VtError::Unavailable)
         ));
+    }
+
+    // Review 153 F1: a state that is on its way to the listener (queued, or
+    // being delivered) is still pending, so a sibling's grid cannot seed a
+    // swipe before the listener has cleared it.
+    #[cfg(feature = "vt")]
+    #[test]
+    fn a_state_stays_pending_until_the_listener_has_taken_it() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        struct Held {
+            entered: Mutex<mpsc::Sender<()>>,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+        impl TerminalListener for Held {
+            fn on_frame(&self, _: Vec<u8>) {}
+            fn on_state(&self, _: TermState) {
+                let _ = self.entered.lock().unwrap().send(());
+                let _ = self.release.lock().unwrap().recv();
+            }
+            fn on_interrupt(&self, _: String) {}
+        }
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let listener = Arc::new(Held {
+            entered: Mutex::new(entered_tx),
+            release: Mutex::new(release_rx),
+        });
+        let (sink, pending) = listener_sink(listener).unwrap();
+        let view = TerminalView {
+            term: Mutex::new(None),
+            keys: Mutex::new(keys_row::KeysRow::default()),
+            pending,
+        };
+        assert!(!view.state_pending());
+        let attaching = TermState {
+            phase: TermPhase::Attaching,
+            cols: 80,
+            rows: 24,
+        };
+        term::TermSink::state(&sink, attaching.clone());
+        term::TermSink::state(&sink, attaching);
+        assert!(view.state_pending(), "queued");
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(view.state_pending(), "being delivered");
+        release.send(()).unwrap();
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(view.state_pending(), "the second is being delivered");
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while view.state_pending() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!view.state_pending(), "both delivered");
+        term::TermSink::frame(&sink, vec![0]);
+        assert!(!view.state_pending(), "a frame is not a state");
     }
 
     #[cfg(feature = "vt")]

@@ -24,10 +24,11 @@ import uniffi.kudde_mobile.TerminalViewInterface
 interface AgentPorts {
     fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface?
     /**
-     * A desk-sized sibling observer exposing only its release operation to the owner. The hub
-     * opens it as an observer (watchTerminal), so a desk resize marks only siblings Attaching.
+     * A desk-sized sibling observer exposing only its release operation and its pending-state
+     * check to the owner. The hub opens it as an observer (watchTerminal), so a desk resize
+     * marks only siblings Attaching.
      */
-    fun watchTerminal(key: AgentKey, listener: TerminalListener): AutoCloseable? =
+    fun watchTerminal(key: AgentKey, listener: TerminalListener): SiblingHandle? =
         openTerminal(key, 1u, 1u, false, listener, null)?.releaseOnly()
 
     fun openChat(key: AgentKey): ChatInterface?
@@ -67,7 +68,7 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
     override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface? =
         app.hubHost.hub?.openTerminal(key.machine, key.address, cols, rows, lead, listener, theme)
 
-    override fun watchTerminal(key: AgentKey, listener: TerminalListener): AutoCloseable? =
+    override fun watchTerminal(key: AgentKey, listener: TerminalListener): SiblingHandle? =
         app.hubHost.hub?.watchTerminal(key.machine, key.address, listener)?.releaseOnly()
 
     override fun openChat(key: AgentKey): ChatInterface? =
@@ -96,8 +97,17 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
     override fun now(): Long = SystemClock.uptimeMillis()
 }
 
+/** What the sibling owner may do with an observer: check for a state in transit, and release it. */
+interface SiblingHandle : AutoCloseable {
+    /** True while a state is on its way to the listener, so its grid may be retired (review 153 F1). */
+    fun statePending(): Boolean
+}
+
 /** Detaches and frees the view on close; nothing else of it reaches the owner. */
-private fun TerminalViewInterface.releaseOnly(): AutoCloseable = AutoCloseable {
-    detach()
-    (this as? AutoCloseable)?.close()
+private fun TerminalViewInterface.releaseOnly(): SiblingHandle = object : SiblingHandle {
+    override fun statePending() = this@releaseOnly.statePending()
+    override fun close() {
+        detach()
+        (this@releaseOnly as? AutoCloseable)?.close()
+    }
 }
