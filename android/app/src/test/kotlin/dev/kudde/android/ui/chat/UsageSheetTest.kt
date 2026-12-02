@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.getOrNull
 import dev.kudde.android.testing.KuddeTestRunner
 import dev.kudde.android.testing.descriptions
 import dev.kudde.android.testing.focused
+import dev.kudde.android.testing.nodeSaying
 import dev.kudde.android.testing.semanticsNodes
 import dev.kudde.android.testing.stateText
 import dev.kudde.android.testing.texts
@@ -590,6 +591,34 @@ class UsageSheetTest {
     }
 
     @Test
+    fun aPollThatSwitchesToTheTerminalClosesTheSheet() = AgentRouteScenario().use {
+        // Check 215: Usage opened before the first poll is answered; that poll finds no
+        // conversation and switches the view to the terminal, whose stack stops the chat first.
+        // With motion, as on a phone: the outgoing chat is stopped before it is disposed.
+        android.provider.Settings.Global.putFloat(activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        val chat = it.rig.ports.chat(it.rig.key)
+        chat.current = chat.current.copy(answered = false, gaugeUsed = 283_000u, rows = rows)
+        it.show(chat = true)
+        val ring = ringNode().boundsInWindow
+        val down = SystemClock.uptimeMillis()
+        it.touch(MotionEvent.ACTION_DOWN, ring.center.x, ring.center.y, down)
+        it.touch(MotionEvent.ACTION_UP, ring.center.x, ring.center.y, down)
+        it.rig.await("the hub is told the sheet opened") { chat.usageOpens.lastOrNull() == true }
+        chat.current = chat.current.copy(answered = true, found = ChatFound.NONE)
+        it.rig.await("the terminal shows, the hub is told the sheet went") { ringNode0() == null && chat.usageOpens.lastOrNull() == false }
+        it.rig.advanceBoth(1_000)
+        assertFalse("the sheet went with the chat", it.state.usageOpen)
+        // The conversation turns up: the terminal offers Chat again, and a tap reopens it.
+        chat.current = chat.current.copy(found = ChatFound.FOUND)
+        it.rig.await("the switch offers the chat") { nodeSaying("Chat") != null }
+        it.tap("Chat")
+        it.rig.advanceBoth(1_000)
+        assertNotNull("the chat is back", ringNode0())
+        assertNull("the chat comes back without the sheet", pane())
+        assertTrue(it.toldAfterOpening(chat).none { open -> open })
+    }
+
+    @Test
     fun aNewRouteDoesNotTrustAnOpenHub() = AgentRouteScenario().use {
         // The hub still holds an opening an earlier route told it; this route shows no sheet.
         val chat = it.rig.ports.chat(it.rig.key)
@@ -606,6 +635,8 @@ class UsageSheetTest {
         it.rig.await("the poll without a token count closes the sheet's reading") { chat.usageOpens.lastOrNull() == false }
         assertNull(pane())
     }
+
+    private fun ringNode0(): SemanticsNode? = semanticsNodes().singleOrNull { it.stateText()?.startsWith("Context, ") == true }
 
     private fun ringNode(): SemanticsNode = semanticsNodes().single { it.stateText()?.startsWith("Context, ") == true }
 

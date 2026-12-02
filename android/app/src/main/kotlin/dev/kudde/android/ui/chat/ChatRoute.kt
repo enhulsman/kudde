@@ -222,6 +222,10 @@ fun ChatRoute(
         }
     }
     LaunchedEffect(visit, state.usageShows) { tellUsage() }
+    // The view left the chat for the terminal (a tap, or a first poll with no conversation,
+    // check 215): the sheet goes with the chat, though the stack stops it before it goes.
+    val showing = visit.switch.chat
+    LaunchedEffect(visit, showing) { if (!showing) state.usageOpen = false }
     DisposableEffect(visit, lifecycle) {
         // Added to a started screen, it hears ON_START at once.
         val seen = LifecycleEventObserver { _, event ->
@@ -236,9 +240,9 @@ fun ChatRoute(
         onDispose {
             lifecycle.removeObserver(seen)
             usage.seen = false
-            // Gone from a started screen: the person left the chat, and the sheet goes with it.
-            // A screen being rebuilt (a rotation) is stopped first, and keeps the sheet.
-            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) state.usageOpen = false
+            // Gone from a started screen or from the chat view: the person left the chat, and the
+            // sheet goes with it. Only a screen being rebuilt (a rotation) keeps the sheet.
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || !visit.switch.chat) state.usageOpen = false
             tellUsage()
         }
     }
