@@ -107,7 +107,7 @@ private fun Root(app: KuddeApp) {
             Screen.Agents -> AgentsRoute(app, flows, home)
             Screen.Machines -> MachinesRoute(app, flows, onBack = { flows.back() })
             Screen.Theme -> ThemeRoute(app.theme, onBack = { flows.back() })
-            Screen.Keys -> KeysRoute(app.keyBar, onBack = { flows.back() })
+            Screen.Keys -> KeysRoute(app.keyBar, app.chatKeys, onBack = { flows.back() })
             Screen.Welcome -> WelcomeRoute(flows)
             Screen.LockNotice -> LockNoticeRoute(flows)
             Screen.Setup -> SetupRoute(app, flows)

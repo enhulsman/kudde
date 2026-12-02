@@ -14,7 +14,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
 import dev.kudde.android.testing.BoundedFrames
@@ -23,10 +25,12 @@ import dev.kudde.android.testing.PopupSafeClock
 import dev.kudde.android.testing.click
 import dev.kudde.android.testing.clickable
 import dev.kudde.android.testing.descriptions
+import dev.kudde.android.testing.role
 import dev.kudde.android.testing.semanticsNodes
 import dev.kudde.android.testing.texts
 import dev.kudde.android.testing.unmergedSemanticsNodes
 import dev.kudde.android.ui.agents.AgentKey
+import dev.kudde.android.ui.chat.ChatTextKeysSetting
 import dev.kudde.android.ui.terminal.FakeTerminalView
 import dev.kudde.android.ui.terminal.TerminalSession
 import dev.kudde.android.ui.theme.KuddeTheme
@@ -71,6 +75,7 @@ class KeysScreenTest {
     /** The screen on a stored [bar], fed and stored through a KeyBarSetting as KeysRoute does. */
     private inner class Rig(bar: KeyBar, fontScale: Float = 1f, val state: KeysScreenState = KeysScreenState()) {
         val setting = KeyBarSetting(prefs).also { it.save(bar) }
+        val chatKeys = ChatTextKeysSetting(prefs)
         val announced = mutableListOf<String>()
         val notices = mutableListOf<String>()
         val list = LazyListState()
@@ -85,9 +90,11 @@ class KeysScreenTest {
                 CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
                     KuddeTheme(dark = true) {
                         val stored by setting.bar.collectAsState()
+                        val showInChat by chatKeys.on.collectAsState()
                         KeysScreen(
                             stored, setting::save, { backs++ }, state = state, listState = list,
                             announce = { announced += it }, notify = { notices += it },
+                            chatKeys = showInChat, onChatKeys = chatKeys::set,
                         )
                     }
                 }
@@ -458,7 +465,9 @@ class KeysScreenTest {
             listOf(
                 listOf("Arrows, one key you drag"), listOf("Home"), listOf("End"), listOf("Page up"), listOf("Page down"),
                 listOf("Delete"), listOf("Ctrl + letter"),
-            ) + (1..12).map { listOf("F $it") } + listOf(listOf("clear", "/clear"), listOf("New text key"), listOf("Reset to the standard keys")),
+            ) + (1..12).map { listOf("F $it") } + listOf(listOf("clear", "/clear"), listOf("New text key"), listOf("Reset to the standard keys")) +
+                // compose-shortcuts: the chat's switch, the last row, after Reset.
+                listOf(listOf("Show text keys in the chat", "A tap puts the text in the message box. It does not send.")),
             addRows(r),
         )
         for (caption in listOf("Add a key", "Keys", "Function keys", "Your text keys")) assertTrue(caption, r.showsText(caption))
@@ -639,6 +648,32 @@ class KeysScreenTest {
         assertEquals(start.texts, r.stored().texts)
         assertTrue(listOf("clear", "/clear") in addRows(r))
         assertTrue(listOf("yes", "yes") in addRows(r))
+    }
+
+    // compose-shortcuts: the switch "Show text keys in the chat" with its detail line, after
+    // Reset as rendered (chatTextKeySetting); on for a fresh install, a tap stores it.
+    @Test
+    fun theChatSwitchComesAfterResetAndStoresTheSetting() {
+        val r = open()
+        r.toEnd()
+        fun switch() = r.nodes().single { "Show text keys in the chat" in it.texts() }
+        assertEquals(
+            listOf("Show text keys in the chat", "A tap puts the text in the message box. It does not send."),
+            switch().texts(),
+        )
+        assertEquals(Role.Switch, switch().role())
+        assertEquals(ToggleableState.On, switch().config.getOrNull(SemanticsProperties.ToggleableState))
+        val reset = r.nodes().single { it.texts().firstOrNull() == "Reset to the standard keys" && it.clickable() }
+        assertTrue("the switch is under Reset", switch().boundsInWindow.top >= reset.boundsInWindow.bottom)
+        assertTrue(switch().click())
+        r.idle()
+        assertFalse("off is kept", ChatTextKeysSetting(prefs).on.value)
+        assertEquals(ToggleableState.Off, switch().config.getOrNull(SemanticsProperties.ToggleableState))
+        assertTrue(switch().click())
+        r.idle()
+        assertTrue("on is kept", ChatTextKeysSetting(prefs).on.value)
+        assertEquals("the bar is untouched", KeyBar.standard, r.stored())
+        assertTrue("its row is a full target", switch().size.height >= 48 * dp - 0.5f)
     }
 
     @Test

@@ -315,6 +315,10 @@
     <string name="keys_reset_title">Reset the keys?</string>
     <string name="keys_reset_body">The bar goes back to the standard two rows. Your text keys are kept.</string>
     <string name="keys_reset_button">Reset</string>
+    <string name="keys_chat_switch">Show text keys in the chat</string>
+    <string name="keys_chat_switch_detail">A tap puts the text in the message box. It does not send.</string>
+    <!-- A text key in the chat's row: its label, then the text it puts in the message box. -->
+    <string name="chat_text_key">%1$s. Puts %2$s in the message</string>
     <string name="keys_row_spoken">%1$s. Row %2$d, key %3$d of %4$d</string>
     <string name="keys_moved_spoken">Row %1$d, key %2$d of %3$d</string>
     <!-- The compose sheet (render 5). %1$s is the agent's name. -->

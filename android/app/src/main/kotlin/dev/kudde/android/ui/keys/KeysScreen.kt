@@ -83,6 +83,7 @@ import dev.kudde.android.ui.components.ModalDialog
 import dev.kudde.android.ui.components.ModalPopup
 import dev.kudde.android.ui.components.SubScreenTopBar
 import dev.kudde.android.ui.components.Toggle
+import dev.kudde.android.ui.chat.ChatTextKeysSetting
 import dev.kudde.android.ui.terminal.KeyBarPreview
 import dev.kudde.android.ui.terminal.LineIcon
 import dev.kudde.android.ui.terminal.LineIconImage
@@ -274,9 +275,10 @@ class KeysScreenState(menu: String? = null, dialog: KeysDialog? = null) {
 
 /** The screen fed by the phone's stored bar; every change is stored at once. */
 @Composable
-fun KeysRoute(setting: KeyBarSetting, onBack: () -> Unit) {
+fun KeysRoute(setting: KeyBarSetting, chatKeys: ChatTextKeysSetting, onBack: () -> Unit) {
     val bar by setting.bar.collectAsState()
-    KeysScreen(bar, setting::save, onBack)
+    val showInChat by chatKeys.on.collectAsState()
+    KeysScreen(bar, setting::save, onBack, chatKeys = showInChat, onChatKeys = chatKeys::set)
 }
 
 // Sizes from the render's .keys-editor rules without a token of their own.
@@ -301,6 +303,9 @@ fun KeysScreen(
     listState: LazyListState = rememberLazyListState(),
     announce: ((String) -> Unit)? = null,
     notify: ((String) -> Unit)? = null,
+    /** "Show text keys in the chat" and its change (compose-shortcuts), the last card of the screen. */
+    chatKeys: Boolean = true,
+    onChatKeys: (Boolean) -> Unit = {},
 ) {
     val c = KuddeTheme.colors
     val view = LocalView.current
@@ -405,6 +410,8 @@ fun KeysScreen(
                         onCtrl = { state.dialog = KeysDialog.Ctrl() },
                         onNewText = { state.dialog = KeysDialog.Text(null) },
                         onReset = { state.dialog = KeysDialog.Reset },
+                        chatKeys = chatKeys,
+                        onChatKeys = onChatKeys,
                     )
                 }
             }
@@ -660,6 +667,8 @@ private fun AddLists(
     onCtrl: () -> Unit,
     onNewText: () -> Unit,
     onReset: () -> Unit,
+    chatKeys: Boolean,
+    onChatKeys: (Boolean) -> Unit,
 ) {
     val c = KuddeTheme.colors
     val inBar = bar.rows.flatten().toSet()
@@ -704,7 +713,33 @@ private fun AddLists(
         AddCard {
             AddRow(first = true, onClick = onReset) { RowLabel(stringResource(R.string.keys_reset), Modifier.weight(1f)) }
         }
+        AddCard { ChatKeysSwitch(chatKeys, onChatKeys) }
         Spacer(Modifier.height(KuddeSpacing.s24))
+    }
+}
+
+/**
+ * "Show text keys in the chat" with its detail line (render chatTextKeySetting):
+ * the whole row toggles, and a screen reader hears it as a switch with its state.
+ */
+@Composable
+private fun ChatKeysSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
+    val c = KuddeTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = TargetSize)
+            .clickable(role = Role.Switch) { onChange(!on) }
+            .semantics(mergeDescendants = true) { toggleableState = ToggleableState(on) }
+            .padding(horizontal = KuddeSpacing.s16, vertical = KuddeSpacing.s12),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s12),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s2)) {
+            RowLabel(stringResource(R.string.keys_chat_switch))
+            BasicText(stringResource(R.string.keys_chat_switch_detail), style = words.copy(color = c.muted))
+        }
+        Toggle(on)
     }
 }
 

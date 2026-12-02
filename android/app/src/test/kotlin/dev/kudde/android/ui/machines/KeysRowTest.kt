@@ -81,7 +81,7 @@ class KeysRowTest {
             KuddeTheme(dark = true) {
                 when (flows.screen) {
                     Screen.Machines -> MachinesRoute(app, flows, onBack = { flows.back() })
-                    Screen.Keys -> KeysRoute(app.keyBar, onBack = { flows.back() })
+                    Screen.Keys -> KeysRoute(app.keyBar, app.chatKeys, onBack = { flows.back() })
                     else -> error("Unexpected screen: ${flows.screen}")
                 }
             }
