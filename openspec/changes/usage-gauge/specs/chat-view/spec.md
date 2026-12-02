@@ -96,8 +96,9 @@ from a day), a bar, its share ("41% used") and its reset ("Resets 15:00"
 today, "Resets Tue 07:00" on a later day, in the phone's clock format and
 time zone). A Codex limit with a name SHALL add it after the window's name
 ("Week · <name>"). Shares SHALL be rounded to whole percents. Token
-counts SHALL read as today below a million ("900", "223k") and in
-millions from there ("1M", "1.5M"). The sheet
+counts SHALL read plainly below a thousand ("900"), then rounded to the
+nearest thousand ("223k"), and from 999,500 in millions to one decimal
+("1M", "1.5M"). The sheet
 SHALL follow the chat while open: a new reading updates it in place. It
 SHALL close on Back, a tap above it, or a swipe down, and closing SHALL
 leave the chat as it was. The sheet SHALL show no credits, spend, plan

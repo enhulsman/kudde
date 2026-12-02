@@ -12,8 +12,10 @@ import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
 import uniffi.kudde_mobile.ChatWindow
 import uniffi.kudde_mobile.UsageNote
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -246,35 +248,42 @@ fun windowName(minutes: UInt?): String = when {
 /** A window's share: "41% used", rounded to whole percents. */
 fun windowShare(usedPercent: Double): String = "${usedPercent.roundToInt()}% used"
 
-private fun clock(at: Long, zone: ZoneId, is24h: Boolean, locale: Locale): String =
-    DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a", locale).format(Instant.ofEpochSecond(at).atZone(zone))
+/** [at] on [zone]'s calendar; null when java.time cannot represent it (a reset of Long.MAX_VALUE). */
+private fun zoned(at: Long, zone: ZoneId): ZonedDateTime? =
+    try { Instant.ofEpochSecond(at).atZone(zone) } catch (_: DateTimeException) { null }
 
-/** "<time>" on the day of [now], "<day> <time>" on another. */
-private fun dayClock(at: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale): String {
-    val time = clock(at, zone, is24h, locale)
-    val sameDay = Instant.ofEpochSecond(at).atZone(zone).toLocalDate() == Instant.ofEpochSecond(now).atZone(zone).toLocalDate()
-    return if (sameDay) time else "${DateTimeFormatter.ofPattern("EEE", locale).format(Instant.ofEpochSecond(at).atZone(zone))} $time"
+private fun clock(at: Long, zone: ZoneId, is24h: Boolean, locale: Locale): String? =
+    zoned(at, zone)?.let { DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a", locale).format(it) }
+
+/** "<time>" on the day of [now], "<day> <time>" on another; null when [at] cannot be represented. */
+private fun dayClock(at: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale): String? {
+    val t = zoned(at, zone) ?: return null
+    val time = clock(at, zone, is24h, locale) ?: return null
+    val today = zoned(now, zone)?.toLocalDate()
+    return if (t.toLocalDate() == today) time else "${DateTimeFormatter.ofPattern("EEE", locale).format(t)} $time"
 }
 
-/** "Resets 15:00" today, "Resets Tue 07:00" on a later day. */
-fun resetLine(resetsAt: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String =
-    "Resets ${dayClock(resetsAt, now, zone, is24h, locale)}"
+/** "Resets 15:00" today, "Resets Tue 07:00" on a later day; null for a reset that cannot be shown (the row then has no reset line). */
+fun resetLine(resetsAt: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String? =
+    dayClock(resetsAt, now, zone, is24h, locale)?.let { "Resets $it" }
 
 /** A reading older than 15 minutes: "As of 14:02" ("As of Tue 14:02" on another day); null while fresh. */
 fun asOfLine(at: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String? =
-    if (now - at <= 15 * 60) null else "As of ${dayClock(at, now, zone, is24h, locale)}"
+    if (now - at <= 15 * 60) null else dayClock(at, now, zone, is24h, locale)?.let { "As of $it" }
 
-/** A window whose reset has passed: "Reset at 15:00, no reading since". */
-fun resetPassedLine(resetsAt: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String =
-    "Reset at ${clock(resetsAt, zone, is24h, locale)}, no reading since"
+/** A window whose reset has passed: "Reset at 15:00, no reading since"; null for a time that cannot be shown. */
+fun resetPassedLine(resetsAt: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String? =
+    clock(resetsAt, zone, is24h, locale)?.let { "Reset at $it, no reading since" }
 
-/** A window row heard as one line: "5 hours, 41% used, resets at 15:00". */
+/** A window row heard as one line: "5 hours, 41% used, resets at 15:00". A reset that cannot be shown is left out. */
 fun windowSpoken(w: ChatWindow, name: String, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String {
     val reset = w.resetsAt
-    return when {
-        reset == null -> "$name, ${windowShare(w.usedPercent)}"
-        reset <= now -> "$name, ${resetPassedLine(reset, zone, is24h, locale).replaceFirstChar { it.lowercase() }}"
-        else -> "$name, ${windowShare(w.usedPercent)}, resets at ${dayClock(reset, now, zone, is24h, locale)}"
+    val share = "$name, ${windowShare(w.usedPercent)}"
+    if (reset == null) return share
+    return if (reset <= now) {
+        resetPassedLine(reset, zone, is24h, locale)?.let { "$name, ${it.replaceFirstChar { c -> c.lowercase() }}" } ?: share
+    } else {
+        dayClock(reset, now, zone, is24h, locale)?.let { "$share, resets at $it" } ?: share
     }
 }
 

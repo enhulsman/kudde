@@ -202,6 +202,89 @@ class ChatStateTest {
         assertEquals("42% used", windowShare(41.6))
     }
 
+    private val tokyo = ZoneId.of("Asia/Tokyo")
+
+    @Test
+    fun timesFollowThePhonesZone() {
+        // Tokyo is UTC+9: 09:00 UTC on Tue 1 Dec is 18:00 there.
+        val now = at(1, 9, 0)
+        assertEquals("still today in Tokyo", "Resets 23:00", resetLine(at(1, 14, 0), now, tokyo, true, Locale.US))
+        assertEquals("tomorrow in Tokyo, though today in UTC", "Resets Wed 00:00", resetLine(at(1, 15, 0), now, tokyo, true, Locale.US))
+        assertEquals("Resets Wed 12:00 AM", resetLine(at(1, 15, 0), now, tokyo, false, Locale.US))
+        assertEquals("As of Tue 23:02", asOfLine(at(1, 14, 2), at(2, 9, 0), tokyo, true, Locale.US))
+        assertEquals("As of 03:02", asOfLine(at(1, 18, 2), at(1, 19, 0), tokyo, true, Locale.US))
+        assertEquals("Reset at 00:00, no reading since", resetPassedLine(at(1, 15, 0), tokyo, true, Locale.US))
+    }
+
+    @Test
+    fun weekdaysFollowThePhonesLocale() {
+        val now = at(1, 9, 0)
+        assertEquals("Resets Mi. 07:00", resetLine(at(2, 7, 0), now, utc, true, Locale.GERMANY))
+        assertEquals("Resets wo 07:00", resetLine(at(2, 7, 0), now, utc, true, Locale("nl", "NL")))
+        assertEquals("As of Di. 14:02", asOfLine(at(1, 14, 2), at(2, 9, 0), utc, true, Locale.GERMANY))
+        assertEquals("As of di 23:02", asOfLine(at(1, 14, 2), at(2, 9, 0), tokyo, true, Locale("nl", "NL")))
+        assertEquals("5 hours, 41% used, resets at Mi. 07:00", windowSpoken(ChatWindow(300u, 41.0, at(2, 7, 0)), "5 hours", now, utc, true, Locale.GERMANY))
+        assertEquals("Week, 6% used, resets at wo 07:00", windowSpoken(ChatWindow(10_080u, 6.0, at(2, 7, 0)), "Week", now, utc, true, Locale("nl", "NL")))
+    }
+
+    @Test
+    fun aReadingIsMarkedFromOneSecondPastFifteenMinutes() {
+        val read = at(1, 14, 2)
+        assertNull("exactly 15:00 old", asOfLine(read, read + 15 * 60, utc, true, Locale.US))
+        assertEquals("15:01 old", "As of 14:02", asOfLine(read, read + 15 * 60 + 1, utc, true, Locale.US))
+    }
+
+    @Test
+    fun aResetAtNowHasPassedAndOneSecondLaterHasNot() {
+        val now = at(1, 9, 0)
+        val w = { reset: Long -> ChatWindow(300u, 41.0, reset) }
+        assertEquals("5 hours, reset at 09:00, no reading since", windowSpoken(w(now), "5 hours", now, utc, true, Locale.US))
+        assertEquals("5 hours, 41% used, resets at 09:00", windowSpoken(w(now + 1), "5 hours", now, utc, true, Locale.US))
+    }
+
+    @Test
+    fun tokenCutoffsAndTenthsRoundHalfUp() {
+        assertEquals("999k", tokens(999_499u))
+        assertEquals("1M", tokens(999_500u))
+        assertEquals("1M", tokens(1_049_999u))
+        assertEquals("1.1M", tokens(1_050_000u))
+        assertEquals("1.4M", tokens(1_449_999u))
+        assertEquals("1.5M", tokens(1_450_000u))
+    }
+
+    @Test
+    fun aHalfPercentRoundsUp() {
+        assertEquals("13% used", windowShare(12.5))
+        assertEquals("12% used", windowShare(11.5))
+        assertEquals("0% used", windowShare(0.4))
+    }
+
+    @Test
+    fun theRingIsSpokenInTokensUnlessBothWindowAndShareAreKnown() {
+        assertEquals("Context, 283k tokens used", gaugeSpoken(283_000u, 475_000u, null))
+        assertEquals("Context, 223k tokens used", gaugeSpoken(223_000u, null, 47u))
+    }
+
+    @Test
+    fun aWindowRowIsHeardInTwelveHourForm() {
+        val now = at(1, 9, 0)
+        assertEquals("5 hours, 41% used, resets at 3:00 PM", windowSpoken(ChatWindow(300u, 41.0, at(1, 15, 0)), "5 hours", now, utc, false, Locale.US))
+        assertEquals("Week, 6% used, resets at Tue 7:00 AM", windowSpoken(ChatWindow(10_080u, 6.0, at(8, 7, 0)), "Week", now, utc, false, Locale.US))
+        assertEquals("5 hours, reset at 3:00 PM, no reading since", windowSpoken(ChatWindow(300u, 92.0, at(1, 15, 0)), "5 hours", at(1, 15, 20), utc, false, Locale.US))
+    }
+
+    @Test
+    fun aResetJavaTimeCannotHoldIsLeftOut() {
+        // A Codex log can carry any i64 as resets_at.
+        val now = at(1, 9, 0)
+        for (bad in listOf(Long.MAX_VALUE, Long.MIN_VALUE)) {
+            assertNull("resetLine $bad", resetLine(bad, now, utc, true, Locale.US))
+            assertNull("resetPassedLine $bad", resetPassedLine(bad, utc, true, Locale.US))
+            assertNull("asOfLine $bad", asOfLine(bad, now, utc, true, Locale.US))
+            assertEquals("windowSpoken $bad", "5 hours, 41% used", windowSpoken(ChatWindow(300u, 41.0, bad), "5 hours", now, utc, true, Locale.US))
+        }
+    }
+
     @Test
     fun eachUsageNoteHasItsText() {
         assertEquals("Codex has not reported its limits yet.", usageNoteText(UsageNote.CODEX_NOT_YET))
