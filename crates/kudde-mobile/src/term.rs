@@ -34,6 +34,8 @@ pub use crate::{PasteOutcome, TermPhase, TermState};
 const FRAME_GAP: Duration = Duration::from_millis(8);
 /// A failed attach is tried again after this long, or on a reconnect.
 const RETRY: Duration = Duration::from_secs(3);
+/// No size publication carries this sequence: stored, it reads as unhandled.
+const NOT_HANDLED: u64 = u64::MAX;
 
 const PLAIN_EXPIRY: Duration = Duration::from_secs(1);
 const PLAIN_CAPACITY: usize = 8;
@@ -608,7 +610,17 @@ impl Task {
             return Over::Pause;
         };
         let mut sizes = conn.sizes.clone();
-        self.handled.store(seen_seq, Ordering::SeqCst);
+        // A sibling's grid seeds a swipe only once it is the published size: an
+        // attach answered at another grid stays unhandled, even when data and a
+        // frame come before the first pass below (review 198 B1).
+        let ready = !self.observer
+            || attached.mode != Mode::Watching
+            || seen.is_none_or(|s| s == (attached.cols, attached.rows));
+        let first = if ready { seen_seq } else { NOT_HANDLED };
+        self.handled.store(first, Ordering::SeqCst);
+        // A published size the desk answered with another grid: not asked
+        // again until the hub publishes another size for this terminal.
+        let mut refused: Option<(u16, u16)> = None;
         // Look at the current size once at the start, whatever was marked seen.
         sizes.mark_changed();
         // A closed sizes channel answers changed() at once, forever: stop
@@ -666,6 +678,17 @@ impl Task {
                         if size.is_some() || seen.is_none() {
                             self.handled.store(seq, Ordering::SeqCst);
                         }
+                        if size.is_some() {
+                            // Seen, so its going missing later is a change (review 198 B2).
+                            seen = size;
+                            refused = None;
+                        }
+                        continue;
+                    }
+                    if watching && size == refused {
+                        // A publication about another terminal: the desk already
+                        // answered this size with another grid, which stays
+                        // unhandled without a reattach each time (review 198 B1).
                         continue;
                     }
                     seen = size;
@@ -674,21 +697,34 @@ impl Task {
                         if !viewer.attachment_sizes().any(|size| size == before) {
                             self.live.send_replace(None);
                         }
-                        if self.observer && viewer.mode() == Mode::Watching && viewer.size() != before {
+                        if watching {
                             // A sibling's old grid stops being ready when its stream is
                             // retired; the shown pane keeps its lifecycle (review 148).
                             self.state(TermPhase::Attaching, None);
+                        } else {
+                            self.handled.store(seq, Ordering::SeqCst);
                         }
-                        // After the Attaching above is counted, so the swipe sees one or
-                        // the other (review 182 F1).
-                        self.handled.store(seq, Ordering::SeqCst);
                         match viewer.size_changed(c, r).await {
                             Ok(Some(a)) => {
                                 self.check_observe_size(conn, Some(before), &a);
                                 let Some(t) = self.fresh_vt(conn.epoch, &a) else { return Over::Pause };
                                 vt = t;
                                 dirty = false;
+                                // A sibling's publication is handled once the reply gives
+                                // its grid, after the Attaching above and the new grid's
+                                // state are counted, so the swipe sees one or the other
+                                // (reviews 182 F1, 198 B1).
+                                if watching {
+                                    if (a.cols, a.rows) == before {
+                                        refused = None;
+                                        self.handled.store(seq, Ordering::SeqCst);
+                                    } else {
+                                        refused = size;
+                                    }
+                                }
                             }
+                            // Not for a watching sibling, whose grid differs here and which
+                            // never resizes for the phone: left unhandled if it ever is.
                             Ok(None) => {}
                             Err(e) => return self.failed(e),
                         }

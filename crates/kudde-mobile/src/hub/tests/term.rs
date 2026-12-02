@@ -558,6 +558,104 @@ async fn a_sibling_attach_answered_at_another_size_than_published_reattaches() {
     assert!(!o.cmds.size_unhandled());
 }
 
+/// Lets every task run until it waits (paused time moves on only then).
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+// Review 198 B1: a replacement attach answered at another grid than the
+// published size keeps that publication unhandled, so the 120x40 frame never
+// seeds a swipe; a publication about another terminal does not reattach
+// again; and once the hub publishes the grid the desk gave, it is handled.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_reattach_answered_at_another_size_stays_unhandled() {
+    let mut rig = rig("term-reattach-mismatch");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![sized("t3", 80, 24), sized("t4", 80, 24)])
+        .await;
+    rig.until_state(WS, connected).await;
+    let mut o = open_as(&rig, false, true);
+    core.attach(5, (80, 24)).await;
+    core.get((80, 24)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching)
+        .await;
+    core.event(1, "size", "t3", json!({"cols": 100, "rows": 30}))
+        .await;
+    let close = core.frame().await;
+    assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
+    core.attach(7, (120, 40)).await;
+    core.get((120, 40)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching && s.cols == 120)
+        .await;
+    settle().await;
+    assert!(
+        o.cmds.size_unhandled(),
+        "a 120x40 grid was handled for a published 100x30"
+    );
+
+    core.event(2, "size", "t4", json!({"cols": 90, "rows": 30}))
+        .await;
+    let again = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let f = core.frame().await;
+            if (f.channel, f.kind) == (7, wire::CLOSE) {
+                return;
+            }
+            if f.channel == 0 && f.kind == wire::DATA {
+                let req: Value = serde_json::from_slice(&f.payload).unwrap();
+                if req["method"] == "terminal.attach" {
+                    return;
+                }
+            }
+        }
+    })
+    .await;
+    assert!(again.is_err(), "reattached on another terminal's resize");
+    assert!(o.cmds.size_unhandled(), "still not the published size");
+
+    core.event(3, "size", "t3", json!({"cols": 120, "rows": 40}))
+        .await;
+    settle().await;
+    assert!(!o.cmds.size_unhandled(), "the desk's grid is published now");
+}
+
+// Review 198 B2: a size published at the attach's grid and then removed is
+// not handled: the grid is no longer known to be the desk's.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_size_that_appears_and_goes_stays_unhandled() {
+    let mut rig = rig("term-size-appears-goes");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![agent("t3", "blocked", 1)])
+        .await;
+    rig.until_state(WS, connected).await;
+    let mut o = open_as(&rig, false, true);
+    core.attach(5, (80, 24)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching)
+        .await;
+    settle().await;
+    assert!(
+        !o.cmds.size_unhandled(),
+        "no size published: nothing to handle"
+    );
+    core.event(1, "size", "t3", json!({"cols": 80, "rows": 24}))
+        .await;
+    settle().await;
+    assert!(!o.cmds.size_unhandled(), "published at the attach's grid");
+    core.event(2, "removed", "t3", json!({})).await;
+    settle().await;
+    assert!(
+        o.cmds.size_unhandled(),
+        "the size went missing after it was seen"
+    );
+}
+
 // Review 153 F2 and 182 F1: a sibling watch is observe-only even through its
 // exported view. No command takes over, types, clicks, resizes or interrupts,
 // and after a reconnect it attaches as an observer again.
