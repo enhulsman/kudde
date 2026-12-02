@@ -2,17 +2,17 @@
 
 - [x] 1.1 Draft the proposal, design, Spaces delta and tasks for #95.
 - [x] 1.2 Run `openspec validate live-sibling-panes --strict`.
-- [ ] 1.3 Stop for owner review and record the decisions before any tests or
+- [x] 1.3 Stop for owner review and record the decisions before any tests or
   implementation.
 
 ## 2. Tests first, after owner review
 
-- [ ] 2.1 Map every approved delta scenario to named coverage, with an
+- [x] 2.1 Map every approved delta scenario to named coverage, with an
   assertion for each normative rule. Keep the existing step, deliberate
   input and overview scenarios in that map. Preserve existing tests that
   already prove them. Record the expected failures of new or adapted
   regression tests before changing production code.
-- [ ] 2.2 Membership and lifetime. Start with `DeskOrderTest`,
+- [x] 2.2 Membership and lifetime. Start with `DeskOrderTest`,
   `AgentKeeperTest` and `AgentRouteRig`. Exercise shell eligibility,
   exclusions, single-pane tabs, one watcher per eligible sibling, key
   isolation by machine/space/tab, reordering and membership changes,
@@ -30,7 +30,7 @@
   399/400 ms, early departure, deliberate input with ordered delivery once,
   hidden input, covered terminal and real phone grid measurement. Retain the
   overview still-picture check.
-- [ ] 2.4 Wire behavior. Start with
+- [x] 2.4 Wire behavior. Start with
   `crates/kudde-mobile/src/hub/tests/term.rs`. Distinguish channels for
   sibling observers and the shown pane. Assert `terminal.attach` with
   `observe: true`, unchanged desk size, no observer active attach,
@@ -40,10 +40,10 @@
 
 ## 3. Implementation and verification, after red tests
 
-- [ ] 3.1 Add tab-scoped membership and watcher ownership to the production
+- [x] 3.1 Add tab-scoped membership and watcher ownership to the production
   route with generation-safe handoff to the per-agent keeper. Keep the
   observer callback limited to its frame data and readiness.
-- [ ] 3.2 Use the watched image as a transient opening seed while preserving
+- [x] 3.2 Use the watched image as a transient opening seed while preserving
   the shown pane's measured grid, dwell, input, and release rules. Rerun
   the recorded red cases and record their pass results.
 - [ ] 3.3 From the worktree root, run the workspace disk guard followed by

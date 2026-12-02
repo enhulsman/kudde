@@ -46,6 +46,12 @@ class AgentsHome(
     var arrivedByStep by mutableStateOf(false)
         private set
 
+    internal var onWatchedStep: ((HubSnapshot, AgentKey, AgentKey) -> ByteArray?)? = null
+    private var watchedOpeningFrame: ByteArray? = null
+
+    internal fun takeWatchedOpeningFrame(key: AgentKey): ByteArray? =
+        if (key == openKey) watchedOpeningFrame.also { watchedOpeningFrame = null } else null
+
     fun toggleOthers() {
         othersExpanded = !othersExpanded
     }
@@ -142,13 +148,13 @@ class AgentsHome(
             val key = retrace.removeLast()
             if (row(snapshot, key) != null) {
                 other.addLast(current)
-                show(key, byStep = true)
+                show(key, stepSnapshot = snapshot)
                 return true
             }
         }
         val next = attentionStep(snapshot.agents, current, forward, walk) ?: return false
         if (forward) behind.addLast(current) else ahead.addLast(current)
-        show(next, byStep = true)
+        show(next, stepSnapshot = snapshot)
         return true
     }
 
@@ -161,17 +167,22 @@ class AgentsHome(
      */
     fun tab(next: Boolean): Boolean {
         val current = openKey ?: return false
-        val stops = DeskOrder.stops(hubHost.snapshot.value, current)
+        val snapshot = hubHost.snapshot.value
+        val stops = DeskOrder.stops(snapshot, current)
         val target = (if (next) DeskOrder.next(stops, current) else DeskOrder.previous(stops, current)) ?: return false
         // A new starting point for the queue's swipe down.
         behind.clear()
         ahead.clear()
-        show(target.key, byStep = true)
+        show(target.key, stepSnapshot = snapshot)
         return true
     }
 
-    private fun show(key: AgentKey, byStep: Boolean = false) {
-        arrivedByStep = byStep
+    private fun show(key: AgentKey, stepSnapshot: HubSnapshot? = null) {
+        val previous = openKey
+        watchedOpeningFrame = if (stepSnapshot != null && previous != null) {
+            onWatchedStep?.invoke(stepSnapshot, previous, key)
+        } else null
+        arrivedByStep = stepSnapshot != null
         openKey = key
         val row = row(hubHost.snapshot.value, key)
         finishMarked = row?.attention == AgentAttention.DONE
@@ -181,6 +192,7 @@ class AgentsHome(
     fun close() {
         dropPending()
         openKey = null
+        watchedOpeningFrame = null
         arrivedByStep = false
         finishMarked = false
         walk = emptyList()

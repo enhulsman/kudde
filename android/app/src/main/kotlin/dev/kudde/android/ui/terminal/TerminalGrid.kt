@@ -7,7 +7,7 @@ import java.nio.ByteOrder
 // The phone's copy of the terminal's view, kept from the frames the Rust core
 // sends (format: the module doc of crates/kudde-mobile/src/vt/mod.rs). Pure
 // Kotlin, so it is tested on the JVM against the same golden grids as Rust
-// (TerminalGridTest). Main thread only.
+// (TerminalGridTest). Access must be serialized by its owner.
 
 enum class CursorShape { Bar, Block, Underline, Hollow }
 
@@ -60,7 +60,7 @@ class TerminalGrid {
     private var extras = arrayOfNulls<IntArray>(0)
 
     /** Applies one frame, whole or not at all. */
-    fun apply(frame: ByteArray): FrameResult {
+    fun apply(frame: ByteArray, requireComplete: Boolean = false): FrameResult {
         if (frame.size < HEADER_LEN) return FrameResult.Rejected("short header")
         val b = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
         val newCols = b.getShort(0).toInt() and 0xFFFF
@@ -74,17 +74,23 @@ class TerminalGrid {
         }
         val resized = newCols != cols || newRows != rows
         if (!full && resized) return FrameResult.Rejected("partial frame for another size")
+        if (requireComplete && (!full || count != newRows)) return FrameResult.Rejected("incomplete first frame")
         if (count > newRows) return FrameResult.Rejected("more rows than the grid")
 
         // Check every row first, so a bad frame changes nothing.
         val rowLen = 2 + newCols * CELL_LEN
         val starts = IntArray(count)
         val ys = IntArray(count)
+        val seen = if (requireComplete) BooleanArray(newRows) else null
         var at = HEADER_LEN
         for (r in 0 until count) {
             if (at + rowLen > frame.size) return FrameResult.Rejected("truncated row")
             val y = b.getShort(at).toInt() and 0xFFFF
             if (y >= newRows) return FrameResult.Rejected("row outside the grid")
+            if (seen != null) {
+                if (seen[y]) return FrameResult.Rejected("duplicate first-frame row")
+                seen[y] = true
+            }
             starts[r] = at
             ys[r] = y
             var more = 0

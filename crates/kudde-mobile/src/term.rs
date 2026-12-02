@@ -622,6 +622,10 @@ impl Task {
                         if !viewer.attachment_sizes().any(|size| size == before) {
                             self.live.send_replace(None);
                         }
+                        if viewer.mode() == Mode::Watching && viewer.size() != before {
+                            // The old grid stops being ready when its stream is retired.
+                            self.state(TermPhase::Attaching, None);
+                        }
                         match viewer.size_changed(c, r).await {
                             Ok(Some(a)) => {
                                 self.check_observe_size(conn, Some(before), &a);

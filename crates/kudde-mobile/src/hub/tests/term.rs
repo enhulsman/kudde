@@ -424,8 +424,16 @@ async fn a_desk_size_event_reattaches_into_a_fresh_vt() {
         .await;
     let close = core.frame().await;
     assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
-    let params = core.attach(7, (120, 40)).await;
-    assert_eq!(params["observe"], true);
+    // While the new reply is still pending, the listener must already know
+    // that the previous grid can no longer be used to seed a swipe.
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    assert_eq!(req["params"]["observe"], true);
+    assert!(o.screen.pump().await);
+    assert_eq!(o.screen.states.last().unwrap().phase, TermPhase::Attaching);
+    let terminal = json!({"address": "t3", "cols": 120, "rows": 40});
+    core.reply_to(&req, json!({"channel": 7, "terminal": terminal}))
+        .await;
     core.get((120, 40)).await;
     let s = o
         .screen
@@ -527,6 +535,71 @@ async fn leaving_the_terminal_detaches() {
     drop(o);
     let f = core.frame().await;
     assert_eq!((f.channel, f.kind), (6, wire::CLOSE));
+}
+
+// Release a pending attach while another pane stays shown on its own stream.
+#[tokio::test(start_paused = true)]
+async fn releasing_a_pending_observer_closes_its_late_stream_once() {
+    let mut rig = rig("term-late-observer");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![sized("t3", 80, 24), sized("t4", 100, 30)])
+        .await;
+    rig.until_state(WS, connected).await;
+    let shown = open_with(&rig, true);
+    let params = core.attach(5, PHONE).await;
+    assert_ne!(params["observe"], true);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let observer = term::spawn(
+        &rig.hub,
+        WS,
+        "t4",
+        (1, 1),
+        false,
+        Arc::new(Sink(tx)),
+        Arc::default(),
+    );
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    assert_eq!(req["params"]["terminal"], "t4");
+    assert_eq!(req["params"]["observe"], true);
+    assert!(req["params"].get("display").is_none());
+    drop(observer);
+    let terminal = json!({"address": "t4", "cols": 100, "rows": 30});
+    core.reply_to(&req, json!({"channel": 7, "terminal": terminal}))
+        .await;
+    let mut closes = 0;
+    while closes == 0 {
+        let f = tokio::time::timeout(WAIT, core.frame()).await.unwrap();
+        match (f.channel, f.kind) {
+            (7, wire::CLOSE) => closes += 1,
+            (0, wire::DATA) => {
+                let read: Value = serde_json::from_slice(&f.payload).unwrap();
+                assert_eq!(read["method"], "terminal.get");
+                assert_eq!(read["params"]["terminal"], "t4");
+                core.reply_to(&read, terminal.clone()).await;
+            }
+            _ => panic!("unexpected frame {f:?}"),
+        }
+    }
+    key(&shown, 'y');
+    loop {
+        let f = tokio::time::timeout(WAIT, core.frame()).await.unwrap();
+        match (f.channel, f.kind) {
+            (5, wire::DATA) => {
+                assert_eq!(f.payload, b"y");
+                break;
+            }
+            (0, wire::DATA) => {
+                let read: Value = serde_json::from_slice(&f.payload).unwrap();
+                assert_eq!(read["method"], "terminal.get");
+                assert_eq!(read["params"]["terminal"], "t4");
+                core.reply_to(&read, terminal.clone()).await;
+            }
+            _ => panic!("unexpected frame {f:?}"),
+        }
+    }
 }
 
 // design.md "Reconnect": the open terminal reattaches into a fresh VT.

@@ -23,6 +23,15 @@ import uniffi.kudde_mobile.TerminalViewInterface
 /** The native objects and monotonic time used by one visit to an agent. */
 interface AgentPorts {
     fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface?
+    /** A desk-sized observer exposing only its release operation to the owner. */
+    fun watchTerminal(key: AgentKey, listener: TerminalListener): AutoCloseable? {
+        val view = openTerminal(key, 1u, 1u, false, listener, null) ?: return null
+        return AutoCloseable {
+            view.detach()
+            (view as? AutoCloseable)?.close()
+        }
+    }
+
     fun openChat(key: AgentKey): ChatInterface?
     fun openChanges(key: AgentKey): ChangesInterface?
     fun now(): Long

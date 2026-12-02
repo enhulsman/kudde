@@ -20,8 +20,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,8 +66,9 @@ import kotlinx.coroutines.flow.drop
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AgentHost(
+internal fun AgentHost(
     app: KuddeApp, home: AgentsHome, key: AgentKey, ports: AgentPorts = HubPorts(app),
+    watches: SiblingPanes? = null,
     leaveContent: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -102,7 +103,12 @@ fun AgentHost(
                 rememberPhoneGrid = { app.lastPhoneGrid = it },
                 initialTheme = theme,
                 changed = { revision.intValue++ },
+                beforeOpen = { watches?.retire(key) },
+                openingFrame = home.takeWatchedOpeningFrame(key),
             )
+        }
+        SideEffect {
+            watches?.show(key, app.hubHost.snapshot.value, app.hubHost.hub)
         }
         keeper.chat = chat
         val reopen = keeper.reopen
@@ -240,7 +246,11 @@ fun AgentHost(
         }
         ChatPolling(
             chat, app,
-            screen = { keeper.session.grid.let { grid -> (0 until grid.rows).map(grid::rowText) } },
+            screen = {
+                val shown = keeper.session
+                if (shown.showingWatchedFrame) emptyList()
+                else shown.grid.let { grid -> (0 until grid.rows).map(grid::rowText) }
+            },
         )
         val openChanges: () -> Unit = { navigate { keeper.stack.push(AgentScreen.Changes) } }
         val rename = remember(ports) { renameDialogState(ports) }

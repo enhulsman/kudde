@@ -727,7 +727,7 @@ private fun TerminalArea(
         // Only the grid's size and whether it is live recompose; a frame alone redraws the canvas.
         val shape = session.shape
         val grid = session.grid
-        val watch = if (screen.typing || shape == null) {
+        val watch = if (shape == null || (screen.typing && !session.showingWatchedFrame)) {
             null
         } else {
             WatchLayout(widthPx, heightPx, padX, padTop, shape.cols, shape.rows, phoneFont)
@@ -816,7 +816,7 @@ private fun TerminalArea(
                     .onSizeChanged { hintHeight = it.height },
             )
         }
-        if (screen.typing && shape != null) SizeTag(shape.cols, shape.rows)
+        if (screen.typing && shape != null && !session.showingWatchedFrame) SizeTag(shape.cols, shape.rows)
         if (shape != null && !shape.live) {
             LiveControl(
                 Modifier
