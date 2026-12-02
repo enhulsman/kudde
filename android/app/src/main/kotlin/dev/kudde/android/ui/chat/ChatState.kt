@@ -72,7 +72,8 @@ class ChatState {
 
     /** Read-backs finished, so a top still in view asks for the next part. */
     var olderLoads by mutableIntStateOf(0)
-    var gaugeOpen by mutableStateOf(false)
+    /** Whether the usage sheet is open (a tap on the ring). */
+    var usageOpen by mutableStateOf(false)
 
     /** The question card's taps and field, and what TalkBack heard of it. */
     val card = QuestionCard()
@@ -295,13 +296,6 @@ fun usageNoteText(note: UsageNote): String = when (note) {
     UsageNote.SENSOR_OFF -> "Claude Code shares its limits only with its status line. Run kudde-push usage on at the machine to see them here."
     UsageNote.SENSOR_NO_LIMITS -> "This Claude Code does not report its limits to its status line."
     UsageNote.SENSOR_NO_READING -> "No reading yet. It comes when Claude Code draws its status line, unless this project sets its own."
-}
-
-/** The title bar's gauge (design D8): Codex's share of its window, Claude Code's tokens. */
-fun gaugeLabel(used: ULong?, window: ULong?, percent: UInt?): String? = when {
-    used == null -> null
-    window != null && percent != null -> "$percent%"
-    else -> tokens(used)
 }
 
 /** The gauge's tap detail: "223k of 475k tokens", "283k tokens used". */

@@ -32,7 +32,7 @@ import dev.kudde.android.ui.agents.snapshot
 import dev.kudde.android.ui.chat.ChatImageSource
 import dev.kudde.android.ui.chat.ChatScreen
 import dev.kudde.android.ui.chat.ChatState
-import dev.kudde.android.ui.chat.gaugeLabel
+import dev.kudde.android.ui.chat.gaugeSpoken
 import dev.kudde.android.ui.theme.KuddeTheme
 import java.util.concurrent.Executor
 import org.junit.After
@@ -183,6 +183,7 @@ class TitleBarActionsTest {
 
     private fun SemanticsNode.texts() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
     private fun SemanticsNode.descriptions() = config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+    private fun SemanticsNode.stateText() = config.getOrNull(SemanticsProperties.StateDescription)
     private fun SemanticsNode.actionNames() = config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
 
     private fun titleNode(): SemanticsNode = nodes().single { it.actionNames().isNotEmpty() }
@@ -201,7 +202,7 @@ class TitleBarActionsTest {
         assertEquals("spoken once, as the step announcement says it", listOf(spoken(address)), title.descriptions())
         assertEquals("the name and its line are not read again after it", emptyList<String>(), title.texts())
         for (stop in ownStops) {
-            val node = nodes().singleOrNull { (it.texts() == stop || it.descriptions() == stop) && it.id != title.id }
+            val node = nodes().singleOrNull { (it.texts() == stop || it.descriptions() == stop || listOfNotNull(it.stateText()) == stop) && it.id != title.id }
             assertNotNull("$stop is not a focus stop of its own", node)
         }
     }
@@ -218,7 +219,8 @@ class TitleBarActionsTest {
     fun theChatsTitleBarIsOneNodeWithTheFourActions() {
         home.open(key("a"))
         showChat()
-        val gauge = gaugeLabel(poll.gaugeUsed, poll.gaugeWindow, poll.gaugePercent)!!
+        // The ring is a stop of its own, heard by its spoken value (usage-gauge).
+        val gauge = gaugeSpoken(poll.gaugeUsed, poll.gaugeWindow, poll.gaugePercent)!!
         assertOneTitleNode("a", listOf(listOf("Back"), listOf(gauge), listOf("Tab overview, terminal 1 of 2"), listOf("Terminal"), listOf("More options")))
     }
 

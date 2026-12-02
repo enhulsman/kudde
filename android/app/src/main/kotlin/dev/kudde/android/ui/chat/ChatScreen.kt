@@ -149,17 +149,16 @@ fun ChatScreen(
     val broken = poll?.health is ChatHealth.Broken
     Box(modifier.fillMaxSize().background(c.bg)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-            // The gauge keeps its place (spaces spec): as today, text; it gives way first where the bar is narrow.
-            val gauge = poll?.takeIf { gaugeLabel(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) != null }
+            // The gauge keeps its place (spaces spec), as a ring (usage-gauge); it gives way first where the bar is narrow.
+            val gauge = poll?.takeIf { gaugeSpoken(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) != null }
             TitleBar(
                 header, actions,
                 map = map, onMap = onMap,
-                gauge = gauge?.let { p -> @Composable { Gauge(p, state) } },
+                gauge = gauge?.let { p -> @Composable { ContextRing(p.gaugeUsed, p.gaugeWindow, p.gaugePercent) { state.usageOpen = true } } },
                 switch = { ViewSwitchIcon(toChat = false, onTerminal) },
                 menu = listOfNotNull(onChanges?.let(::changesMenuItem)),
                 menuState = menuState,
             )
-            if (state.gaugeOpen && poll != null) gaugeDetail(poll.gaugeUsed, poll.gaugeWindow)?.let { Strip(it) }
             if (found && poll?.health == ChatHealth.Degraded) Strip(DEGRADED)
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when {
@@ -242,19 +241,6 @@ fun ViewSwitch(label: String, onClick: () -> Unit) {
         style = KuddeType.pill.copy(color = c.fg),
         modifier = Modifier.clip(RoundedCornerShape(KuddeRadius.chip)).background(c.raised).clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
-    )
-}
-
-/** How full the session's context is; a tap shows the tokens. */
-@Composable
-private fun Gauge(poll: ChatPoll, state: ChatState) {
-    val c = KuddeTheme.colors
-    val label = gaugeLabel(poll.gaugeUsed, poll.gaugeWindow, poll.gaugePercent) ?: return
-    BasicText(
-        label,
-        style = KuddeType.secondary.copy(color = c.dimText),
-        modifier = Modifier.clip(RoundedCornerShape(KuddeRadius.chip)).clickable { state.gaugeOpen = !state.gaugeOpen }
-            .padding(horizontal = 6.dp, vertical = 8.dp),
     )
 }
 

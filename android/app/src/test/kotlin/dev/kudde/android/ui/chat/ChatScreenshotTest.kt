@@ -132,14 +132,14 @@ class ChatScreenshotTest {
     fun conversation() = capture("conversation", poll())
 
     // --- The quieter title bar in the chat (render terminal-map; spaces spec, "The title bar keeps a
-    // place for the context gauge", "fits its controls"): the gauge as today, then the map, the switch
+    // place for the context gauge", "fits its controls"): the gauge (a ring since usage-gauge), then the map, the switch
     // as an icon and the menu button. Strips 260 dp high, as the render's. ---
 
-    /** Render terminal-map, row 2: Codex with a known window, "47%", second of two; 412 dp at 130%. */
+    /** Render terminal-map, row 2: Codex with a known window (the ring at 47%), second of two; 412 dp at 130%. */
     @Test
     fun barCodex() = bar("chat-map-codex", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codex, font = 1.3f)
 
-    /** Render terminal-map, row 3: Claude Code, "283k", first of three; 412 dp at 130%. */
+    /** Render terminal-map, row 3: Claude Code with tokens only (the ring's track), first of three; 412 dp at 130%. */
     @Test
     fun barClaude() = bar("chat-map-claude", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, poll(), font = 1.3f)
 
@@ -156,6 +156,30 @@ class ChatScreenshotTest {
     fun menuOpen() = bar("chat-menu-open", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, poll(), font = 1.3f, menuOpen = true)
 
     private val codex get() = poll(agent = "codex", used = 223_000u, window = 475_000u, percent = 47u)
+
+    // --- The context ring (usage-gauge task 4.2, render usage-ring): 412 dp at 130% font, both themes. ---
+
+    /** Share known: Codex at 47%, the share in the text colour. */
+    @Test
+    fun ringShare() = bar("chat-ring-share", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codex, font = 1.3f)
+
+    /** Track only: Claude Code with tokens and no sensor window. */
+    @Test
+    fun ringTrackOnly() = bar("chat-ring-track", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, poll(), font = 1.3f)
+
+    /** The working colour from 80%. */
+    @Test
+    fun ringWorking() = bar("chat-ring-80", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codexAt(380_000u, 80u), font = 1.3f)
+
+    /** The needs-you colour from 95%. */
+    @Test
+    fun ringNeedsYou() = bar("chat-ring-95", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codexAt(451_000u, 95u), font = 1.3f)
+
+    /** Over 100%: the ring full, in the needs-you colour. */
+    @Test
+    fun ringOver() = bar("chat-ring-over", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codexAt(546_000u, 115u), font = 1.3f)
+
+    private fun codexAt(used: ULong, percent: UInt) = poll(agent = "codex", used = used, window = 475_000u, percent = percent)
 
     /** As TerminalScreenshotTest's bars: with [menuOpen] the menu is drawn where its window puts it. */
     private fun bar(scene: String, header: TerminalHeader, map: TitleMap, poll: ChatPoll, font: Float, widthDp: Int = 412, menuOpen: Boolean = false) {
@@ -271,12 +295,6 @@ class ChatScreenshotTest {
 
     @Test
     fun failedRead() = capture("problem", poll(problem = "Can't read new messages; retrying"))
-
-    @Test
-    fun gaugeClaude() = capture("gauge-claude", poll()) { ChatState().apply { gaugeOpen = true } }
-
-    @Test
-    fun gaugeCodex() = capture("gauge-codex", poll(agent = "codex", used = 223_000u, window = 475_000u, percent = 47u)) { ChatState().apply { gaugeOpen = true } }
 
     @Test
     fun looking() = capture("looking", null)

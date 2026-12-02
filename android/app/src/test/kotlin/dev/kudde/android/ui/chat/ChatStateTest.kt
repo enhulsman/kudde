@@ -112,15 +112,12 @@ class ChatStateTest {
     }
 
     @Test
-    fun theGaugeShowsCodexsShareAndClaudeCodesTokens() {
-        // Spec scenarios "A Codex session" and "A Claude Code session".
-        assertEquals("47%", gaugeLabel(223_000u, 475_000u, 47u))
+    fun theGaugeDetailShowsCodexsShareAndClaudeCodesTokens() {
+        // Spec scenarios "A Codex session" and "A Claude Code session"; the bar shows no text since
+        // the ring (usage-gauge), so only the context's line remains.
         assertEquals("223k of 475k tokens", gaugeDetail(223_000u, 475_000u))
-        assertEquals("283k", gaugeLabel(283_000u, null, null))
         assertEquals("283k tokens used", gaugeDetail(283_000u, null))
         assertEquals("rounded to the nearest thousand", "284k tokens used", gaugeDetail(283_600u, null))
-        assertEquals("900", gaugeLabel(900u, null, null))
-        assertNull("no token count yet", gaugeLabel(null, null, null))
         assertNull(gaugeDetail(null, null))
     }
 
