@@ -127,6 +127,8 @@ fun ChatScreen(
     onSend: () -> Unit,
     onOlder: () -> Unit = {},
     animate: Boolean = true,
+    /** The phone's "Working line" setting: whose words the working line shows. */
+    verbTheme: VerbTheme = VerbTheme.Default,
     modifier: Modifier = Modifier,
     /** Opens the Changes screen, the title bar menu's item; null leaves it out. */
     onChanges: (() -> Unit)? = null,
@@ -165,7 +167,7 @@ fun ChatScreen(
                 when {
                     chatLooking(poll) -> Centered(LOOKING)
                     !found -> Centered(NO_CONVERSATION, onTerminal)
-                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal)
+                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal, verbTheme)
                 }
                 if (hint != null && map != null) {
                     dev.kudde.android.ui.hint.TitleBarHintCard(
@@ -297,7 +299,16 @@ private fun Bottom(text: String, onTerminal: (() -> Unit)?) {
 }
 
 @Composable
-private fun Messages(poll: ChatPoll, state: ChatState, images: ChatImageSource, now: () -> Long, animate: Boolean, onOlder: () -> Unit, onTerminal: () -> Unit) {
+private fun Messages(
+    poll: ChatPoll,
+    state: ChatState,
+    images: ChatImageSource,
+    now: () -> Long,
+    animate: Boolean,
+    onOlder: () -> Unit,
+    onTerminal: () -> Unit,
+    verbTheme: VerbTheme = VerbTheme.Default,
+) {
     // The list indexes these rows (kept places, following the bottom): the drawn ones, not the poll's.
     val rows = remember(poll.rows, poll.question) { shownRows(poll.rows, poll.question) }
     val pending = state.pending
@@ -371,7 +382,7 @@ private fun Messages(poll: ChatPoll, state: ChatState, images: ChatImageSource, 
                 PendingBubble(p, now, onTerminal, onDismiss = { state.drop(p.id) }, onDismissWait = { state.update(p.id) { it.dismissWait() } })
             }
             // For the whole turn, thinking or running a command alike, until the turn ends.
-            if (working) item(key = "working") { WorkingLine(now, animate) }
+            if (working) item(key = "working") { WorkingLine(now, animate, theme = verbTheme) }
         }
         if (poll.problem.isNotEmpty()) Chip(poll.problem, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
         if (state.loadingOlder) Chip("Loading earlier messages…", Modifier.align(Alignment.TopCenter).padding(top = 8.dp))

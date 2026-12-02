@@ -36,27 +36,27 @@ import kotlin.math.sin
 /** A tool line shimmers while one of its calls runs in a live turn, not for a call an old log left open. */
 fun shimmers(calls: List<ChatCall>, busy: Boolean): Boolean = busy && calls.any { !it.done }
 
-/** What the herd is up to, one at a time. */
-val WORKING_VERBS = listOf(
-    "Herding", "Rounding up", "Ruminating", "Grazing", "Mustering", "Wrangling", "Shepherding",
-    "Corralling", "Trotting along", "Chewing the cud", "Counting sheep", "Mending fences",
-    "Crossing the pasture", "Whistling for the dog",
-)
 const val VERB_MS = 4_000L
 
-fun workingVerb(elapsedMs: Long): String = WORKING_VERBS[((elapsedMs / VERB_MS) % WORKING_VERBS.size).toInt()]
+/** [theme]'s word [elapsedMs] into the line: the next one every [VERB_MS], round again after the last. */
+fun workingVerb(elapsedMs: Long, theme: VerbTheme = VerbTheme.Default): String {
+    val words = verbWords(theme)
+    return words[((elapsedMs / VERB_MS) % words.size).toInt()]
+}
 
 /**
  * Sheep hopping a fence, and the verb of the moment, counted from when the
  * line first showed. [now] reads the screen's clock (uptime ms), ticked by the
  * route while the agent works; the line recomposes only when the verb
- * changes. [animate] false holds the sheep still.
+ * changes. [animate] false holds the sheep still. The words are [theme]'s as
+ * the line first showed: a change applies from the next line.
  */
 @Composable
-fun WorkingLine(now: () -> Long, animate: Boolean, modifier: Modifier = Modifier) {
+fun WorkingLine(now: () -> Long, animate: Boolean, modifier: Modifier = Modifier, theme: VerbTheme = VerbTheme.Default) {
     val c = KuddeTheme.colors
     val start = remember { now() }
-    val verb by remember { derivedStateOf { workingVerb(now() - start) } }
+    val words = remember { theme }
+    val verb by remember { derivedStateOf { workingVerb(now() - start, words) } }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         HerdHop(c.fg, c.dimText, animate)
         BasicText("$verb…", style = KuddeType.secondary.copy(color = c.dimText))

@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -25,8 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import dev.kudde.android.ui.setup.ChoiceCard
-import dev.kudde.android.ui.setup.KeyChoice
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
@@ -40,6 +41,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kudde.android.R
+import dev.kudde.android.ui.chat.VerbTheme
+import dev.kudde.android.ui.chat.WorkingLineTexts
+import dev.kudde.android.ui.chat.verbThemeName
+import dev.kudde.android.ui.chat.verbThemeSample
 import dev.kudde.android.ui.components.Chevron
 import dev.kudde.android.ui.components.ChevronIcon
 import dev.kudde.android.ui.components.DialogButton
@@ -49,6 +54,8 @@ import dev.kudde.android.ui.components.ModalDialog
 import dev.kudde.android.ui.components.OutlineButton
 import dev.kudde.android.ui.components.SubScreenTopBar
 import dev.kudde.android.ui.components.Toggle
+import dev.kudde.android.ui.setup.ChoiceCard
+import dev.kudde.android.ui.setup.KeyChoice
 import dev.kudde.android.ui.theme.KuddeBorder
 import dev.kudde.android.ui.theme.KuddeLayout
 import dev.kudde.android.ui.theme.KuddeRadius
@@ -86,6 +93,12 @@ data class MachinesActions(
     val onTextContrast: () -> Unit = {},
     /** The "Stay connected" row: turns the option on or off in place (MachinesRoute). */
     val onStayConnected: () -> Unit = {},
+    /** The "Working line" row: opens its dialog. */
+    val onWorkingLine: () -> Unit = {},
+    /** A theme tapped in that dialog: saved at once. */
+    val onPickWorkingLine: (VerbTheme) -> Unit = {},
+    /** The dialog's Done, or a tap on the scrim. */
+    val onCloseWorkingLine: () -> Unit = {},
     /** The card's "Remove machine", by machine name: opens the confirm. */
     val onRemove: (String) -> Unit = {},
     /** The confirm's Remove. */
@@ -130,6 +143,7 @@ fun MachinesScreen(ui: MachinesUi, actions: MachinesActions, modifier: Modifier 
                 }
             }
         }
+        if (ui.workingLineOpen) WorkingLineDialog(ui.workingLine, actions)
     }
 }
 
@@ -192,6 +206,7 @@ private fun MachinesList(ui: MachinesUi, actions: MachinesActions) {
                 trailing = { Toggle(ui.stayConnectedOn) },
                 onClick = actions.onStayConnected,
             )
+            CardRow(WorkingLineTexts.ROW, ui.workingLineDetail, onClick = actions.onWorkingLine)
             // Shown even with no machines (the spec makes export unconditional), but dim and inert until one exists.
             CardRow(
                 stringResource(R.string.machines_export),
@@ -405,6 +420,52 @@ private fun CardRow(
             }
             trailing?.invoke()
             if (chevron ?: (onClick != null)) ChevronIcon(Chevron.Right, 14.dp, c.fg)
+        }
+    }
+}
+
+/**
+ * The "Working line" dialog: the note, one radio row per theme with its first
+ * three words beneath, and Done. A tap on a theme saves it at once (the row
+ * behind follows); Done or the scrim closes the dialog.
+ */
+@Composable
+private fun WorkingLineDialog(chosen: VerbTheme, actions: MachinesActions) {
+    ModalDialog(WorkingLineTexts.DIALOG_TITLE, onDismiss = actions.onCloseWorkingLine) {
+        DialogText(WorkingLineTexts.DIALOG_NOTE)
+        Column(Modifier.selectableGroup()) {
+            for (theme in VerbTheme.entries) ThemeChoice(theme, theme == chosen) { actions.onPickWorkingLine(theme) }
+        }
+        DialogButtons {
+            DialogButton(WorkingLineTexts.DONE, actions.onCloseWorkingLine, solid = true)
+        }
+    }
+}
+
+/** A radio row: the theme's name over its sample, the chosen one on the selected background. */
+@Composable
+private fun ThemeChoice(theme: VerbTheme, selected: Boolean, onClick: () -> Unit) {
+    val c = KuddeTheme.colors
+    val shape = RoundedCornerShape(KuddeRadius.row)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(shape)
+            .then(if (selected) Modifier.background(c.selected) else Modifier)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = KuddeSpacing.s12, vertical = KuddeSpacing.s6),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s12),
+    ) {
+        Box(
+            Modifier
+                .size(18.dp)
+                .border(if (selected) 5.dp else 1.5.dp, if (selected) c.fg else c.input, CircleShape),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s2)) {
+            BasicText(verbThemeName(theme), style = KuddeType.rowName.copy(color = c.fg))
+            BasicText(verbThemeSample(theme), style = rowDetail.copy(color = c.dimText))
         }
     }
 }

@@ -5,6 +5,7 @@ import dev.kudde.android.push.AlertSetup
 import dev.kudde.android.push.MachineAlerts
 import dev.kudde.android.stay.StayConnectedRow
 import dev.kudde.android.testing.KuddeTestRunner
+import dev.kudde.android.ui.chat.VerbTheme
 import dev.kudde.android.ui.theme.Contrast
 import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.transfer.TransferResult
@@ -187,6 +188,13 @@ class MachinesScreenshotTest {
     @Test fun stayConnectedUnseenPaper() =
         capture("machines-stay-unseen-paper", dark = false, render7, stay = StayConnectedRow.OnUnseen)
 
+    /** The "Working line" row on Kitchen and its dialog open (verb-themes change); Herd's row is in every other golden. */
+    @Test fun workingLineGraphite() =
+        capture("machines-working-line-graphite", dark = true, render7, verbTheme = VerbTheme.Kitchen, workingLineOpen = true)
+
+    @Test fun workingLinePaper() =
+        capture("machines-working-line-paper", dark = false, render7, verbTheme = VerbTheme.Kitchen, workingLineOpen = true)
+
     private fun capture(
         name: String,
         dark: Boolean,
@@ -198,9 +206,11 @@ class MachinesScreenshotTest {
         contrast: Contrast = Contrast.Default,
         alerts: PhoneAlerts? = null,
         stay: StayConnectedRow = StayConnectedRow.Off,
+        verbTheme: VerbTheme = VerbTheme.Default,
+        workingLineOpen: Boolean = false,
     ) {
-        val ui = machinesUi(HubSnapshot(machines, emptyList(), emptyList(), null), null, NOW, res, contrast, alerts, stay)
-            .copy(transfer = transfer?.let { transferNotice(it, res) }, removing = removing, error = error)
+        val ui = machinesUi(HubSnapshot(machines, emptyList(), emptyList(), null), null, NOW, res, contrast, alerts, stay, verbTheme)
+            .copy(transfer = transfer?.let { transferNotice(it, res) }, removing = removing, error = error, workingLineOpen = workingLineOpen)
         if (tall) RuntimeEnvironment.setQualifiers("w412dp-h1400dp-xhdpi")
         captureRoboImage("src/test/snapshots/$name.png") {
             KuddeTheme(dark = dark, contrast = contrast) { MachinesScreen(ui, MachinesActions.Preview.copy(onBack = {})) }

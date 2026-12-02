@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalContext
@@ -35,6 +36,7 @@ import dev.kudde.android.stay.StayConnectedService
 import dev.kudde.android.stay.StayConnectedSetting
 import dev.kudde.android.ui.components.rememberWallClock
 import dev.kudde.android.ui.flows.MachineFlows
+import dev.kudde.android.ui.chat.VerbThemeSetting
 import dev.kudde.android.ui.theme.ContrastSetting
 import dev.kudde.android.ui.transfer.MachineTransfer
 import dev.kudde.android.ui.transfer.transferNotice
@@ -84,6 +86,17 @@ fun withStayConnected(
         },
     )
 
+/**
+ * The "Working line" row opens its dialog through [setOpen]; a choice saves
+ * [setting] at once and leaves the dialog open; Done or the scrim closes it.
+ */
+fun withWorkingLine(actions: MachinesActions, setting: VerbThemeSetting, setOpen: (Boolean) -> Unit): MachinesActions =
+    actions.copy(
+        onWorkingLine = { setOpen(true) },
+        onPickWorkingLine = setting::set,
+        onCloseWorkingLine = { setOpen(false) },
+    )
+
 /** What the import picker offers: JSON, and everything, since some storage apps label JSON as something else. */
 private val IMPORT_TYPES = arrayOf("application/json", "*/*")
 
@@ -101,6 +114,8 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val startError by app.hubHost.startError.collectAsState()
     val contrast by app.contrast.contrast.collectAsState()
     val stayConnected by app.stayConnected.on.collectAsState()
+    val verbTheme by app.verbTheme.theme.collectAsState()
+    var workingLineOpen by rememberSaveable { mutableStateOf(false) }
     val clock = rememberWallClock()
     val res = LocalContext.current.resources
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -145,7 +160,10 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
         } catch (e: ActivityNotFoundException) {
             transfer.noPicker()
         }
-        val base = withTextContrast(flows.actions(hubActions(app.userAuth, app.hubHost, onBack)), app.contrast)
+        val base = withWorkingLine(
+            withTextContrast(flows.actions(hubActions(app.userAuth, app.hubHost, onBack)), app.contrast),
+            app.verbTheme,
+        ) { workingLineOpen = it }
         withStayConnected(
             base,
             app.stayConnected,
@@ -213,14 +231,15 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val tick by remember(clock) { derivedStateOf { machinesTick(snapshot, clock.value, currentAlerts) } }
     // Read without subscribing: the route follows [tick], not every clock change.
     val stayRow = StayConnectedRow.of(stayConnected, permitted && statusShown)
-    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow) {
-        machinesUi(snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow)
+    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, verbTheme) {
+        machinesUi(snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow, verbTheme)
     }
     val ui = machines.copy(
         transfer = transferResult?.let { transferNotice(it, res) },
         removing = flows.removing,
         // A trust dialog over this screen shows its own error.
         error = flows.error.takeIf { flows.trusting == null },
+        workingLineOpen = workingLineOpen,
     )
     MachinesScreen(ui, actions)
 }

@@ -85,6 +85,10 @@ class KuddeApp : Application() {
     lateinit var stayConnected: StayConnectedSetting
         private set
 
+    /** The "Working line" setting: whose words every chat's working line shows. */
+    lateinit var verbTheme: dev.kudde.android.ui.chat.VerbThemeSetting
+        private set
+
     private val idle = MutableStateFlow(0)
 
     /** Bumped each time the app has spent 60 s in the background with Stay connected on; an open terminal detaches. */
@@ -138,6 +142,7 @@ class KuddeApp : Application() {
         super.onCreate()
         contrast = ContrastSetting.open(this)
         stayConnected = StayConnectedSetting.open(this)
+        verbTheme = dev.kudde.android.ui.chat.VerbThemeSetting.open(this)
         chatView = ChatViewSetting.open(this)
         titleBarHint = dev.kudde.android.ui.hint.TitleBarHintSetting.open(this)
         homeView = HomeViewSetting.open(this)
