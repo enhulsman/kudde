@@ -176,12 +176,18 @@ sensor command names the kept file itself, so a sensor never guesses
 which settings file started it: `'<abs kudde-push>' usage sensor
 --original '<kept file>'`, each path in single quotes with `'` written
 as `'\''`. The new value copies the original's members other than `type`
-and `command`.
+and `command`. A kept file counts only when it is a plain file (not a
+link, FIFO or device) that nobody else can write, in a real folder
+nobody else can write; anything else counts as missing, for the draw,
+`off` and `status` alike (Codex check, report 150).
 
 **Is it the sensor's?** By value, never by bytes: the member is parsed,
 `type` must be `command`, and the command is split with POSIX shell
 quoting rules; it is the sensor's when the first word's file name is
-`kudde-push` and the next two are `usage sensor`. So a moved kudde-push,
+`kudde-push` and the next two are `usage sensor` (a leading `exec` is
+skipped). A `#` comment ends it only when no other line follows: a later
+line is a command the shell runs, so that entry is the person's. So a
+moved kudde-push,
 another install path, or Claude Code reformatting the file (other order,
 other spacing) is still recognised (scrutiny findings 1 and 7). `on`
 over the sensor's entry rewrites only the command (new path, same kept
@@ -190,8 +196,11 @@ differs from a non-sensor entry stops (the person changed it by hand);
 `on` whose entry equals the kept text proceeds as a fresh `on`. `off`
 whose entry equals the kept text deletes the kept file and reports "not
 on". `off` with the sensor's entry and a missing or unparsable kept file
-changes nothing. The readings folder is deleted only when no kept file
-remains. The file
+changes nothing. The readings folder is emptied only when no kept file
+remains, and then only of the files the sensor wrote (D3); a folder that
+still holds other files stays. `status` reports `on` only for the exact
+command `on` writes (`--original <kept file>`), else it says to run
+`on`, which repairs it. The file
 path is resolved through symbolic links first and the temporary file is
 made beside the target, then renamed over it; its mode is the target's.
 Before the rename the target is read again and compared with what was
@@ -249,6 +258,16 @@ window with another id has no known length, so the phone leaves it out;
 the file keeps it, so a later app can name it without a new sensor. A
 `session_id` outside `[0-9A-Za-z-]{1,64}` saves nothing.
 Files older than 7 days are removed on a save. Size: under 300 bytes.
+
+Only what the sensor wrote is ever removed: a regular file with a
+session id as its name holding a version 1 reading's fields and nothing
+else. `on` keeps a folder it finds there but refuses a link. A draw
+saves only while its kept file is valid, and never into a link or a
+folder others can write, so a draw left over after `off` writes nothing.
+A rate-limit id is kept when it is 1 to 64 letters, digits, `-` or `_`;
+at most 8 windows, in the payload's order; a reading over 4,096 bytes
+(the phone's read) is not saved. A previous reading is read only when it
+is a plain private file, so a FIFO there cannot hang a draw.
 
 **Privacy.** The limits are the account's, and the window is the
 session's. They are written only on the person's own desk, under their
@@ -323,6 +342,19 @@ dependency.
   A bug here touches every Claude Code session on the desk, so the
   settings tests are the largest part of the sensor's tests, and the
   change goes through a second-model review (task 5.3).
+- **A write in the last instant** (Codex check, report 150, HIGH 1).
+  `on` and `off` read the settings file again and compare it just before
+  the rename, so an edit Claude Code or an editor saved earlier restarts
+  the write once and then fails. An edit saved in the instant between
+  that compare and the rename is replaced, and lost. Closing it needs a
+  lock Claude Code honours, which it has none of. The window is the
+  length of one rename after one read; `on` and `off` run only on the
+  person's command. Known limit.
+- **The kept file is the person's own.** It is checked to be a private
+  plain file, not to be unaltered: whoever can write it as the person can
+  also write the settings file, so a changed `text` runs on the next draw
+  and comes back on `off`. Not defended against; out of scope for a
+  desk tool running as the person.
 - **Process start every draw.** A Rust binary starts in a few
   milliseconds; the person's own command dominates. Measured in task 3.3.
 - **Shared title bar with `spaces-navigation`.** Both touch

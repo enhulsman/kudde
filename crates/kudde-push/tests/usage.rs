@@ -694,9 +694,11 @@ fn usage_atomic_replacement_idle_throttle_and_pruning() {
     let installed = d.install(None);
     let reading = d.readings().join(SESSION);
     let aged = |path: &Path, days: u64| {
-        fs::File::create(path)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(days * 86400))
+        let mut file = fs::File::create(path).unwrap();
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        file.write_all(br#"{"v":1,"at":1}"#).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(days * 86400))
             .unwrap();
     };
     let old = d.readings().join("old.json");
@@ -729,7 +731,10 @@ fn usage_atomic_replacement_idle_throttle_and_pruning() {
 
 #[cfg(feature = "usage-test-faults")]
 #[test]
-fn usage_settings_race_retries_once_on_and_off() {
+fn usage_settings_changed_before_the_last_compare_retries_once_on_and_off() {
+    // The fault hook rewrites the file just before the compare that precedes
+    // the rename. A write between that compare and the rename is not caught:
+    // design.md, Risks, "A write in the last instant".
     let d = Desk::new();
     let original = r#"{"statusLine":null,"other":0}"#;
     let settings = d.settings();
@@ -887,4 +892,240 @@ async fn usage_alert_service_does_not_install_sensor() {
     assert!(!d.readings().exists());
     service.abort();
     core.abort();
+}
+
+fn aged_file(path: &Path, bytes: &[u8], days: u64) {
+    // The sensor writes its readings 600.
+    let mut file = fs::File::create(path).unwrap();
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .unwrap();
+    file.write_all(bytes).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(days * 86400))
+        .unwrap();
+}
+
+fn mkfifo(d: &Desk, path: &Path) {
+    assert!(d.cmd("mkfifo").arg(path).status().unwrap().success());
+}
+
+fn missing_message(d: &Desk, keep: &Path) -> String {
+    format!(
+        "Not changed: the earlier status line kept in {} is missing or unreadable, so it cannot be put back. Change statusLine in {} by hand.",
+        keep.display(),
+        d.settings().display()
+    )
+}
+
+#[test]
+fn usage_kept_original_must_be_a_private_plain_file() {
+    let d = Desk::new();
+    let installed = d.install(Some(original("printf kept")));
+    let keep = d.backup();
+    let reading = d.readings().join(SESSION);
+    let aside = d.home.join("aside.json");
+    let settings = fs::read(d.settings()).unwrap();
+    let draws = |shown: &[u8], saved: bool| {
+        let _ = fs::remove_file(&reading);
+        streams(d.draw(&installed, PAYLOAD), 0, shown, b"");
+        assert_eq!(reading.exists(), saved);
+    };
+    draws(b"kept", true);
+
+    // A link to an identical private copy is not the kept file: the draw
+    // runs nothing and saves nothing, off and status call it missing.
+    let copy = d.home.join("copy.json");
+    fs::copy(&keep, &copy).unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(&keep, &aside).unwrap();
+    symlink(&copy, &keep).unwrap();
+    draws(b"", false);
+    desk_message(d.run("off"), 2, &missing_message(&d, &keep));
+    assert_eq!(fs::read(d.settings()).unwrap(), settings);
+    desk_message(
+        d.run("status"),
+        0,
+        &format!(
+            "on: {}, but the kept status line {} is missing. kudde-push usage off cannot put it back.",
+            d.settings().display(),
+            keep.display()
+        ),
+    );
+    fs::remove_file(&keep).unwrap();
+    fs::rename(&aside, &keep).unwrap();
+    draws(b"kept", true);
+
+    // Writable by others, or in a folder others can write to.
+    fs::set_permissions(&keep, fs::Permissions::from_mode(0o620)).unwrap();
+    draws(b"", false);
+    fs::set_permissions(&keep, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(d.backups(), fs::Permissions::from_mode(0o770)).unwrap();
+    draws(b"", false);
+    fs::set_permissions(d.backups(), fs::Permissions::from_mode(0o700)).unwrap();
+    draws(b"kept", true);
+
+    // A FIFO in its place does not hang the draw (timeout 8 gives 124).
+    fs::rename(&keep, &aside).unwrap();
+    mkfifo(&d, &keep);
+    draws(b"", false);
+    desk_message(d.run("off"), 2, &missing_message(&d, &keep));
+    fs::remove_file(&keep).unwrap();
+    fs::rename(&aside, &keep).unwrap();
+    d.off();
+}
+
+#[test]
+fn usage_readings_folder_holds_only_what_the_sensor_wrote() {
+    let d = Desk::new();
+    let reading = d.readings().join(SESSION);
+
+    // A draw left over after off saves nothing, even into a folder made since.
+    let installed = d.install(None);
+    d.off();
+    fs::create_dir_all(d.readings()).unwrap();
+    fs::set_permissions(d.readings(), fs::Permissions::from_mode(0o700)).unwrap();
+    streams(d.draw(&installed, PAYLOAD), 0, b"", b"");
+    assert!(!reading.exists());
+
+    // on keeps a folder it finds; pruning and off remove only readings.
+    let notes = d.readings().join("notes.json");
+    let hello = d.readings().join("Hello.json");
+    let old = d.readings().join("Old-1.json");
+    aged_file(&notes, br#"{"mine":true}"#, 8);
+    aged_file(&hello, b"hello", 8);
+    let installed = d.install(None);
+    aged_file(&old, br#"{"v":1,"at":1,"window":5}"#, 8);
+    streams(d.draw(&installed, PAYLOAD), 0, b"", b"");
+    assert!(reading.exists());
+    assert!(!old.exists());
+    assert!(notes.exists() && hello.exists());
+    d.off();
+    assert!(!reading.exists());
+    assert_eq!(fs::read(&notes).unwrap(), br#"{"mine":true}"#);
+    assert_eq!(fs::read(&hello).unwrap(), b"hello");
+    fs::remove_dir_all(d.readings()).unwrap();
+
+    // A linked readings folder: on refuses it, a draw never writes through it.
+    let elsewhere = d.home.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
+    let foreign = elsewhere.join("Foreign-1.json");
+    aged_file(&foreign, br#"{"v":1,"at":1}"#, 8);
+    symlink(&elsewhere, d.readings()).unwrap();
+    fs::write(d.settings(), "{}").unwrap();
+    desk_message(
+        d.run("on"),
+        2,
+        &format!(
+            "Not changed: {}: {} is a link or not a folder.",
+            d.settings().display(),
+            d.readings().display()
+        ),
+    );
+    assert_eq!(fs::read_to_string(d.settings()).unwrap(), "{}");
+    assert_eq!(fs::read_dir(d.backups()).unwrap().count(), 0);
+    fs::remove_file(d.readings()).unwrap();
+    let installed = d.install(None);
+    fs::remove_dir_all(d.readings()).unwrap();
+    symlink(&elsewhere, d.readings()).unwrap();
+    streams(d.draw(&installed, PAYLOAD), 0, b"", b"");
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1);
+    assert!(foreign.exists());
+    assert_eq!(mode(&elsewhere), 0o755);
+    fs::remove_file(d.readings()).unwrap();
+    d.off();
+}
+
+#[test]
+fn usage_a_fifo_reading_does_not_hang_the_draw() {
+    let d = Desk::new();
+    let installed = d.install(Some(original("printf kept")));
+    let reading = d.readings().join(SESSION);
+    mkfifo(&d, &reading);
+    streams(d.draw(&installed, PAYLOAD), 0, b"kept", b"");
+    assert!(reading.is_file());
+    assert_eq!(read(&reading)["window"], 1_000_000);
+}
+
+#[test]
+fn usage_reading_fits_the_phone_read() {
+    let d = Desk::new();
+    let installed = d.install(None);
+    let mut limits = serde_json::Map::new();
+    limits.insert("x".repeat(65), json!({"used_percentage": 1}));
+    limits.insert("has space".into(), json!({"used_percentage": 1}));
+    for n in 0..40 {
+        limits.insert(
+            format!("w{n:02}-{}", "y".repeat(56)),
+            json!({"used_percentage": n, "resets_at": 1795500000}),
+        );
+    }
+    let input = json!({"session_id": "Sample-9", "rate_limits": limits}).to_string();
+    streams(d.draw(&installed, input.as_bytes()), 0, b"", b"");
+    let bytes = fs::read(d.readings().join(SESSION)).unwrap();
+    assert!(bytes.len() <= 4096, "{} bytes", bytes.len());
+    let windows = read(d.readings().join(SESSION))["windows"].clone();
+    let ids: Vec<_> = windows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["id"].as_str().unwrap().to_owned())
+        .collect();
+    let expected: Vec<_> = (0..8)
+        .map(|n| format!("w{n:02}-{}", "y".repeat(56)))
+        .collect();
+    assert_eq!(ids, expected);
+}
+
+#[test]
+fn usage_recognises_only_the_command_it_wrote() {
+    let d = Desk::new();
+    let installed = d.install(Some(original("printf kept")));
+    let keep = d.backup();
+    let settings = d.settings();
+    let with_command = |command: &str| {
+        let mut data = read(&settings);
+        data["statusLine"]["command"] = json!(command);
+        fs::write(&settings, data.to_string()).unwrap();
+    };
+
+    // Without its kept file the command draws nothing: status says so, on repairs it.
+    let bare = installed.split(" --original").next().unwrap().to_owned();
+    with_command(&bare);
+    desk_message(
+        d.run("status"),
+        0,
+        &format!(
+            "on: {}, but its command is not the one kudde-push usage on writes. Run kudde-push usage on to repair it.",
+            settings.display()
+        ),
+    );
+    desk_message(
+        d.run("on"),
+        0,
+        &format!(
+            "Usage sensor on for {}, now run from {}.",
+            settings.display(),
+            d.bin.display()
+        ),
+    );
+    assert_eq!(command(&settings), installed);
+
+    // A line added by hand after a comment is the person's, not the sensor's.
+    with_command(&format!("{installed} # note\nprintf mine"));
+    desk_message(
+        d.run("off"),
+        2,
+        &format!(
+            "Not changed: the status line in {} is no longer the sensor. Your earlier status line is kept in {}.",
+            settings.display(),
+            keep.display()
+        ),
+    );
+    assert!(command(&settings).ends_with("printf mine"));
+
+    // The sensor run through exec is still the sensor.
+    with_command(&format!("exec {installed}"));
+    desk_message(d.run("status"), 0, &format!("on: {}", settings.display()));
+    d.off();
+    assert_eq!(read(&settings)["statusLine"], original("printf kept"));
 }
