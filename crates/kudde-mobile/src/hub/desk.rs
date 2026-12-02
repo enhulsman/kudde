@@ -108,6 +108,15 @@ impl DeskReads {
             held.placement_known = false;
         }
     }
+    /// The link ended: no read asked so far proves placement any more, also
+    /// one whose answer is still being parsed after a reconnect (review 147:
+    /// an automatic reconnect keeps the task epoch).
+    pub fn lost(&mut self, held: Option<&mut HeldDesk>) {
+        self.failed = self.asked;
+        if let Some(held) = held {
+            held.placement_known = false;
+        }
+    }
     /// Whether an answer to this read still proves placement.
     pub fn current(&self, ticket: u64) -> bool {
         ticket > self.failed

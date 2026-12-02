@@ -1444,6 +1444,13 @@ async fn run_machine(hub: Arc<HubCore>, name: String, epoch: u64) {
             return;
         }
         let outcome = attempt(&hub, &name, epoch, target).await;
+        // Whatever the desk said over that link proves no placement now.
+        hub.with(|_, st| {
+            st.desk_reads
+                .entry(name.clone())
+                .or_default()
+                .lost(st.desks.get_mut(&name));
+        });
         if outcome.connected_for.is_some_and(|d| d >= STABLE) {
             backoff.reset();
         }

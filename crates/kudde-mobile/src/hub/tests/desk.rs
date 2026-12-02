@@ -657,3 +657,102 @@ async fn a_failed_refresh_stops_offering_children_until_a_newer_read() {
         "an answer older than the failure proves nothing about now"
     );
 }
+
+/// Review 147 (medium 2): a late answer at the same version as a newer good
+/// read must not replace it. Reads A, B, C asked in order; C answers first.
+#[tokio::test(start_paused = true)]
+async fn a_late_answer_at_the_same_version_keeps_the_newer_read() {
+    let mut r = rig("desk-same-version");
+    let mut c = connect(
+        &mut r,
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let s = ready(&mut r, &mut c, doc("website")).await;
+    assert_eq!(offered(&s), ["t3"]);
+
+    // C answers, then A at the same version, then B fails.
+    c.event(1, "doc", "", json!({"name":"herdr-app"})).await;
+    let a = read(&mut c).await;
+    c.event(2, "doc", "", json!({"name":"herdr-app"})).await;
+    let b = read(&mut c).await;
+    c.event(3, "doc", "", json!({"name":"herdr-app"})).await;
+    let newest = read(&mut c).await;
+    answer(&mut c, &newest, doc("newest"), 4).await;
+    r.until("newest", |s| first_name(s) == "newest").await;
+    answer(&mut c, &a, doc("late"), 4).await;
+    barrier(&r, &mut c).await;
+    assert_eq!(first_name(&r.hub.snapshot()), "newest", "A replaced C");
+    c.refuse(&b, "failed", "cannot read").await;
+    barrier(&r, &mut c).await;
+    assert_eq!(
+        offered(&r.hub.snapshot()),
+        ["t3"],
+        "B is older than C, which proved placement"
+    );
+
+    // B fails first, then C answers, then A at C's version.
+    c.event(4, "doc", "", json!({"name":"herdr-app"})).await;
+    let a = read(&mut c).await;
+    c.event(5, "doc", "", json!({"name":"herdr-app"})).await;
+    let b = read(&mut c).await;
+    c.event(6, "doc", "", json!({"name":"herdr-app"})).await;
+    let newest = read(&mut c).await;
+    c.refuse(&b, "failed", "cannot read").await;
+    barrier(&r, &mut c).await;
+    assert!(offered(&r.hub.snapshot()).is_empty());
+    answer(&mut c, &newest, doc("again"), 5).await;
+    r.until("offered again", |s| offered(s) == ["t3"]).await;
+    answer(&mut c, &a, doc("late"), 5).await;
+    barrier(&r, &mut c).await;
+    let s = r.hub.snapshot();
+    assert_eq!(first_name(&s), "again");
+    assert_eq!(
+        offered(&s),
+        ["t3"],
+        "A predates B's failure: it proves nothing"
+    );
+}
+
+/// Review 147 (medium 3): a link lost while a refresh is pending leaves
+/// placement unknown, also after the reconnect until its own read answers.
+#[tokio::test(start_paused = true)]
+async fn a_lost_link_leaves_placement_unknown_until_the_new_read() {
+    let mut r = rig("desk-lost-refresh");
+    let mut c = connect(
+        &mut r,
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let s = ready(&mut r, &mut c, doc("website")).await;
+    assert_eq!(offered(&s), ["t3"]);
+
+    // The desk changes; the link drops before the refresh answers.
+    c.event(1, "doc", "", json!({"name":"herdr-app"})).await;
+    let _pending = read(&mut c).await;
+    r.dialer.fail(WS, Some(Fail::Unreachable));
+    c.exit(0, "");
+    r.until_state(WS, |s| matches!(s, MachineState::Unreachable { .. }))
+        .await;
+
+    r.dialer.fail(WS, None);
+    r.hub.retry();
+    let mut c = r.core().await;
+    c.serve_start = true;
+    c.connect(
+        "0.1.15",
+        vec![agent("t1", "working", 1), sub_agent("t3", "t1")],
+    )
+    .await;
+    let req = read(&mut c).await;
+    let s = r.hub.snapshot();
+    assert_eq!(first_name(&s), "website", "the drawn desk stays");
+    assert!(
+        offered(&s).is_empty(),
+        "the old index proves nothing after a lost refresh: {:?}",
+        offered(&s)
+    );
+    answer(&mut c, &req, doc("website"), 2).await;
+    r.until("offered again", |s| offered(s) == ["t3"]).await;
+    barrier(&r, &mut c).await;
+}

@@ -201,7 +201,15 @@ pub(super) async fn read_layout_with(
             let assigned = super::desk::assigned(&got["value"]);
             (spaces, Some((version, read, titles, assigned)))
         }
-        Err(CallError::Lost) => return,
+        Err(CallError::Lost) => {
+            hub.with(|_, st| {
+                st.desk_reads
+                    .entry(name.clone())
+                    .or_default()
+                    .lost(st.desks.get_mut(&name));
+            });
+            return;
+        }
         Err(e) => {
             hub.note(&format!("{name}: reading {LAYOUT_DOC}: {e}"));
             (Vec::new(), None)
@@ -221,7 +229,9 @@ pub(super) async fn read_layout_with(
         let known = reads.current(ticket);
         let (newer, keep) = match (&read, st.desks.get(&name)) {
             (Some((version, read, ..)), held) => (
-                held.is_none_or(|h| version.unwrap_or(0) >= h.version),
+                // At the same version only a newer read replaces the held one
+                // (review 147: a late answer would bring back an older ticket).
+                held.is_none_or(|h| (version.unwrap_or(0), ticket) > (h.version, h.ticket)),
                 // An unreadable document does not replace a readable desk.
                 matches!(read, Err(layout::DeskNote::Unreadable))
                     && held.is_some_and(|h| h.read.is_ok()),
