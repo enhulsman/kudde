@@ -1381,3 +1381,32 @@ fn usage_status_wants_the_kept_file_spelled_as_on_writes_it() {
         );
     }
 }
+
+#[cfg(feature = "usage-test-faults")]
+#[test]
+fn usage_off_changes_nothing_when_the_readings_folder_cannot_be_looked_up() {
+    // Astra (174, F3 remainder): any lookup error counted as "no folder", so
+    // off skipped the lock, restored, removed the kept file and said so.
+    let d = Desk::new();
+    d.install(Some(original("printf kept")));
+    let keep = d.backup();
+    let before = fs::read(d.settings()).unwrap();
+    let out = d
+        .cli("off")
+        .env("KUDDE_TEST_USAGE_READINGS_LOOKUP", "error")
+        .output()
+        .unwrap();
+    desk_message(
+        out,
+        2,
+        &format!(
+            "Not changed: {}: {} cannot be locked: injected readings lookup error",
+            d.settings().display(),
+            d.readings().display()
+        ),
+    );
+    assert_eq!(fs::read(d.settings()).unwrap(), before);
+    assert!(keep.exists());
+    assert!(d.readings().exists());
+    d.off();
+}

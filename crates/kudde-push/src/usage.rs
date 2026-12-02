@@ -366,6 +366,15 @@ fn private_dir(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(0o700))
 }
 
+/// The readings folder as `off` finds it, not followed if a link.
+fn readings_lookup(path: &Path) -> io::Result<fs::Metadata> {
+    #[cfg(feature = "usage-test-faults")]
+    if env::var_os("KUDDE_TEST_USAGE_READINGS_LOOKUP").is_some_and(|value| value == "error") {
+        return Err(io::Error::other("injected readings lookup error"));
+    }
+    fs::symlink_metadata(path)
+}
+
 fn readings_dir(home: &Path) -> PathBuf {
     home.join(".local/state/kudde-push/usage/claude")
 }
@@ -569,18 +578,24 @@ fn desk(verb: &str) -> Result<String, String> {
             // off writes (review 160). A folder draws never save in (none, a
             // link, or one others can write) needs no lock.
             let readings = readings_dir(&home);
-            let _guard = if private_folder(&readings) {
-                let cannot = |error: io::Error| {
-                    io_message(io::Error::other(format!(
-                        "{} cannot be locked: {error}",
-                        readings.display()
-                    )))
-                };
-                let guard = File::open(&readings).map_err(cannot)?;
-                guard.lock().map_err(cannot)?;
-                Some(guard)
-            } else {
-                None
+            let cannot = |error: io::Error| {
+                io_message(io::Error::other(format!(
+                    "{} cannot be locked: {error}",
+                    readings.display()
+                )))
+            };
+            // No lock only for a folder known to be missing or one draws
+            // refuse to save in; any other lookup error stops here, before
+            // anything changes (review 174).
+            let _guard = match readings_lookup(&readings) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(cannot(error)),
+                Ok(meta) if meta.is_dir() && meta.permissions().mode() & 0o022 == 0 => {
+                    let guard = File::open(&readings).map_err(cannot)?;
+                    guard.lock().map_err(cannot)?;
+                    Some(guard)
+                }
+                Ok(_) => None,
             };
             let staged = if is_sensor {
                 let restored_text = current.edit(backup.as_ref().unwrap().text.as_deref());
