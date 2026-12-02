@@ -71,7 +71,7 @@ class KeyBarSettingTest {
             .mapIndexed { i, point -> record(i + 10, "clear", "a${point.toChar()}b", true) }
         val invalid = listOf(record(2, " ", "a", true), record(3, "too long", "a", false),
             record(4, "clear", "", true), record(5, "clear", "🦀".repeat(201), true),
-            record(6, "clear", "a", "true")) + badControls
+            record(6, "clear", "a", "true"), record(7, "a\nb", "a", false)) + badControls
         val row = listOf("esc", "unknown", "esc") + invalid.map { "text:${it.getInt("id")}" } +
             listOf("text:1", "tab", "alt", "dash", "slash", "up", "down", "right")
         val bar = load(listOf(row, listOf("unknown", "esc"), listOf("pipe"), listOf("left")),

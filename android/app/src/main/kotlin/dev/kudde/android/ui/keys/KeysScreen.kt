@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,7 +70,15 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.kudde.android.R
@@ -149,13 +159,16 @@ internal fun keysEntries(bar: KeyBar): List<KeysEntry> = buildList {
 /**
  * One drag step as the list makes it: the entry of [id] is taken out and put
  * back at list index [to] (the library's move), and the model is asked to put
- * the key at the row and place that list position means. Null when the model
+ * the key at the row and place that list position means; the header of a row
+ * the drag has emptied means the start of that row. Null when the model
  * refuses, or the place is above the first header or past the list's top part.
  */
 internal fun dropAt(bar: KeyBar, id: String, to: Int): KeyBar? {
     val entries = keysEntries(bar).toMutableList()
     val from = entries.indexOfFirst { it is KeysEntry.Key && it.id == id }
     if (from < 0 || to !in entries.indices) return null
+    // The header of a row the drag has emptied stands for that row, from above or below.
+    (entries[to] as? KeysEntry.Header)?.takeIf { it.places == 0 }?.let { return bar.moveTo(id, it.row, 0) }
     val moving = entries.removeAt(from)
     entries.add(to, moving)
     var row = -1
@@ -193,12 +206,16 @@ internal val functionKeys: List<String> = (1..12).map { "f$it" }
 
 private fun isFunctionKey(id: String) = id.length in 2..3 && id[0] == 'f' && id.drop(1).all(Char::isDigit)
 
-/** The words beside a key: what it is ("Page up"); a text key's own text; the keyboard key's reason to stay. */
+/**
+ * The words beside a key: what it is ("Page up"); for a text key what it types and whether
+ * it presses Enter ("Types /clear, then Enter"); the keyboard key's reason to stay.
+ */
 internal fun keyWords(id: String, bar: KeyBar, res: Resources): String = when (id) {
     KeyBar.KEYBOARD -> res.getString(R.string.keys_keyboard_stays)
     "esc" -> res.getString(R.string.keys_word_esc)
     "arrows" -> res.getString(R.string.keys_word_arrows)
-    else -> bar.text(id)?.text ?: spokenKey(id, null, res)
+    else -> bar.text(id)?.let { res.getString(if (it.enter) R.string.keys_text_words_enter else R.string.keys_text_words, it.text) }
+        ?: spokenKey(id, null, res)
 }
 
 /** The key's name as a key row reads it: its spoken name, but plain "Escape" (it interrupts nothing here). */
@@ -211,10 +228,15 @@ internal fun keyRowSpoken(id: String, bar: KeyBar, res: Resources): String? {
     return res.getString(R.string.keys_row_spoken, keyName(id, bar, res), row + 1, index + 1, count)
 }
 
-/** The Machines row's second line: "2 rows, 18 keys". */
+/** The Machines row's second line: "2 rows, 18 keys"; "1 row, 1 key" for the keyboard key alone. */
 fun keysRowDetail(res: Resources, bar: KeyBar): String {
     val rows = bar.rows.size
-    return res.getQuantityString(R.plurals.machines_keys_detail, rows, rows, bar.rows.sumOf { it.size })
+    val keys = bar.rows.sumOf { it.size }
+    return res.getString(
+        R.string.machines_keys_detail,
+        res.getQuantityString(R.plurals.machines_keys_rows, rows, rows),
+        res.getQuantityString(R.plurals.machines_keys_count, keys, keys),
+    )
 }
 
 /** Why a text key cannot be saved, and under which field: null when it can. */
@@ -225,6 +247,7 @@ internal fun textKeyError(label: String, text: String): TextKeyError? {
     return when {
         trimmed.isEmpty() -> TextKeyError(true, R.string.keys_error_label)
         trimmed.codePointCount(0, trimmed.length) > 6 -> TextKeyError(true, R.string.keys_error_label_long)
+        !KeyBar.oneLine(trimmed) -> TextKeyError(true, R.string.keys_error_one_line)
         text.isEmpty() -> TextKeyError(false, R.string.keys_error_text)
         KeyBar.validatedText(1, trimmed, text, false) == null -> TextKeyError(false, R.string.keys_error_one_line)
         else -> null
@@ -266,6 +289,9 @@ sealed interface KeysDialog {
 @Stable
 class KeysScreenState(menu: String? = null, dialog: KeysDialog? = null) {
     var draft by mutableStateOf<KeyBar?>(null)
+
+    /** A move from the menu or an action, shown until the stored bar comes back with it. */
+    var echo by mutableStateOf<KeyBar?>(null)
     var dragging by mutableStateOf<String?>(null)
     var menu by mutableStateOf(menu)
     var dialog by mutableStateOf(dialog)
@@ -311,7 +337,9 @@ fun KeysScreen(
     val view = LocalView.current
     val context = LocalContext.current
     val res = context.resources
-    val shown = state.draft ?: bar
+    val shown = state.draft ?: state.echo ?: bar
+    // The stored bar caught up (or changed otherwise): it is what shows.
+    LaunchedEffect(bar) { state.echo = null }
     // Handlers outlive the composition that made them (a drag's gesture, a remembered click):
     // they read the bar and the store through these, never a captured copy.
     val current by rememberUpdatedState(shown)
@@ -335,6 +363,15 @@ fun KeysScreen(
     /** Whether the dragged key may land at list index [index]: the model decides every step. */
     fun accepts(index: Int): Boolean = dragging == null || dropAt(shown, dragging, index) != null
 
+    // A key's new place, said once the list has been laid out with the key in view.
+    var speech by remember { mutableStateOf<Speech?>(null) }
+    LaunchedEffect(speech) {
+        val words = speech ?: return@LaunchedEffect
+        withFrameNanos {}
+        say(words.text)
+        speech = null
+    }
+
     fun act(id: String, action: KeyBarAction) {
         val now = current
         val next = when (action) {
@@ -348,10 +385,16 @@ fun KeysScreen(
                 null
             }
         } ?: return
+        if (action != KeyBarAction.Remove) {
+            // Shown at once with the scroll that keeps the key in view, in one frame: the key's
+            // row stays the same node, so a screen reader's focus stays on it (report 166 M2).
+            state.echo = next
+            revealAt(listState, now, next, id)
+        }
         store(next)
         if (action != KeyBarAction.Remove) {
             next.placeOf(id)?.let { (row, index, count) ->
-                say(res.getString(R.string.keys_moved_spoken, row + 1, index + 1, count))
+                speech = Speech(res.getString(R.string.keys_moved_spoken, row + 1, index + 1, count))
             }
         }
     }
@@ -373,7 +416,16 @@ fun KeysScreen(
                 items(entries, key = { it.key }) { entry ->
                     when (entry) {
                         KeysEntry.Preview -> KeyBarPreview(shown)
-                        is KeysEntry.Header -> RowHeader(entry.row, entry.places)
+                        // A row a drag has just emptied keeps its header as a target, so the
+                        // key can go back before the lift (report 166 M3); dropAt reads it as
+                        // the row itself. Other headers are passed, not dropped on.
+                        is KeysEntry.Header -> if (entry.places == 0) {
+                            ReorderableItem(reorder, key = entry.key, enabled = accepts(entries.indexOf(entry))) {
+                                RowHeader(entry.row, entry.places)
+                            }
+                        } else {
+                            RowHeader(entry.row, entry.places)
+                        }
                         is KeysEntry.Key -> ReorderableItem(reorder, key = entry.id,
                             enabled = entry.id == dragging || accepts(entries.indexOf(entry))) { lifted ->
                             KeyListRow(
@@ -520,6 +572,7 @@ private fun KeyListRow(
             silent = true,
         )
         Box {
+            var tip by remember { mutableStateOf(false) }
             Box(
                 Modifier
                     .size(TargetSize)
@@ -527,13 +580,27 @@ private fun KeyListRow(
                     .background(if (menuOpen) c.selected else Color.Transparent)
                     .testTag("menu:$id")
                     // A tap, not a semantics click: the row's actions are the reader's way in.
-                    .pointerInput(id) { detectTapGestures { onMenu(true) } },
+                    // A long press shows the button's tooltip while the finger stays.
+                    .pointerInput(id) {
+                        detectTapGestures(
+                            onPress = {
+                                tryAwaitRelease()
+                                tip = false
+                            },
+                            onLongPress = { tip = true },
+                            onTap = { onMenu(true) },
+                        )
+                    },
                 contentAlignment = Alignment.Center,
             ) { LineIconImage(LineIcon.More, if (menuOpen) c.fg else c.muted, 22.dp) }
+            if (tip && !menuOpen) {
+                val name = bar.text(id)?.label ?: keyName(id, bar, res)
+                Tooltip(stringResource(R.string.keys_menu_button, name))
+            }
             if (menuOpen) {
                 val density = LocalDensity.current
-                val position = remember(density) { MenuPosition(density) }
-                ModalPopup(popupPositionProvider = position, onDismissRequest = { onMenu(false) }, shadowRoom = 24.dp) {
+                val position = remember(density) { KeyMenuPosition(density) }
+                ModalPopup(popupPositionProvider = position, onDismissRequest = { onMenu(false) }, shadowRoom = MenuShadowRoom) {
                     TitleBarMenuPanel(items.map { (label, action) -> TitleBarMenuItem(label, null) { onAction(action) } }) { item ->
                         onMenu(false)
                         item.onClick()
@@ -541,6 +608,83 @@ private fun KeyListRow(
                 }
             }
         }
+    }
+}
+
+/** Words to say once the list shows the moved key; a new one each time, the same words included. */
+private class Speech(val text: String)
+
+/**
+ * Keeps [id] in view across a move from [before] to [after]: when its new slot (just after
+ * the entry before it) would not lie wholly in the viewport, the list is asked to put that
+ * entry at its top on the next layout, the one that shows the move.
+ */
+private fun revealAt(list: LazyListState, before: KeyBar, after: KeyBar, id: String) {
+    val entries = keysEntries(after)
+    val index = entries.indexOfFirst { it is KeysEntry.Key && it.id == id }
+    if (index < 1) return
+    val info = list.layoutInfo
+    val items = info.visibleItemsInfo
+    val self = items.firstOrNull { it.key == id }
+    val prev = items.firstOrNull { it.key == entries[index - 1].key }
+    val fits = self != null && prev != null && prev.offset >= info.viewportStartOffset && run {
+        // Leaving a place above the entry before it, the key's own height closes up first.
+        val end = prev.offset + prev.size + if (self.index > prev.index) self.size else 0
+        end <= info.viewportEndOffset
+    }
+    if (!fits) list.requestScrollToItem(index - 1)
+}
+
+/**
+ * The key menu's place: under its button as the title bar's menu ([MenuPosition]), above
+ * the button when there is no room below, and always inside the window (report 166 M1).
+ */
+private class KeyMenuPosition(private val density: Density) : PopupPositionProvider {
+    private val under = MenuPosition(density)
+
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+        val placed = under.calculatePosition(anchorBounds, windowSize, layoutDirection, popupContentSize)
+        with(density) {
+            val room = MenuShadowRoom.roundToPx()
+            val panel = popupContentSize.height - 2 * room
+            val gap = 6.dp.roundToPx()
+            val top = if (placed.y + room + panel <= windowSize.height) placed.y + room else anchorBounds.top - gap - panel
+            val kept = top.coerceIn(0, (windowSize.height - panel).coerceAtLeast(0))
+            return IntOffset(placed.x, kept - room)
+        }
+    }
+}
+
+private val MenuShadowRoom = 24.dp
+
+/** The tooltip (Texts: "Move or remove %s"): the menu's popover, above its button, inside the window. */
+@Composable
+private fun Tooltip(text: String) {
+    val c = KuddeTheme.colors
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(KuddeRadius.button)
+    val position = remember(density) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+                val gap = with(density) { 6.dp.roundToPx() }
+                val x = (anchorBounds.right - popupContentSize.width).coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+                val above = anchorBounds.top - gap - popupContentSize.height
+                val y = if (above >= 0) above else anchorBounds.bottom + gap
+                return IntOffset(x, y.coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0)))
+            }
+        }
+    }
+    Popup(popupPositionProvider = position, properties = PopupProperties(focusable = false)) {
+        BasicText(
+            text,
+            Modifier
+                .widthIn(max = 280.dp)
+                .clip(shape)
+                .background(c.popover)
+                .border(KuddeBorder.thin, c.border, shape)
+                .padding(horizontal = KuddeSpacing.s12, vertical = KuddeSpacing.s8),
+            style = KuddeType.secondary.copy(color = c.fg),
+        )
     }
 }
 
@@ -880,7 +1024,9 @@ private fun TextKeyDialog(
 
 @Composable
 private fun CtrlDialog(dialog: KeysDialog.Ctrl, bar: KeyBar, onAdd: (String) -> Boolean, onClose: () -> Unit) {
-    val id = KeyBar.ctrlId(dialog.letter.trim().lowercase())
+    // One ASCII letter once trimmed, a capital as its letter (the key shows `^R`); nothing
+    // that only lowercases to one, as the Kelvin sign does to k (report 166 L5).
+    val id = KeyBar.ctrlId(dialog.letter.trim().let { if (it.length == 1 && it[0] in 'A'..'Z') it.lowercase() else it })
     val already = id != null && bar.rows.any { id in it }
     ModalDialog(stringResource(R.string.keys_ctrl_letter), onDismiss = onClose) {
         DialogField(

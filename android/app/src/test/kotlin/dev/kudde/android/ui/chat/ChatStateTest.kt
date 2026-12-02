@@ -209,6 +209,11 @@ class ChatStateTest {
         t.draft = "First line\n"
         t.addText("yes")
         assertEquals("First line\nyes", t.draft)
+        // Any whitespace at the end counts like a space (report 111): a tab gets no space added.
+        val u = ChatState()
+        u.draft = "draft\t"
+        u.addText("/clear")
+        assertEquals("draft\t/clear", u.draft)
     }
 
     @Test

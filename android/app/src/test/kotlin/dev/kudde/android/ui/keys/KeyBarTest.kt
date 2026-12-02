@@ -56,6 +56,25 @@ class KeyBarTest {
         assertEquals(newRow, newRow.endDrag())
     }
 
+    // Report 166 M3: a key alone in its row has no Move to a new row, so no drag step makes one either.
+    @Test
+    fun aLoneKeyIsNotMovedToANewRow() {
+        val lone = KeyBar.repair(listOf(listOf("esc"), KeyBar.standard.rows[0].filterNot { it == "esc" } + "pipe"), emptyList())
+        assertNull(lone.moveToNewRow("esc"))
+        assertNull(lone.moveTo("esc", 2, 0))
+        // Not alone: a new row as before.
+        assertEquals(listOf("pipe"), lone.moveTo("pipe", 2, 0)!!.rows[2])
+    }
+
+    // Report 168 L3: a label with a line break, or any control, fails validation like a text with one.
+    @Test
+    fun aLabelWithALineBreakIsInvalid() {
+        for (label in listOf("a\nb", "a\rb", "a\tb", "a\u2028b", "a\u0085b")) {
+            assertNull("\"$label\"", KeyBar.validatedText(1, label, "x", false))
+        }
+        assertEquals(TextKey(1, "a b", "x", false), KeyBar.validatedText(1, " a b ", "x", false))
+    }
+
     @Test
     fun menuOnlyOffersMovesWithAnAvailableDestination() {
         val start = KeyBar.standard

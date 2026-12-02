@@ -34,6 +34,8 @@ class KeyBar private constructor(val rows: List<List<String>>, val texts: List<T
     fun moveTo(id: String, row: Int, index: Int): KeyBar? {
         val source = rowOf(id)
         if (source < 0 || row !in 0..rows.size || row >= MAX_ROWS) return null
+        // A key alone in its row has no new row to go to: the menu offers none (moveToNewRow).
+        if (row == rows.size && rows[source].size <= 1) return null
         val target = rows.getOrNull(row).orEmpty().filterNot { it == id }
         if (index !in 0..target.size || !room(target, id)) return null
         val moved = target.toMutableList().apply { add(index, id) }.toList()
@@ -138,11 +140,15 @@ class KeyBar private constructor(val rows: List<List<String>>, val texts: List<T
             val trimmed = label.trim()
             if (id <= 0 || trimmed.codePointCount(0, trimmed.length) !in 1..6) return null
             if (text.codePointCount(0, text.length) !in 1..200) return null
-            if (text.any { Character.isISOControl(it) || it in '\u2028'..'\u2029' }) return null
-            // Unpaired UTF-16 surrogates cannot be sent verbatim as Unicode.
-            if (text.codePoints().anyMatch { it in 0xd800..0xdfff }) return null
+            if (!oneLine(text) || !oneLine(trimmed)) return null
             return TextKey(id, trimmed, text, enter)
         }
+
+        /** No controls (a line break or a tab among them), no line or paragraph separator, no unpaired surrogate. */
+        internal fun oneLine(s: String): Boolean =
+            s.none { Character.isISOControl(it) || it in '\u2028'..'\u2029' } &&
+                // Unpaired UTF-16 surrogates cannot be sent verbatim as Unicode.
+                s.codePoints().noneMatch { it in 0xd800..0xdfff }
 
         internal fun repair(rawRows: List<List<String>>, records: List<TextKey>): KeyBar {
             val texts = records.distinctBy { it.id }.take(MAX_TEXTS)

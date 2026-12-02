@@ -50,6 +50,13 @@ class KeysRowTest {
         assertEquals("1 row, 9 keys", keysRowDetail(res, one))
         val three = KeyBar.repair(KeyBar.standard.rows + listOf(listOf("home", "end")), emptyList())
         assertEquals("3 rows, 20 keys", keysRowDetail(res, three))
+        // The owner-approved singular (2026-12-02): one key is "1 key", and "1 row" stays.
+        val lone = KeyBar.repair(listOf(listOf(KeyBar.KEYBOARD)), emptyList())
+        assertEquals("1 row, 1 key", keysRowDetail(res, lone))
+        val two = KeyBar.repair(listOf(listOf(KeyBar.KEYBOARD, "esc")), emptyList())
+        assertEquals("1 row, 2 keys", keysRowDetail(res, two))
+        val twoRows = KeyBar.repair(listOf(listOf(KeyBar.KEYBOARD), listOf("esc")), emptyList())
+        assertEquals("2 rows, 2 keys", keysRowDetail(res, twoRows))
     }
 
     @Test

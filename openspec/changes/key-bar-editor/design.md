@@ -276,7 +276,7 @@ Every text below needs the owner's approval before it is built in.
 | Where | Text |
 |---|---|
 | Machines, "This phone", row title | Keys |
-| Row detail | `%d rows, %d keys` ("2 rows, 18 keys"; one row: "1 row, 9 keys") |
+| Row detail | `%d rows, %d keys` ("2 rows, 18 keys"; one row: "1 row, 9 keys"; one key: "1 row, 1 key", approved 2026-12-02) |
 | Screen title | Keys |
 | Row header (new, awaiting approval) | `Row %d`, with `%d of 9 places` at its end |
 | Empty new-row target (new, awaiting approval) | Drag a key here to start a new row. |

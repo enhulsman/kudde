@@ -23,6 +23,8 @@ import dev.kudde.android.testing.BoundedFrames
 import dev.kudde.android.testing.KuddeTestRunner
 import dev.kudde.android.testing.PopupSafeClock
 import dev.kudde.android.testing.click
+import dev.kudde.android.testing.composeRoots
+import dev.kudde.android.testing.windowRoots
 import dev.kudde.android.testing.clickable
 import dev.kudde.android.testing.descriptions
 import dev.kudde.android.testing.role
@@ -77,6 +79,8 @@ class KeysScreenTest {
         val setting = KeyBarSetting(prefs).also { it.save(bar) }
         val chatKeys = ChatTextKeysSetting(prefs)
         val announced = mutableListOf<String>()
+        /** Runs as each announcement is made, before the test looks again. */
+        var onAnnounce: (String) -> Unit = {}
         val notices = mutableListOf<String>()
         val list = LazyListState()
         var backs = 0
@@ -93,7 +97,7 @@ class KeysScreenTest {
                         val showInChat by chatKeys.on.collectAsState()
                         KeysScreen(
                             stored, setting::save, { backs++ }, state = state, listState = list,
-                            announce = { announced += it }, notify = { notices += it },
+                            announce = { announced += it; onAnnounce(it) }, notify = { notices += it },
                             chatKeys = showInChat, onChatKeys = chatKeys::set,
                         )
                     }
@@ -145,16 +149,21 @@ class KeysScreenTest {
 
         fun dragFrom(x: Float, y: Float, dy: Float, end: Int = MotionEvent.ACTION_UP, during: () -> Unit = {}) {
             touch(MotionEvent.ACTION_DOWN, x, y)
-            val step = 4 * dp * Math.signum(dy)
-            var moved = 0f
-            while (Math.abs(moved) < Math.abs(dy)) {
-                moved = if (Math.abs(moved + step) > Math.abs(dy)) dy else moved + step
-                touch(MotionEvent.ACTION_MOVE, x, y + moved)
-            }
+            slide(x, y, y + dy)
             BoundedFrames.step(20)
             during()
-            touch(end, x, y + moved)
+            touch(end, x, y + dy)
             idle()
+        }
+
+        /** A finger already down moved from [fromY] to [toY] in 4 dp steps, a frame after each. */
+        fun slide(x: Float, fromY: Float, toY: Float) {
+            val step = 4 * dp * Math.signum(toY - fromY)
+            var at = fromY
+            while (at != toY) {
+                at = if (Math.abs(toY - at) <= Math.abs(step)) toY else at + step
+                touch(MotionEvent.ACTION_MOVE, x, at)
+            }
         }
 
         fun tap(bounds: Rect) {
@@ -189,6 +198,9 @@ class KeysScreenTest {
 
         fun fieldText(field: Int): String = nodes().filter { it.config.getOrNull(SemanticsActions.SetText) != null }[field]
             .config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+        /** Measures and lays out every Compose window now, as a phone does each frame. */
+        fun layout() = windowRoots().flatMap(::composeRoots).forEach { it.measureAndLayoutForTest() }
 
         fun showsText(text: String): Boolean = unmergedSemanticsNodes().any { it.texts() == listOf(text) }
 
@@ -242,6 +254,12 @@ class KeysScreenTest {
         val emptied = dropAt(bar("keyboard esc", "tab"), "tab", 3)!!
         assertEquals(listOf(listOf("keyboard", "tab", "esc"), emptyList()), emptied.rows)
         assertEquals(listOf(listOf("keyboard", "tab", "esc")), emptied.endDrag().rows)
+        // Its header stands for that row while it is empty: from above (report 166 M3)...
+        assertEquals(listOf(listOf("keyboard", "esc"), listOf("tab")), dropAt(emptied, "tab", 5)!!.rows)
+        // ...and from below.
+        val middle = dropAt(bar("keyboard", "esc", "tab"), "esc", 2)!!
+        assertEquals(listOf(listOf("esc", "keyboard"), emptyList(), listOf("tab")), middle.rows)
+        assertEquals(listOf(listOf("esc", "keyboard"), listOf("tab"), emptyList()), dropAt(middle, "tab", 4)!!.rows)
     }
 
     // ---- Dragging --------------------------------------------------------------------
@@ -340,6 +358,43 @@ class KeysScreenTest {
         assertEquals(listOf(listOf("keyboard", "tab", "esc")), r.stored().rows)
     }
 
+    // Drag and menu agree (report 166 M3): a row the drag has just emptied takes the key back
+    // during the same drag, as the menu's Move to row 2 would.
+    @Test
+    fun aRowEmptiedByADragTakesTheKeyBackBeforeTheLift() {
+        val start = bar("keyboard esc", "tab")
+        val r = open(start)
+        val handle = r.tagged("handle:tab").boundsInWindow.center
+        val up = handle.y + r.row("esc").boundsInWindow.center.y - r.row("tab").boundsInWindow.center.y
+        r.touch(MotionEvent.ACTION_DOWN, handle.x, handle.y)
+        r.slide(handle.x, handle.y, up)
+        BoundedFrames.step(20)
+        assertEquals("first into Row 1", listOf(listOf("keyboard", "tab", "esc"), emptyList()), r.state.draft?.rows)
+        // Back down, onto the emptied Row 2 while it still shows (laid out first: Robolectric
+        // runs no layout pass for an item that only appeared).
+        r.layout()
+        val emptied = r.nodes().single { it.texts() == listOf("Row 2", "0 of 9 places") }.boundsInWindow
+        r.slide(handle.x, up, emptied.bottom)
+        BoundedFrames.step(20)
+        assertEquals("back in Row 2 before the lift", listOf(listOf("keyboard", "esc"), listOf("tab")), r.state.draft?.rows)
+        r.touch(MotionEvent.ACTION_UP, handle.x, emptied.bottom)
+        r.idle()
+        assertEquals(start, r.stored())
+    }
+
+    // Drag and menu agree (report 166 M3): the menu has no Move to a new row for a key alone in
+    // its row (KeyBar.moveToNewRow), so a drag cannot put it on the new-row target either.
+    @Test
+    fun aLoneKeyCannotBeDroppedOnTheNewRowTarget() {
+        val start = bar("esc", "keyboard ctrl alt tab dash slash up tilde pipe")
+        assertFalse(KeyBarAction.NewRow in start.actions("esc"))
+        assertNull("the model refuses the drop as the menu does", dropAt(start, "esc", keysEntries(start).lastIndex))
+        val r = open(start)
+        val target = r.nodes().single { it.texts() == listOf("Row 3", "0 of 9 places") }.boundsInWindow
+        r.drag("esc", target.bottom + 20 * dp - r.row("esc").boundsInWindow.center.y)
+        assertEquals(start, r.stored())
+    }
+
     @Test
     fun aTouchOnARowOutsideItsHandleScrollsAndDoesNotDrag() {
         RuntimeEnvironment.setQualifiers("w412dp-h700dp-xhdpi")
@@ -432,6 +487,131 @@ class KeysScreenTest {
         val after = r.row("tilde")
         assertEquals(listOf("Tilde. Row 2, key 9 of 9"), after.descriptions())
         assertEquals("the same node, so the reader's focus stays on it", before.id, after.id)
+    }
+
+    /** Whether [id] is laid out at its place in [bar] and wholly inside the list's viewport. */
+    private fun Rig.inView(id: String, bar: KeyBar): Boolean {
+        val index = keysEntries(bar).indexOfFirst { it is KeysEntry.Key && it.id == id }
+        val info = list.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.key == id } ?: return false
+        return item.index == index && item.offset >= info.viewportStartOffset && item.offset + item.size <= info.viewportEndOffset
+    }
+
+    // Report 166 M2: a move that takes the key out of view scrolls to it first, so the reader's
+    // focus stays on it and its new place is said with the key on screen.
+    @Test
+    fun moveToANewRowScrollsToTheKeyBeforeItsPlaceIsSaid() {
+        RuntimeEnvironment.setQualifiers("w360dp-h640dp-xhdpi")
+        val r = open()
+        assertTrue("Row 3 starts below the viewport", r.list.layoutInfo.visibleItemsInfo.none { it.key == "new-row" })
+        val expected = KeyBar.standard.moveToNewRow("esc")!!
+        val inViewWhenSaid = mutableListOf<Boolean>()
+        r.onAnnounce = { inViewWhenSaid += r.inView("esc", expected) }
+        val before = r.row("esc")
+        assertTrue(before.config[SemanticsActions.CustomActions].single { it.label == "Move to a new row" }.action())
+        // Frame by frame, each laid out as a phone lays out every frame (Robolectric draws none).
+        var frames = 0
+        while (r.announced.isEmpty() && frames++ < 30) {
+            BoundedFrames.step(1)
+            r.layout()
+        }
+        r.idle()
+        r.layout()
+        assertEquals(expected, r.stored())
+        assertEquals(listOf("Row 3, key 1 of 1"), r.announced)
+        assertEquals("the key was in view when its place was said", listOf(true), inViewWhenSaid)
+        val after = r.nodes().singleOrNull { it.descriptions() == listOf("Escape. Row 3, key 1 of 1") }
+        assertNotNull("the moved key's row is on screen", after)
+        assertEquals("the same node, so the reader's focus stays on it", before.id, after!!.id)
+        assertTrue("on screen: ${after.boundsInWindow}", after.boundsInWindow.top >= 0f &&
+            after.boundsInWindow.bottom <= r.activity.window.decorView.height)
+    }
+
+    // Report 166 M1: a key's menu near the screen's bottom edge opens on screen, at 360 dp and 2x.
+    @Test
+    fun aMenuNearTheBottomEdgeStaysOnScreen() {
+        RuntimeEnvironment.setQualifiers("w360dp-h700dp-xhdpi")
+        val r = open(fontScale = 2f)
+        val height = r.activity.window.decorView.height.toFloat()
+        fun button() = unmergedSemanticsNodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == "menu:right" }?.boundsInWindow
+        var guard = 0
+        while ((button()?.height ?: 0f) < 48 * dp - 0.5f) {
+            assertTrue("right's menu button never came into view", guard++ < 60)
+            r.list.dispatchRawDelta(60 * dp)
+            r.idle()
+        }
+        r.list.dispatchRawDelta(button()!!.bottom - (height - 2 * dp))
+        r.idle()
+        val b = button()!!
+        assertTrue("the button sits at the bottom edge, whole: $b of $height", b.bottom > height - 6 * dp && b.height >= 48 * dp - 0.5f)
+        r.openMenu("right")
+        // Robolectric runs no layout pass for a window whose content only moved: the popup
+        // places its panel once it knows the button, so lay every window out, then settle.
+        r.layout()
+        r.idle()
+        assertEquals("right", r.state.menu)
+        val items = r.nodes().filter { it.clickable() && it.texts().size == 1 && it.texts().single() in MENU_WORDS }
+        assertEquals(listOf("Move up", "Move to a new row", "Remove"), items.map { it.texts().single() })
+        val screenTop = IntArray(2).also { r.activity.window.decorView.getLocationOnScreen(it) }[1]
+        for (item in items) {
+            val top = item.positionOnScreen.y - screenTop
+            assertTrue("${item.texts()} spans $top..${top + item.size.height} in a $height px screen",
+                top >= -0.5f && top + item.size.height <= height + 0.5f)
+        }
+        r.clickText("Remove")
+        assertFalse("right" in r.stored().rows.flatten())
+    }
+
+    // Report 166 L4: D6 and the render show a text key's text and whether it presses Enter.
+    @Test
+    fun aTextKeysRowSaysWhatItTypesAndWhetherItPressesEnter() {
+        val made = KeyBar.standard.remove("tilde")!!.remove("right")!!
+            .saveText(null, "clear", "/clear", true)!!.saveText(null, "yes", "yes, go ahead", false)!!
+        val start = made.add("text:1")!!.add("text:2")!!
+        assertEquals("Types /clear, then Enter", keyWords("text:1", start, res))
+        assertEquals("Types yes, go ahead", keyWords("text:2", start, res))
+        // Drawn beside the key (keys-three-rows and keys-screen-360-2x goldens), silent: the row
+        // is read once, by its spoken name, which says the same.
+        val r = open(start)
+        assertEquals(listOf("clear. Types /clear, then Enter. Row 3, key 1 of 2"), r.row("text:1").descriptions())
+    }
+
+    // Report 166 L4: "Move or remove %s" is the menu button's tooltip, on a long press.
+    @Test
+    fun theMenuButtonShowsMoveOrRemoveAsItsTooltip() {
+        val r = open()
+        val b = r.tagged("menu:tilde").boundsInWindow
+        r.touch(MotionEvent.ACTION_DOWN, b.center.x, b.center.y)
+        var waited = 0
+        while (!r.showsText("Move or remove Tilde") && waited++ < 100) {
+            Thread.sleep(20)
+            BoundedFrames.step(2)
+        }
+        assertTrue("the tooltip shows while held", r.showsText("Move or remove Tilde"))
+        r.touch(MotionEvent.ACTION_UP, b.center.x, b.center.y)
+        r.idle()
+        assertFalse("it goes with the finger", r.showsText("Move or remove Tilde"))
+        assertNull("a long press opens no menu", r.state.menu)
+        assertEquals(KeyBar.standard, r.stored())
+    }
+
+    // Report 166 L5: one ASCII letter, after trimming; nothing that only lowercases to one.
+    @Test
+    fun ctrlLetterTakesOnlyOneAsciiLetter() {
+        val r = open(KeyBar.standard.remove("tilde")!!)
+        r.clickText("Ctrl + letter")
+        fun add() = r.nodes().single { it.texts() == listOf("Add") }
+        // The Kelvin sign lowercases to "k"; fullwidth and dotless letters are not a to z.
+        for (input in listOf("K", "ｒ", "ı", "r r", " r r ", "r r")) {
+            r.type(0, input)
+            assertNotNull("Add with \"$input\"", add().config.getOrNull(SemanticsProperties.Disabled))
+        }
+        // The key shows the capital (^K), so a capital is that letter.
+        r.type(0, " K ")
+        assertNull(add().config.getOrNull(SemanticsProperties.Disabled))
+        assertTrue(add().click())
+        r.idle()
+        assertEquals("ctrl:k", r.stored().rows[0].last())
     }
 
     @Test
@@ -530,6 +710,8 @@ class KeysScreenTest {
             Triple("ok", "", "Give the key some text"),
             Triple("ok", "a\nb", "One line only"),
             Triple("ok", "a\tb", "One line only"),
+            // Report 168 L3: a label with a line break is refused as well.
+            Triple("a\nb", "x", "One line only"),
             Triple("ok", "a b", "One line only"),
         )
         for ((label, text, error) in cases) {

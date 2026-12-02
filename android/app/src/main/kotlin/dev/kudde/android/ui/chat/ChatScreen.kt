@@ -640,37 +640,41 @@ private fun Note(text: String) {
 @Composable
 private fun MessageBox(state: ChatState, onPick: () -> Unit, onSend: () -> Unit, textKeys: List<TextKey> = emptyList()) {
     val c = KuddeTheme.colors
-    if (state.attached.isNotEmpty()) {
-        Box(Modifier.padding(top = 8.dp)) { AttachedRow(state.attached) { a -> state.attached = state.attached - a } }
-    }
-    // Directly above the box (render chat-text-keys); a tap only adds to this terminal's draft.
-    if (textKeys.isNotEmpty()) TextKeysRow(textKeys) { state.addText(it.text) }
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp, top = if (textKeys.isEmpty()) 12.dp else 4.dp)
-            .clip(RoundedCornerShape(24.dp)).background(c.raised).padding(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onPick).semantics { contentDescription = "Attach photos" }, contentAlignment = Alignment.Center) {
-            BasicText("+", style = KuddeType.terminalTitle.copy(color = c.fg))
+    // With text keys, the keys and the box sit on the chrome band (render chat-text-keys,
+    // .chat-render-compose); without, the chat looks as it always did.
+    Column(Modifier.fillMaxWidth().then(if (textKeys.isNotEmpty()) Modifier.background(c.chrome) else Modifier)) {
+        if (state.attached.isNotEmpty()) {
+            Box(Modifier.padding(top = 8.dp)) { AttachedRow(state.attached) { a -> state.attached = state.attached - a } }
         }
-        Box(Modifier.weight(1f).padding(start = 6.dp, top = 8.dp, bottom = 8.dp)) {
-            if (state.draft.isEmpty()) BasicText("Message", style = KuddeType.body.copy(color = c.dimText))
-            BasicTextField(
-                state.draft, { state.draft = it },
-                textStyle = KuddeType.body.copy(color = c.fg),
-                cursorBrush = SolidColor(c.fg),
-                maxLines = 6,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        val ready = state.draft.isNotBlank() || state.attached.isNotEmpty()
-        Box(
-            Modifier.size(40.dp).clip(CircleShape).background(if (ready) c.solid else c.hover)
-                .clickable(enabled = ready, onClick = onSend).semantics { contentDescription = "Send" },
-            contentAlignment = Alignment.Center,
+        // Directly above the box (render chat-text-keys); a tap only adds to this terminal's draft.
+        if (textKeys.isNotEmpty()) TextKeysRow(textKeys) { state.addText(it.text) }
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp, top = if (textKeys.isEmpty()) 12.dp else 4.dp)
+                .clip(RoundedCornerShape(24.dp)).background(c.raised).padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            BasicText("↑", style = KuddeType.terminalTitle.copy(color = if (ready) c.solidFg else c.dimText))
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onPick).semantics { contentDescription = "Attach photos" }, contentAlignment = Alignment.Center) {
+                BasicText("+", style = KuddeType.terminalTitle.copy(color = c.fg))
+            }
+            Box(Modifier.weight(1f).padding(start = 6.dp, top = 8.dp, bottom = 8.dp)) {
+                if (state.draft.isEmpty()) BasicText("Message", style = KuddeType.body.copy(color = c.dimText))
+                BasicTextField(
+                    state.draft, { state.draft = it },
+                    textStyle = KuddeType.body.copy(color = c.fg),
+                    cursorBrush = SolidColor(c.fg),
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            val ready = state.draft.isNotBlank() || state.attached.isNotEmpty()
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).background(if (ready) c.solid else c.hover)
+                    .clickable(enabled = ready, onClick = onSend).semantics { contentDescription = "Send" },
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText("↑", style = KuddeType.terminalTitle.copy(color = if (ready) c.solidFg else c.dimText))
+            }
         }
     }
 }
@@ -686,7 +690,8 @@ private fun MessageBox(state: ChatState, onPick: () -> Unit, onSend: () -> Unit,
 private fun TextKeysRow(keys: List<TextKey>, onKey: (TextKey) -> Unit) {
     val c = KuddeTheme.colors
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        // Fixed 12 dp margins the keys scroll under (render .chat-shortcuts: margin 0 12px).
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -77,12 +77,17 @@
     <string name="machines_theme_detail_system">%1$s in dark mode, %2$s in light mode</string>
     <string name="machines_theme_detail_dark">Always dark: %1$s</string>
     <string name="machines_theme_detail_light">Always light: %1$s</string>
-    <!-- Keys row (key-bar-editor): opens the Keys screen; its second line counts the bar's rows and keys.
-         No "one" form for the keys yet: a bar of only the keyboard key reads "1 row, 1 keys" (owner question). -->
+    <!-- Keys row (key-bar-editor): opens the Keys screen; its second line counts the bar's rows and keys,
+         "2 rows, 18 keys", and "1 row, 1 key" for a bar of only the keyboard key (owner, 2026-12-02). -->
     <string name="machines_keys">Keys</string>
-    <plurals name="machines_keys_detail">
-        <item quantity="one">%1$d row, %2$d keys</item>
-        <item quantity="other">%1$d rows, %2$d keys</item>
+    <string name="machines_keys_detail">%1$s, %2$s</string>
+    <plurals name="machines_keys_rows">
+        <item quantity="one">%d row</item>
+        <item quantity="other">%d rows</item>
+    </plurals>
+    <plurals name="machines_keys_count">
+        <item quantity="one">%d key</item>
+        <item quantity="other">%d keys</item>
     </plurals>
     <!-- Stay connected: a row that toggles in place; the second line says whether its notification shows. -->
     <string name="machines_stay_connected">Stay connected</string>
@@ -283,6 +288,11 @@
     <string name="keys_move_new_row">Move to a new row</string>
     <string name="keys_remove">Remove</string>
     <string name="keys_edit">Edit</string>
+    <!-- The menu button's tooltip (design Texts: spoken by Switch Access and as its tooltip); %s is the key's name. -->
+    <string name="keys_menu_button">Move or remove %s</string>
+    <!-- A text key's words line in the bar's list, as the render keys-screen draws it (the spoken row's own words). -->
+    <string name="keys_text_words">Types %s</string>
+    <string name="keys_text_words_enter">Types %s, then Enter</string>
     <string name="keys_keyboard_stays">The keyboard key stays. It is the only way to open the keyboard.</string>
     <string name="keys_full">The bar is full. Remove a key first.</string>
     <string name="keys_add">Add a key</string>

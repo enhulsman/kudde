@@ -1,5 +1,7 @@
 package dev.kudde.android.ui.chat
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -32,6 +34,9 @@ import dev.kudde.android.ui.terminal.FakeTerminalView
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalHeader
 import dev.kudde.android.ui.terminal.TerminalSession
+import androidx.compose.ui.graphics.toArgb
+import dev.kudde.android.ui.theme.ThemeName
+import dev.kudde.android.ui.theme.kuddeColors
 import dev.kudde.android.ui.theme.KuddeTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -225,6 +230,7 @@ class ChatTextKeysTest {
         assertEquals(DIALOG_FIRST, state.refusal?.text)
         show(three, state)
         tap(controller!!.get(), keyNode("yes"))
+        assertEquals("the tap sent nothing", 0, sends)
         assertEquals("hi yes, go ahead", state.draft)
         assertTrue("the refusal still shows", semanticsNodes().any { DIALOG_FIRST in it.texts() })
         assertTrue(sendNode().click())
@@ -325,6 +331,46 @@ class ChatTextKeysTest {
         idle()
         val moved = keyNodes().last()
         assertTrue("scrolled, the last key is in view", moved.positionInWindow.x + moved.size.width <= width + 0.5f)
+    }
+
+    // Report 168 M1, render chat-text-keys: the row keeps fixed 12 dp side margins that its keys
+    // scroll under, not through, before and after a sideways scroll.
+    @Test
+    fun twelveKeysScrollInsideFixed12dpMargins() {
+        show(twelve)
+        val width = controller!!.get().window.decorView.width
+        fun assertInside(moment: String) {
+            for (k in keyNodes()) {
+                val b = k.boundsInWindow
+                if (b.width <= 0f) continue
+                assertTrue("$moment: ${k.descriptions()} shows at ${b.left / dp}..${b.right / dp} dp of ${width / dp}",
+                    b.left >= 12 * dp - 0.5f && b.right <= width - 12 * dp + 0.5f)
+            }
+        }
+        assertInside("unscrolled")
+        val row = semanticsNodes().single { it.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange) != null }
+        row.config[SemanticsActions.ScrollBy].action!!.invoke(30 * dp, 0f)
+        idle()
+        assertInside("scrolled 30 dp")
+        assertTrue("the first key is partly scrolled away", keyNodes().first().boundsInWindow.width < keyNodes().first().size.width - 0.5f)
+    }
+
+    // Report 168 M1, render chat-text-keys: the keys and the box sit on the chrome band.
+    @Test
+    fun theKeysAndTheBoxSitOnTheChromeBand() {
+        show(three)
+        val view = controller!!.get().window.decorView
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
+        val keys = keyNodes().first().boundsInWindow
+        val box = field().boundsInWindow
+        val x = (6 * dp).toInt()
+        val chrome = kuddeColors(ThemeName.Graphite).chrome.toArgb()
+        val bg = kuddeColors(ThemeName.Graphite).bg.toArgb()
+        fun hex(c: Int) = "#%08x".format(c)
+        assertEquals("beside the keys", hex(chrome), hex(bitmap.getPixel(x, keys.center.y.toInt())))
+        assertEquals("beside the box", hex(chrome), hex(bitmap.getPixel(x, box.center.y.toInt())))
+        assertEquals("above the band, the chat", hex(bg), hex(bitmap.getPixel(x, (keys.top - 16 * dp).toInt())))
     }
 
     // "Each key SHALL be at least 48 dp high as a touch target."

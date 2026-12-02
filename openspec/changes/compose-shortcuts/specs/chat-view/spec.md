@@ -10,12 +10,12 @@ chat" is on. The switch SHALL be on the Keys screen and on for a fresh
 install. The row SHALL be a single line that scrolls sideways when the keys
 do not fit; it SHALL NOT wrap. A tap on a key SHALL add its text at the end
 of the draft, with one space before it when the draft is not empty and does
-not end in a space or a line break. A tap SHALL NOT send anything, SHALL NOT
-press Enter whatever the key's own Enter choice is, and SHALL NOT open or
-close the keyboard. The draft that results SHALL be sent, guarded and
-followed exactly as a typed one. Each key SHALL be at least 48 dp high as a
-touch target and SHALL have a spoken name that says its label and that it
-puts its text in the message.
+not end in whitespace (a space, a tab or a line break). A tap SHALL NOT send
+anything, SHALL NOT press Enter whatever the key's own Enter choice is, and
+SHALL NOT open or close the keyboard. The draft that results SHALL be sent,
+guarded and followed exactly as a typed one. Each key SHALL be at least 48 dp
+high as a touch target and SHALL have a spoken name that says its label and
+that it puts its text in the message.
 
 #### Scenario: A command into an empty box
 - **GIVEN** a text key labelled `clear` with the text `/clear`, and an empty message box
