@@ -116,12 +116,16 @@ Code chat is open, `kudde-mobile` runs through `machine.exec`:
 ["sh", "-c", USAGE_SCRIPT, "sh", "<session>"]
 ```
 
-`USAGE_SCRIPT` prints `none` when the folder is missing; otherwise
-`session` and the session file's first 4,096 bytes (or `session -` when
-there is none), then `newest` and the first 4,096 bytes of the folder's
-newest file by modification time (or `newest -`). One call gives the
-window and the freshest account limits (decision 8, pick); the windows
-of whichever reading has the later `at` are shown. The session id is
+`USAGE_SCRIPT` (`claude_usage.sh`) prints `none` when the folder is
+missing or a link; otherwise a `session` line and a `newest` line, each
+followed by its file's first 4,097 bytes in hex, so a file's own newlines
+never frame a line, or by `-` when there is no such plain file (a link or
+a FIFO counts as none). The newest file is picked with `test -nt` among the
+plain files named like a session id. A file over 4,096 bytes counts as no
+reading. One call gives the window and the freshest account limits
+(decision 8, pick): of the two readings, the windows of the one with the
+later `at` among those that hold windows are shown; the window size comes
+from this session's file only. The session id is
 the one the chat already holds (`Log.session`), checked against
 `^[0-9A-Za-z-]{1,64}$` in Rust before the argv is built. Reads: when the
 chat opens on a Claude Code log, when the sheet opens, and every 60 s

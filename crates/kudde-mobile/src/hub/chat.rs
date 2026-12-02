@@ -1946,7 +1946,24 @@ impl Chat {
             .reading
             .as_ref()
             .filter(|_| usage.path.as_deref() == st.shown_path() && v.agent == Some(Agent::Codex));
-        let limits = fresher(v.limits.as_ref(), other);
+        let sensor = usage
+            .sensor
+            .as_ref()
+            .filter(|_| usage.path.as_deref() == st.shown_path() && v.agent == Some(Agent::Claude));
+        let (session_reading, newest_reading) = match sensor {
+            Some(Sensor::On { session, newest }) => (session.as_ref(), newest.as_ref()),
+            _ => (None, None),
+        };
+        // The freshest account limits of the two; the window is this session's.
+        let limits = fresher(v.limits.as_ref(), other).or(fresher(
+            session_reading.and_then(|r| r.limits.as_ref()),
+            newest_reading.and_then(|r| r.limits.as_ref()),
+        ));
+        let gauge = v.gauge.map(|g| kudde_chat::Gauge {
+            used: g.used,
+            window: g.window.or(session_reading.and_then(|r| r.window)),
+        });
+        let sensor_on = matches!(sensor, Some(Sensor::On { .. }));
         ChatPoll {
             found,
             answered: v.answered,
@@ -1964,9 +1981,9 @@ impl Chat {
             can_send,
             cut: v.cut,
             rows: v.rows.iter().map(|r| chat_row(r, &session)).collect(),
-            gauge_used: v.gauge.map(|g| g.used),
-            gauge_window: v.gauge.and_then(|g| g.window),
-            gauge_percent: v.gauge.and_then(|g| g.percent()),
+            gauge_used: gauge.map(|g| g.used),
+            gauge_window: gauge.and_then(|g| g.window),
+            gauge_percent: gauge.and_then(|g| g.percent()),
             limits: limits
                 .map(|l| {
                     l.windows
@@ -1981,12 +1998,18 @@ impl Chat {
                 .unwrap_or_default(),
             limits_at: limits.and_then(|l| l.at),
             limits_name: limits.and_then(|l| l.name.clone()),
-            usage_note: if v.agent == Some(Agent::Codex) && limits.is_none() {
-                Some(UsageNote::CodexNotYet)
-            } else {
-                None
+            usage_note: match sensor {
+                _ if limits.is_some() => None,
+                _ if v.agent == Some(Agent::Codex) => Some(UsageNote::CodexNotYet),
+                Some(Sensor::Off) => Some(UsageNote::SensorOff),
+                Some(Sensor::On {
+                    session: None,
+                    newest: None,
+                }) => Some(UsageNote::SensorNoReading),
+                Some(Sensor::On { .. }) => Some(UsageNote::SensorNoLimits),
+                None => None,
             },
-            sensor_window_missing: false,
+            sensor_window_missing: sensor_on && session_reading.and_then(|r| r.window).is_none(),
             queued: v.queued.clone(),
             timings: times.0,
             question,
@@ -2632,8 +2655,105 @@ struct UsageScan {
     last: Option<Instant>,
     path: Option<String>,
     reading: Option<kudde_chat::Limits>,
+    sensor: Option<Sensor>,
 }
 const CODEX_LIMITS_SCRIPT: &str = include_str!("codex_limits.sh");
+const CLAUDE_USAGE_SCRIPT: &str = include_str!("claude_usage.sh");
+
+/// One usage sensor file, as far as the phone reads it: the window size,
+/// and the 5-hour and weekly windows with the reading's time.
+#[derive(Clone, Debug, PartialEq)]
+struct SensorReading {
+    window: Option<u64>,
+    limits: Option<kudde_chat::Limits>,
+}
+
+/// What the desk said about the sensor (design D1).
+#[derive(Clone, Debug, PartialEq)]
+enum Sensor {
+    Off,
+    On {
+        session: Option<SensorReading>,
+        newest: Option<SensorReading>,
+    },
+}
+
+/// The sensor's session ids, and so its file names: `[0-9A-Za-z-]{1,64}`.
+fn sensor_session(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The script's output: `none`, or a `session` and a `newest` line, each a
+/// file's first bytes in hex or `-`. Any other shape is no answer (None).
+fn parse_sensor(out: &str) -> Option<Sensor> {
+    let mut lines = out.lines();
+    let first = lines.next()?;
+    let sensor = if first == "none" {
+        Sensor::Off
+    } else {
+        Sensor::On {
+            session: sensor_line(first, "session")?,
+            newest: sensor_line(lines.next()?, "newest")?,
+        }
+    };
+    lines.next().is_none().then_some(sensor)
+}
+
+fn sensor_line(line: &str, label: &str) -> Option<Option<SensorReading>> {
+    let rest = line.strip_prefix(label)?.strip_prefix(' ')?;
+    if rest == "-" {
+        return Some(None);
+    }
+    if rest.is_empty() || rest.len() % 2 != 0 || !rest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..rest.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&rest[i..i + 2], 16).unwrap())
+        .collect();
+    // Over the phone's read (4,096 bytes) counts as no reading.
+    Some(
+        (bytes.len() <= 4096)
+            .then(|| sensor_reading(&bytes))
+            .flatten(),
+    )
+}
+
+/// A version 1 reading with its time; anything else is no reading.
+fn sensor_reading(bytes: &[u8]) -> Option<SensorReading> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    if value["v"] != json!(1) {
+        return None;
+    }
+    let at = i64::try_from(value["at"].as_u64()?).ok()?;
+    let window = value["window"].as_u64().filter(|w| *w > 0);
+    let entries = value["windows"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    // Only the windows whose length is known, 5 hours first.
+    let windows: Vec<_> = [("five_hour", 300), ("seven_day", 10080)]
+        .into_iter()
+        .filter_map(|(id, minutes)| {
+            let entry = entries
+                .iter()
+                .find(|e| e["id"] == id && e["used_percent"].is_number())?;
+            Some(kudde_chat::Window {
+                minutes: Some(minutes),
+                used_percent: entry["used_percent"].as_f64()?,
+                resets_at: entry["resets_at"].as_i64(),
+            })
+        })
+        .collect();
+    Some(SensorReading {
+        window,
+        limits: (!windows.is_empty()).then_some(kudde_chat::Limits {
+            at: Some(at),
+            name: None,
+            windows,
+        }),
+    })
+}
 
 fn fresher<'a>(
     current: Option<&'a kudde_chat::Limits>,
@@ -2668,6 +2788,71 @@ fn sessions_root(path: &str) -> Option<String> {
 
 impl Chat {
     async fn read_limits(&self, c: &Client, now: Instant) {
+        let agent = self.state.lock().unwrap().shown().map(|s| s.0);
+        match agent {
+            Some(Agent::Codex) => self.read_codex_limits(c, now).await,
+            Some(Agent::Claude) => self.read_sensor(c, now).await,
+            None => {}
+        }
+    }
+
+    /// Claude Code: the sensor's file for this session and its newest file,
+    /// on the chat's opening, the sheet's opening and once a minute.
+    async fn read_sensor(&self, c: &Client, now: Instant) {
+        let (path, session, generation) = {
+            let st = self.state.lock().unwrap();
+            let mut usage = self.usage.lock().unwrap();
+            let Some((Agent::Claude, session)) = st.shown() else {
+                return;
+            };
+            let Some(path) = st.shown_path() else {
+                return;
+            };
+            if !sensor_session(&session) {
+                return;
+            }
+            if usage.path.as_deref() != Some(path) {
+                usage.path = Some(path.to_owned());
+                usage.reading = None;
+                usage.sensor = None;
+                usage.last = None;
+                usage.generation += 1;
+            }
+            if usage
+                .last
+                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(60))
+            {
+                return;
+            }
+            usage.last = Some(now);
+            (path.to_owned(), session, usage.generation)
+        };
+        let got = c
+            .call_timeout(
+                "machine.exec",
+                json!({"argv":["sh","-c",CLAUDE_USAGE_SCRIPT,"sh",session],"timeout":10}),
+                Duration::from_secs(15),
+            )
+            .await;
+        // A failed read keeps the last reading; the next one comes a minute later.
+        let Some(sensor) = got
+            .ok()
+            .filter(|v| v["truncated"] != true && v["timed_out"] != true)
+            .as_ref()
+            .and_then(exec_stdout)
+            .as_deref()
+            .and_then(parse_sensor)
+        else {
+            return;
+        };
+        let st = self.state.lock().unwrap();
+        let mut usage = self.usage.lock().unwrap();
+        if usage.generation == generation && st.shown_path() == Some(path.as_str()) {
+            usage.sensor = Some(sensor);
+        }
+    }
+
+    async fn read_codex_limits(&self, c: &Client, now: Instant) {
         let (path, root, generation) = {
             let st = self.state.lock().unwrap();
             let mut usage = self.usage.lock().unwrap();
@@ -2683,6 +2868,7 @@ impl Chat {
             if usage.path.as_deref() != Some(path) {
                 usage.path = Some(path.to_owned());
                 usage.reading = None;
+                usage.sensor = None;
                 usage.last = None;
                 usage.generation += 1;
             }

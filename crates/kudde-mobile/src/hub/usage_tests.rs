@@ -206,7 +206,15 @@ async fn codex_scan_skips_other_path_shapes_and_claude() {
         load(&chat, agent, path, &reading(9, 20.0));
         chat.set_usage_open(true);
         chat.read_limits(&c, Instant::now()).await;
-        assert!(calls.lock().unwrap().is_empty());
+        // A Claude Code chat reads the sensor instead, never the Codex scan.
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| r["params"]["argv"][2] != CODEX_LIMITS_SCRIPT),
+            "{path}"
+        );
     }
 }
 
@@ -349,4 +357,496 @@ async fn codex_other_reading_does_not_leak_into_another_log() {
     let p = chat.view("idle", true, Times::default(), None);
     assert!(p.limits.is_empty());
     assert_eq!(p.usage_note, Some(UsageNote::CodexNotYet));
+}
+
+// ---- Claude Code: the usage sensor's readings (design D1, task 3.4).
+
+const CLAUDE_LOG: &str = "/work/.claude/projects/website/session-a.jsonl";
+
+fn claude_line(input: u64) -> String {
+    json!({"type":"assistant","sessionId":"session-a","isSidechain":false,
+        "message":{"id":"m","role":"assistant","model":"claude-opus-5-5",
+        "content":[{"type":"text","text":"ok"}],
+        "usage":{"input_tokens":input,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":3}}})
+    .to_string()
+}
+
+fn hex(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the desk script prints for a session file and a newest file.
+fn sensor(session: Option<&str>, newest: Option<&str>) -> String {
+    let line = |label: &str, file: Option<&str>| match file {
+        Some(text) => format!("{label} {}\n", hex(text)),
+        None => format!("{label} -\n"),
+    };
+    format!("{}{}", line("session", session), line("newest", newest))
+}
+
+fn sensor_reading(at: i64, window: Option<u64>, windows: Value) -> String {
+    let mut reading = json!({"v":1,"at":at});
+    if let Some(window) = window {
+        reading["window"] = json!(window);
+    }
+    if !windows.is_null() {
+        reading["windows"] = windows;
+    }
+    reading.to_string()
+}
+
+fn window(minutes: u32, used_percent: f64, resets_at: Option<i64>) -> ChatWindow {
+    ChatWindow {
+        minutes: Some(minutes),
+        used_percent,
+        resets_at,
+    }
+}
+
+fn load_session(chat: &Chat, agent: Agent, path: &str, session: &str, text: &str) {
+    let now = Instant::now();
+    let mut st = chat.state.lock().unwrap();
+    st.take_lookup(
+        &Term {
+            agent: Some(agent),
+            ..Default::default()
+        },
+        Some(Lookup::Found {
+            path: path.into(),
+            session: session.into(),
+        }),
+        now,
+    );
+    let text = format!("{text}\n");
+    let size = text.len() as u64;
+    st.take_read(
+        Ok(tail::Chunk {
+            text,
+            offsets: vec![0],
+            skipped: None,
+            from: 0,
+            next: size,
+            size,
+        }),
+        now,
+    );
+}
+
+fn sensor_calls(calls: &Arc<Mutex<Vec<Value>>>) -> Vec<Value> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["params"]["argv"][2] == CLAUDE_USAGE_SCRIPT)
+        .cloned()
+        .collect()
+}
+
+async fn claude_read(out: String) -> ChatPoll {
+    let (chat, c, _) = fake_chat(out);
+    load(&chat, Agent::Claude, CLAUDE_LOG, &claude_line(283_000));
+    chat.read_limits(&c, Instant::now()).await;
+    chat.view("idle", true, Times::default(), None)
+}
+
+#[tokio::test]
+async fn claude_sensor_read_is_one_exec_with_the_session_id_last() {
+    let (chat, c, calls) = fake_chat(sensor(None, None));
+    load(&chat, Agent::Claude, CLAUDE_LOG, &claude_line(283_000));
+    chat.read_limits(&c, Instant::now()).await;
+    let calls = calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["method"], "machine.exec");
+    assert_eq!(
+        calls[0]["params"]["argv"],
+        json!(["sh", "-c", CLAUDE_USAGE_SCRIPT, "sh", "session-a"])
+    );
+}
+
+#[tokio::test]
+async fn claude_sensor_cases_give_the_note_window_and_limits() {
+    let five_41 = json!([{"id":"five_hour","used_percent":41,"resets_at":1795208400i64}]);
+    let padded = format!(
+        "{}{}",
+        sensor_reading(100, Some(1_000_000), Value::Null),
+        " ".repeat(5000)
+    );
+    struct Case<'a> {
+        name: &'a str,
+        out: String,
+        note: Option<UsageNote>,
+        window: Option<u64>,
+        percent: Option<u32>,
+        missing: bool,
+        limits: Vec<ChatWindow>,
+        at: Option<i64>,
+    }
+    let cases = [
+        Case {
+            name: "no sensor",
+            out: "none\n".into(),
+            note: Some(UsageNote::SensorOff),
+            window: None,
+            percent: None,
+            missing: false,
+            limits: vec![],
+            at: None,
+        },
+        Case {
+            name: "no reading at all",
+            out: sensor(None, None),
+            note: Some(UsageNote::SensorNoReading),
+            window: None,
+            percent: None,
+            missing: true,
+            limits: vec![],
+            at: None,
+        },
+        Case {
+            name: "another session's reading only",
+            out: sensor(
+                None,
+                Some(&sensor_reading(1000, Some(200_000), five_41.clone())),
+            ),
+            note: None,
+            window: None,
+            percent: None,
+            missing: true,
+            limits: vec![window(300, 41.0, Some(1795208400))],
+            at: Some(1000),
+        },
+        Case {
+            name: "this session, a window and no limits",
+            out: sensor(
+                Some(&sensor_reading(1000, Some(1_000_000), Value::Null)),
+                None,
+            ),
+            note: Some(UsageNote::SensorNoLimits),
+            window: Some(1_000_000),
+            percent: Some(28),
+            missing: false,
+            limits: vec![],
+            at: None,
+        },
+        Case {
+            name: "the freshest limits win, the window stays this session's",
+            out: sensor(
+                Some(&sensor_reading(
+                    1000,
+                    Some(1_000_000),
+                    json!([{"id":"seven_day","used_percent":60}]),
+                )),
+                Some(&sensor_reading(
+                    2200,
+                    Some(200_000),
+                    json!([{"id":"seven_day","used_percent":62}]),
+                )),
+            ),
+            note: None,
+            window: Some(1_000_000),
+            percent: Some(28),
+            missing: false,
+            limits: vec![window(10080, 62.0, None)],
+            at: Some(2200),
+        },
+        Case {
+            name: "an older other reading loses",
+            out: sensor(
+                Some(&sensor_reading(
+                    2200,
+                    Some(1_000_000),
+                    json!([{"id":"seven_day","used_percent":60}]),
+                )),
+                Some(&sensor_reading(
+                    1000,
+                    Some(200_000),
+                    json!([{"id":"seven_day","used_percent":62}]),
+                )),
+            ),
+            note: None,
+            window: Some(1_000_000),
+            percent: Some(28),
+            missing: false,
+            limits: vec![window(10080, 60.0, None)],
+            at: Some(2200),
+        },
+        Case {
+            name: "5 hours first, week second, other ids and bad shares left out",
+            out: sensor(
+                Some(&sensor_reading(
+                    1000,
+                    Some(1_000_000),
+                    json!([
+                        {"id":"seven_day","used_percent":70,"resets_at":1795500000i64},
+                        {"id":"other","used_percent":12.5},
+                        {"id":"five_hour","used_percent":"bad"},
+                        {"id":"five_hour","used_percent":15,"resets_at":1795208400i64}
+                    ]),
+                )),
+                None,
+            ),
+            note: None,
+            window: Some(1_000_000),
+            percent: Some(28),
+            missing: false,
+            limits: vec![
+                window(300, 15.0, Some(1795208400)),
+                window(10080, 70.0, Some(1795500000)),
+            ],
+            at: Some(1000),
+        },
+        Case {
+            name: "half a JSON object",
+            out: sensor(Some("{\"v\":1,\"at\":"), None),
+            note: Some(UsageNote::SensorNoReading),
+            window: None,
+            percent: None,
+            missing: true,
+            limits: vec![],
+            at: None,
+        },
+        Case {
+            name: "5,000 bytes",
+            out: sensor(Some(&padded), None),
+            note: Some(UsageNote::SensorNoReading),
+            window: None,
+            percent: None,
+            missing: true,
+            limits: vec![],
+            at: None,
+        },
+        Case {
+            name: "another version",
+            out: sensor(
+                Some(&json!({"v":2,"at":1000,"window":1_000_000}).to_string()),
+                None,
+            ),
+            note: Some(UsageNote::SensorNoReading),
+            window: None,
+            percent: None,
+            missing: true,
+            limits: vec![],
+            at: None,
+        },
+        Case {
+            name: "no time",
+            out: sensor(Some(&json!({"v":1,"window":1_000_000}).to_string()), None),
+            note: Some(UsageNote::SensorNoReading),
+            window: None,
+            percent: None,
+            missing: true,
+            limits: vec![],
+            at: None,
+        },
+    ];
+    for case in cases {
+        let p = claude_read(case.out).await;
+        let name = case.name;
+        assert_eq!(p.usage_note, case.note, "{name}");
+        assert_eq!(p.gauge_used, Some(283_000), "{name}");
+        assert_eq!(p.gauge_window, case.window, "{name}");
+        assert_eq!(p.gauge_percent, case.percent, "{name}");
+        assert_eq!(p.sensor_window_missing, case.missing, "{name}");
+        assert_eq!(p.limits, case.limits, "{name}");
+        assert_eq!(p.limits_at, case.at, "{name}");
+        assert_eq!(p.limits_name, None, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn claude_sensor_output_of_another_shape_keeps_the_last_reading() {
+    let (chat, c, _) = fake_chat("session 7b\nnewest -\nextra\n".into());
+    load(&chat, Agent::Claude, CLAUDE_LOG, &claude_line(283_000));
+    chat.read_limits(&c, Instant::now()).await;
+    let p = chat.view("idle", true, Times::default(), None);
+    assert_eq!(p.usage_note, None, "no claim before a reading");
+    assert!(!p.sensor_window_missing);
+    for out in [
+        "",
+        "session zz\nnewest -\n",
+        "newest -\nsession -\n",
+        "none\nsession -\n",
+    ] {
+        let (chat, c, _) = fake_chat(out.into());
+        load(&chat, Agent::Claude, CLAUDE_LOG, &claude_line(283_000));
+        chat.read_limits(&c, Instant::now()).await;
+        let p = chat.view("idle", true, Times::default(), None);
+        assert_eq!(p.usage_note, None, "{out:?}");
+        assert_eq!(p.gauge_window, None, "{out:?}");
+    }
+}
+
+#[tokio::test]
+async fn claude_hostile_session_id_makes_no_exec() {
+    let long = "a".repeat(65);
+    for session in ["", "../x", "a b", "a;b", "a\nb", long.as_str()] {
+        let (chat, c, calls) = fake_chat(sensor(None, None));
+        load_session(
+            &chat,
+            Agent::Claude,
+            CLAUDE_LOG,
+            session,
+            &claude_line(283_000),
+        );
+        chat.set_usage_open(true);
+        chat.read_limits(&c, Instant::now()).await;
+        assert!(calls.lock().unwrap().is_empty(), "{session:?}");
+        let p = chat.view("idle", true, Times::default(), None);
+        assert_eq!(p.usage_note, None, "{session:?}");
+    }
+    let (chat, c, calls) = fake_chat(sensor(None, None));
+    load_session(
+        &chat,
+        Agent::Claude,
+        CLAUDE_LOG,
+        &"a".repeat(64),
+        &claude_line(1),
+    );
+    chat.read_limits(&c, Instant::now()).await;
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "64 characters is a session id"
+    );
+}
+
+#[tokio::test]
+async fn claude_reads_on_open_each_minute_and_on_the_sheet_opening() {
+    let (chat, c, calls) = fake_chat(sensor(Some("{\"v\":1,\"at\":"), None));
+    load(&chat, Agent::Claude, CLAUDE_LOG, &claude_line(283_000));
+    let now = Instant::now();
+    // Ten minutes of polls every 10 s with the sheet closed: the first poll
+    // reads, then one a minute (a broken file changes nothing in that).
+    for i in 0..=60 {
+        chat.read_limits(&c, now + Duration::from_secs(i * 10))
+            .await;
+    }
+    assert_eq!(sensor_calls(&calls).len(), 11);
+    assert_eq!(calls.lock().unwrap().len(), 11, "each read is one call");
+    chat.read_limits(&c, now + Duration::from_secs(605)).await;
+    assert_eq!(sensor_calls(&calls).len(), 11);
+    chat.set_usage_open(true);
+    chat.read_limits(&c, now + Duration::from_secs(606)).await;
+    assert_eq!(
+        sensor_calls(&calls).len(),
+        12,
+        "opening the sheet reads at once"
+    );
+    chat.read_limits(&c, now + Duration::from_secs(620)).await;
+    assert_eq!(sensor_calls(&calls).len(), 12);
+}
+
+#[tokio::test]
+async fn claude_reading_does_not_follow_the_chat_to_another_session() {
+    let (chat, c, _) = fake_chat(sensor(
+        Some(&sensor_reading(
+            1000,
+            Some(1_000_000),
+            json!([{"id":"seven_day","used_percent":60}]),
+        )),
+        None,
+    ));
+    load(&chat, Agent::Claude, CLAUDE_LOG, &claude_line(283_000));
+    chat.read_limits(&c, Instant::now()).await;
+    assert_eq!(
+        chat.view("idle", true, Times::default(), None).gauge_window,
+        Some(1_000_000)
+    );
+    load_session(
+        &chat,
+        Agent::Claude,
+        "/work/.claude/projects/website/session-b.jsonl",
+        "session-b",
+        &claude_line(283_000),
+    );
+    let p = chat.view("idle", true, Times::default(), None);
+    assert_eq!(p.gauge_window, None);
+    assert!(p.limits.is_empty());
+    assert_eq!(p.usage_note, None);
+}
+
+#[tokio::test]
+async fn codex_never_reads_the_sensor() {
+    let (chat, c, calls) = fake_chat(reading(11, 35.0));
+    load(&chat, Agent::Codex, LOG, &reading(9, 20.0));
+    chat.read_limits(&c, Instant::now()).await;
+    chat.set_usage_open(true);
+    chat.read_limits(&c, Instant::now()).await;
+    assert!(sensor_calls(&calls).is_empty());
+    assert_eq!(calls.lock().unwrap().len(), 1, "only the Codex scan");
+}
+
+#[test]
+fn claude_usage_script_prints_none_or_both_files_in_hex() {
+    use std::process::Command;
+    let home = std::env::temp_dir().join(format!("kudde-usage-script-{}", std::process::id()));
+    let dir = home.join(".local/state/kudde-push/usage/claude");
+    let run = |session: &str| {
+        let out = Command::new("sh")
+            .args(["-c", CLAUDE_USAGE_SCRIPT, "sh", session])
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    std::fs::create_dir_all(&home).unwrap();
+    assert_eq!(run("session-a"), "none\n");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(run("session-a"), "session -\nnewest -\n");
+    let touch = |name: &str, text: &str, ago: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        assert!(
+            Command::new("touch")
+                .args(["-d", ago])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    touch("session-a.json", "mine\nnewest 00", "2 minutes ago");
+    touch("session-b.json", "theirs", "1 minute ago");
+    // Newer, but not a reading's name, a link or a FIFO: never the newest.
+    touch("bad name.json", "x", "now");
+    touch(".kudde-usage-1-2.tmp", "x", "now");
+    std::os::unix::fs::symlink(dir.join("session-a.json"), dir.join("link.json")).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(dir.join("fifo.json"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        run("session-a"),
+        format!(
+            "session {}\nnewest {}\n",
+            hex("mine\nnewest 00"),
+            hex("theirs")
+        )
+    );
+    assert_eq!(
+        run("link"),
+        format!("session -\nnewest {}\n", hex("theirs"))
+    );
+    assert_eq!(
+        run("fifo"),
+        format!("session -\nnewest {}\n", hex("theirs"))
+    );
+    touch("session-c.json", &"y".repeat(5000), "now");
+    assert_eq!(
+        run("session-c"),
+        format!(
+            "session {}\nnewest {}\n",
+            hex(&"y".repeat(4097)),
+            hex(&"y".repeat(4097))
+        )
+    );
+    std::fs::remove_dir_all(&home).unwrap();
 }
