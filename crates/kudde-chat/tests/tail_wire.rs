@@ -845,6 +845,41 @@ fn a_header_that_does_not_parse_cleanly_is_dropped() {
             "wrong closer",
             r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL","cwd":"/w"]}"#,
         ),
+        // Astra (143, high 1): an escape the scanners skipped without checking.
+        (
+            "bad escape",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL \q","cwd":"/w"}}"#,
+        ),
+        (
+            "bad hex",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL \u00zz","cwd":"/w"}}"#,
+        ),
+        (
+            "short hex",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL \u12","cwd":"/w"}}"#,
+        ),
+        (
+            "raw control",
+            "{\"timestamp\":\"T\",\"type\":\"session_meta\",\"payload\":{\"instructions\":\"SENTINEL \u{1}\",\"cwd\":\"/w\"}}",
+        ),
+        (
+            "ordinary bad escape",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"session_meta \q SENTINEL"}}"#,
+        ),
+        // Astra (143, high 2): a key that decodes to the path separator, a
+        // repeated payload, and a NUL that one awk drops from a key.
+        (
+            "separator key",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"x"},"payload\u001ccwd":"SENTINEL"}"#,
+        ),
+        (
+            "two payloads",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"cwd":"SENTINEL"},"payload":{"instructions":"x"}}"#,
+        ),
+        (
+            "nul in key",
+            r#"{"t\u0000ype":"session_meta","payload":{"instructions":"SENTINEL","cwd":"/w"}}"#,
+        ),
     ] {
         let next = row("event_msg", "{\"type\":\"item_completed\"}");
         for (how, out) in every_read(case, &format!("{meta}\n{next}")) {
@@ -880,6 +915,12 @@ fn ordinary_records_with_escapes_pass_unchanged() {
         row(
             "response_item",
             r#"{"type":"custom_tool_call","input":"{\"type\":\"session\\u005fmeta\"}"}"#,
+        ),
+        // Astra (143, medium 5): the key `\type` is a tab and `ype`, not a
+        // second `type`.
+        format!(
+            "{}\n",
+            r#"{"timestamp":"T","\type":"a","type":"event_msg","payload":{"type":"agent_message","message":"session_meta"}}"#
         ),
     ];
     let text: String = lines.concat();

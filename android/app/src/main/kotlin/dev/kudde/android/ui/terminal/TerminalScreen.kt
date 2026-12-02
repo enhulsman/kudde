@@ -435,10 +435,14 @@ internal fun TitleBar(
         } else if (fadeJob[0]?.isActive != true) {
             fadeJob[0] = fadeScope.launch {
                 titleOpacity.animateTo(0f, tween(AgentMotion.titleFadeMs))
-                shownSubject = latestSubject
                 // The new title composes unseen first: restoring the opacity in the same frame
-                // showed the old title at full strength for one frame.
-                withFrameNanos { }
+                // showed the old title at full strength for one frame. A step on during that
+                // frame finds this job still running and leaves it to the job (review 143), so
+                // the job looks again and composes the newest subject before it shows.
+                do {
+                    shownSubject = latestSubject
+                    withFrameNanos { }
+                } while (shownSubject != latestSubject)
                 titleOpacity.snapTo(1f)
                 fadeJob[0] = null
             }

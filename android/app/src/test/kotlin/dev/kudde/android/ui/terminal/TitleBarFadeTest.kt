@@ -1,5 +1,7 @@
 package dev.kudde.android.ui.terminal
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 // Issue 97: the title fades out and back in only when the bar moves to another
 // terminal. A terminal whose own title changes (an agent's spinner frame, a
@@ -199,6 +202,44 @@ class TitleBarFadeTest {
             assertTrue("step on at frame $at", showing("api tests"))
             assertEquals("step on at frame $at", 1f, opacity())
         }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun theFadeIsDrawnNotOnlyReported() {
+        // Review 143 (medium 7): the other tests read the opacity the bar reports, which
+        // stays right if the layer that applies it is lost. This one reads the pixels.
+        showBarIn(false)
+        val rest = titleInk("⠋ build")
+        assertTrue("the title draws at rest: $rest", rest > 0)
+        step(docs, "docs nav")
+        BoundedFrames.step(4)
+        val o = opacity()
+        assertTrue("mid-fade: $o", o > 0.05f && o < 0.95f)
+        val mid = titleInk("⠋ build")
+        assertTrue("drawn ink $mid against $rest at rest, opacity $o", mid < rest * (o + 0.15f))
+        BoundedFrames.settle(minFrames = FADE_FRAMES)
+    }
+
+    /** How far the title's pixels are from the bar behind it, summed: its drawn ink. */
+    private fun titleInk(name: String): Long {
+        val node = semanticsNodes().first { n -> n.descriptions().any { it.startsWith("$name, ") } }
+        val view = controller.get().window.decorView
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
+        val b = node.boundsInWindow
+        // The program mark's end padding, just left of the title: the bar's own colour.
+        val bg = bitmap.getPixel(b.left.toInt() - 4, b.center.y.toInt())
+        var ink = 0L
+        for (y in b.top.toInt() until b.bottom.toInt()) {
+            for (x in b.left.toInt() until b.right.toInt()) {
+                val p = bitmap.getPixel(x, y)
+                ink += Math.abs(((p shr 16) and 255) - ((bg shr 16) and 255)) +
+                    Math.abs(((p shr 8) and 255) - ((bg shr 8) and 255)) +
+                    Math.abs((p and 255) - (bg and 255))
+            }
+        }
+        return ink
     }
 
     private companion object {

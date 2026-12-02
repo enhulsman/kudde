@@ -73,19 +73,24 @@ fi
 # Review 133: from here on everything reads the one file opened now, so a path
 # swapped after the checks (a rollout put in an image's place) is never sent,
 # and only a file that starts as a PNG, JPEG, GIF or WebP image leaves the desk.
+# Review 143: one bounded copy of it is read once, and that copy is what is
+# checked and sent, so a rewrite of the open file meanwhile changes nothing.
 exec 3< "$f" || exit 1
 g=/proc/$$/fd/3
 [ -f "$g" ] || exit 1
 info=$(stat -L -c %Y "$g") || exit 1
-s=$(wc -c < "$g") || exit 1
+c=$(mktemp) || exit 1
+trap 'rm -f "$c"' EXIT
+head -c 8000001 <&3 > "$c" || exit 1
+s=$(wc -c < "$c") || exit 1
 [ "$s" -le 8000000 ] || exit 1
-case $(head -c 12 "$g" | od -An -tx1 | tr -d ' \n') in
+case $(head -c 12 "$c" | od -An -tx1 | tr -d ' \n') in
   89504e470d0a1a0a*|ffd8ff*|474946383761*|474946383961*|52494646????????57454250) ;;
   *) exit 1 ;;
 esac
 t="$info $s"
 printf '%s\n' "$t"
-[ "$t" = "$held" ] || cat "$g"
+[ "$t" = "$held" ] || cat "$c"
 "#;
 
 /// [`FILE_SCRIPT`]'s output: the file's time, and its bytes when they were

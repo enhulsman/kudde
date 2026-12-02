@@ -226,10 +226,21 @@ fn thread<'a>(header: &str, id: &'a str, mtime: u64) -> Thread<'a> {
 /// Runs the desk script for a shell holding these threads' rollouts and locks
 /// open, and returns what it printed.
 fn probe_threads(case: &str, threads: &[Thread]) -> String {
+    probe_threads_at(case, threads, false)
+}
+
+/// As [`probe_threads`], with `sessions/` a link to the folder holding the
+/// rollouts when `linked`.
+fn probe_threads_at(case: &str, threads: &[Thread], linked: bool) -> String {
     let dir =
         ProbeDir(std::env::temp_dir().join(format!("kudde locate {} {case}", std::process::id())));
     let locks = dir.0.join("thread-writer-locks");
     fs::create_dir_all(&locks).unwrap();
+    if linked {
+        let store = dir.0.join("store/sessions");
+        fs::create_dir_all(&store).unwrap();
+        std::os::unix::fs::symlink(&store, dir.0.join("sessions")).unwrap();
+    }
     let mut paths = Vec::new();
     for t in threads {
         let sessions = dir.0.join("sessions").join(t.folder);
@@ -805,6 +816,39 @@ fn a_malformed_or_sourceless_header_is_never_main() {
                 header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli"}}"#))
             ),
         ),
+        // Astra (143, high 1 and 2).
+        (
+            "bad escape",
+            header(&format!(r#"{{"id":"{OTHER_ID}","source":"c\qli"}}"#)),
+        ),
+        (
+            "bad hex",
+            header(&format!(r#"{{"id":"{OTHER_ID}","source":"\u00zzcli"}}"#)),
+        ),
+        (
+            "raw control",
+            header(&format!(
+                "{{\"id\":\"{OTHER_ID}\",\"source\":\"c\u{1}li\"}}"
+            )),
+        ),
+        (
+            "separator key",
+            format!(
+                r#"{{"type":"session_meta","payload":{{"id":"{OTHER_ID}"}},"payload\u001csource":"cli"}}"#
+            ),
+        ),
+        (
+            "two payloads",
+            format!(
+                r#"{{"type":"session_meta","payload":{{"id":"{OTHER_ID}","source":"cli"}},"payload":{{"id":"{OTHER_ID}"}}}}"#
+            ),
+        ),
+        (
+            "nul in key",
+            format!(
+                r#"{{"type":"session_meta","t\u0000ype":"x","payload":{{"id":"{OTHER_ID}","source":"cli"}}}}"#
+            ),
+        ),
     ] {
         let newer = Thread {
             text: format!("{h}\n"),
@@ -956,6 +1000,43 @@ fn a_lock_with_two_rollouts_on_disk_and_none_open_is_not_admitted() {
         ..thread(&main, OTHER_ID, 200)
     };
     let out = probe_threads("two on disk", &[thread(main_header(), MAIN_ID, 100), a, b]);
+    assert!(
+        matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
+        "{out}"
+    );
+    assert!(!out.contains(OTHER_ID), "{out}");
+}
+
+#[test]
+fn a_linked_sessions_folder_is_searched_through_the_link() {
+    // Astra (143, high 4): find did not follow a linked `sessions/`, found
+    // nothing, and the lock passed for a thread with no rollout yet.
+    let main = header(&format!(r#"{{"id":"{OTHER_ID}","source":"cli"}}"#));
+    let unseen = Thread {
+        rollout: Rollout::Unseen,
+        ..thread(&main, OTHER_ID, 200)
+    };
+    let out = probe_threads_at(
+        "linked main",
+        &[thread(main_header(), MAIN_ID, 100), unseen],
+        true,
+    );
+    assert!(
+        matches!(found(&out), Lookup::Found { session, .. } if session == OTHER_ID),
+        "{out}"
+    );
+    let sub = header(&format!(
+        r#"{{"id":"{OTHER_ID}","source":{{"subagent":"review"}}}}"#
+    ));
+    let unseen = Thread {
+        rollout: Rollout::Unseen,
+        ..thread(&sub, OTHER_ID, 200)
+    };
+    let out = probe_threads_at(
+        "linked subagent",
+        &[thread(main_header(), MAIN_ID, 100), unseen],
+        true,
+    );
     assert!(
         matches!(found(&out), Lookup::Found { session, .. } if session == MAIN_ID),
         "{out}"

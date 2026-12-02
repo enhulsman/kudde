@@ -606,3 +606,52 @@ fn run_bytes(script: &str, args: &[&str]) -> Vec<u8> {
         .unwrap();
     out.stdout
 }
+
+// Review 143 (high 3): the file was checked by one read and sent by another,
+// so a rewrite of the open file in between sent bytes never checked.
+#[test]
+fn an_image_rewritten_in_place_while_read_sends_only_checked_bytes() {
+    let bytes = png(blob(20000, 7).0);
+    let f = temp("inplace.png", &bytes);
+    let shims = std::env::temp_dir().join(format!("kudde-chat-shim-{}", std::process::id()));
+    std::fs::create_dir_all(&shims).unwrap();
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v head"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let shim = shims.join("head");
+    // The first head the script runs rewrites the file in place after it
+    // read, the way a writer that truncates the open file would.
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\n{} \"$@\"; s=$?\nif [ ! -e \"$SHIM_DONE\" ]; then : > \"$SHIM_DONE\"; printf 'ROLLOUT SENTINEL' > \"$SHIM_TARGET\"; fi\nexit $s\n",
+            real.trim()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let done = shims.join("done");
+    let _ = std::fs::remove_file(&done);
+    let out = Command::new("sh")
+        .args(["-c", image::FILE_SCRIPT, "sh", f.to_str().unwrap(), ""])
+        .env(
+            "PATH",
+            format!("{}:{}", shims.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("SHIM_TARGET", &f)
+        .env("SHIM_DONE", &done)
+        .output()
+        .unwrap();
+    assert!(done.exists(), "the shim never ran");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("SENTINEL"), "{text}");
+    if let Some((_, got)) = image::file_reply(&out.stdout) {
+        assert_eq!(got, Some(bytes));
+    }
+    std::fs::remove_dir_all(&shims).unwrap();
+}

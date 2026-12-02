@@ -10,23 +10,41 @@ pub mod codex_question;
 /// jq (review 133): `unesc` decodes the escapes inside a string, `jwalk`
 /// checks a line is exactly one well-formed object and records its keys by
 /// decoded path, so an escaped spelling (`t\u0079pe`) is read as the key it
-/// is, and anything that does not parse cleanly can be refused.
+/// is, and anything that does not parse cleanly can be refused. Fail-closed
+/// (review 143): every string is checked against JSON's escapes, and a key
+/// that decodes to a NUL or to the path separator refuses the whole record.
 macro_rules! json_awk {
     () => {
         r#"
-# Decode the escapes of the inside of a JSON string: \u00XX to its byte, any
-# other escaped character to itself. Enough to compare keys and plain values.
-function unesc(s,   out,i,c,h,a,b) {
-  out = ""
+# 1 when s, the inside of a JSON string, holds no raw control character and
+# only the escapes JSON has.
+function strok(s,   u) {
+  if (s ~ /[\001-\037]/) return 0
+  if (!index(s, "\\")) return 1
+  u=s; gsub(/\\(["\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])/, "", u)
+  return !index(u, "\\")
+}
+# Decode the escapes of the inside of a JSON string that passed strok: \u00XX
+# to its byte, \b \f \n \r \t to theirs, \" \\ \/ to themselves, and any other
+# \uXXXX kept as written. Enough to compare keys and plain values. BAD is set
+# when the text decodes to a NUL (one awk drops it) or to the path separator.
+function unesc(s,   out,i,c,h,m) {
+  out = ""; BAD = 0
   for (i=1; i<=length(s); i++) {
     c=substr(s,i,1)
-    if (c == "\\" && substr(s,i+1,3) == "u00") {
-      h=tolower(substr(s,i+4,2)); a=index("0123456789abcdef",substr(h,1,1))-1; b=index("0123456789abcdef",substr(h,2,1))-1
-      if (a>=0 && b>=0) { out=out sprintf("%c",a*16+b); i+=5; continue }
+    if (c != "\\") { out=out c; continue }
+    i++; c=substr(s,i,1)
+    if (c == "u") {
+      h=tolower(substr(s,i+1,4)); i+=4
+      if (substr(h,1,2) != "00") { out=out "\\u" h; continue }
+      m=(index("0123456789abcdef",substr(h,3,1))-1)*16+index("0123456789abcdef",substr(h,4,1))-1
+      if (m <= 0) BAD=1; else out=out sprintf("%c",m)
+      continue
     }
-    if (c == "\\") { i++; c=substr(s,i,1) }
-    out=out c
+    m=index("bfnrt", c)
+    out=out (m ? substr("\b\f\n\r\t", m, 1) : c)
   }
+  if (index(out, SUBSEP)) BAD=1
   return out
 }
 # Walks s as one JSON object by its grammar. Returns 1 when s is exactly one
@@ -50,8 +68,9 @@ function jwalk(s,   n,i,c,d,e,k,key,v,p,ctx,pk,cur) {
       if (c == "}" && e == "key}") { d--; e=d ? "," : "end"; continue }
       if (c != "\"") return 0
       for (k=i+1; k<=n; k++) { c=substr(s,k,1); if (c == "\\") k++; else if (c == "\"") break }
-      if (k > n) return 0
+      if (k > n || !strok(substr(s,i+1,k-i-1))) return 0
       key=unesc(substr(s,i+1,k-i-1)); i=k
+      if (BAD) return 0
       cur[d]=(pk[d] == "" || d > 3) ? "" : (d == 1 ? key : pk[d] SUBSEP key)
       if (cur[d] != "") JN[cur[d]]++
       e=":"; continue
@@ -67,7 +86,7 @@ function jwalk(s,   n,i,c,d,e,k,key,v,p,ctx,pk,cur) {
     }
     if (c == "\"") {
       for (k=i+1; k<=n; k++) { c=substr(s,k,1); if (c == "\\") k++; else if (c == "\"") break }
-      if (k > n) return 0
+      if (k > n || !strok(substr(s,i+1,k-i-1))) return 0
     } else {
       for (k=i; k<n && substr(s,k+1,1) ~ /[-+.0-9a-zA-Z]/; k++) ;
       v=substr(s,i,k-i+1)

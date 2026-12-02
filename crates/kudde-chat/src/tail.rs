@@ -128,10 +128,14 @@ function scrub(s,   i,j,k,c,value,key,out,last) {
 # record that is no session header, or "-" for one that does not parse
 # cleanly or names its type twice (dropped rather than passed on).
 function plain(v) { return v ~ /^"/ ? v : "" }
-function meta(s,   t,ts,cwd,ver,o) {
-  if (!jwalk(s) || JN["type"] > 1) return "-"
+function meta(s,   t,ts,cwd,ver,o,v) {
+  # Any key it projects named twice is ambiguous: refused (review 143).
+  if (!jwalk(s) || JN["type"] > 1 || JN["payload"] > 1 || JN["timestamp"] > 1) return "-"
+  if (JN["payload" SUBSEP "cwd"] > 1 || JN["payload" SUBSEP "cli_version"] > 1) return "-"
   t=J["type"]
-  if (t !~ /^"/ || unesc(substr(t,2,length(t)-2)) != "session_meta") return ""
+  if (t !~ /^"/) return ""
+  v=unesc(substr(t,2,length(t)-2)); if (BAD) return "-"
+  if (v != "session_meta") return ""
   ts=plain(J["timestamp"]); cwd=plain(J["payload" SUBSEP "cwd"]); ver=plain(J["payload" SUBSEP "cli_version"])
   o=(cwd != "" ? "\"cwd\":" cwd : "")
   if (ver != "") o=o (o != "" ? "," : "") "\"cli_version\":" ver

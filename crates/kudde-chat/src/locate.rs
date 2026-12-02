@@ -65,10 +65,10 @@ kind() {
   # a source object holding a subagent key is a subagent; all else unknown.
   {
     sp="payload" SUBSEP "source"; ok=jwalk($0); t=J["type"]
-    if (!ok || JN["type"] != 1 || JN[sp] != 1) print "unknown"
-    else if (t !~ /^"/ || unesc(substr(t,2,length(t)-2)) != "session_meta") print "unknown"
+    if (!ok || JN["type"] != 1 || JN["payload"] != 1 || JN[sp] != 1) print "unknown"
+    else if (t !~ /^"/ || unesc(substr(t,2,length(t)-2)) != "session_meta" || BAD) print "unknown"
     else if (J[sp] == "{") print ((sp SUBSEP "subagent") in J) ? "subagent" : "unknown"
-    else if (J[sp] ~ /^"/ && unesc(substr(J[sp],2,length(J[sp])-2)) != "") print "main"
+    else if (J[sp] ~ /^"/ && unesc(substr(J[sp],2,length(J[sp])-2)) != "" && !BAD) print "main"
     else print "unknown"
     exit
   }'
@@ -102,7 +102,10 @@ printf '%s' "$lk" | while IFS= read -r l; do
   # is classified here; several, or a search that fails, admit nothing.
   case $id in *[!0-9A-Fa-f-]*) continue;; esac
   h=${l#* }; h=${h%/thread-writer-locks/*}
-  r=$(find "$h/sessions" -name "rollout-*$id.jsonl" 2>/dev/null) || continue
+  # The trailing slash follows a linked sessions/ (review 143); a search
+  # that cannot run decides nothing.
+  [ -d "$h/sessions/" ] || continue
+  r=$(find "$h/sessions/" -name "rollout-*$id.jsonl" 2>/dev/null) || continue
   case $r in
     '') printf 'lock %s\n' "$l";;
     *"$nl"*) ;;
