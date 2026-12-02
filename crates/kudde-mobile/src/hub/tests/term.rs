@@ -477,6 +477,7 @@ async fn a_desk_size_event_reattaches_into_a_fresh_vt() {
 #[tokio::test(start_paused = true)]
 async fn a_desk_size_event_marks_a_sibling_watch_attaching_until_it_reattaches() {
     let (_rig, mut core, mut o) = watching_as("term-size-sibling", true).await;
+    assert!(!o.cmds.size_unhandled(), "the attach's size is handled");
     core.event(1, "size", "t3", json!({"cols": 120, "rows": 40}))
         .await;
     let close = core.frame().await;
@@ -495,44 +496,60 @@ async fn a_desk_size_event_marks_a_sibling_watch_attaching_until_it_reattaches()
         .until_state(|s| s.phase == TermPhase::Watching && s.cols == 120)
         .await;
     assert_eq!(s.rows, 40);
+    assert!(!o.cmds.size_unhandled(), "the task took the new size");
 }
 
-// Review 153 F2: a sibling watch is observe-only even through its exported
-// handle. Lead, keys, a paste and a full-screen scroll send nothing and never
-// take over; the interrupt behind them is the first thing on the wire.
+// Review 153 F2 and 182 F1: a sibling watch is observe-only even through its
+// exported view. No command takes over, types, clicks, resizes or interrupts,
+// and after a reconnect it attaches as an observer again.
 #[tokio::test(start_paused = true)]
 async fn a_sibling_watch_never_takes_over_or_types() {
-    let (_rig, mut core, mut o) = watching_as("term-sibling-observe", true).await;
-    core.send(5, wire::DATA, b"\x1b[?1049hfull screen").await;
+    let (mut rig, mut core, mut o) = watching_as("term-sibling-observe", true).await;
+    // A full-screen program tracking the mouse, so a click would be sent.
+    core.send(5, wire::DATA, b"\x1b[?1049h\x1b[?1000hfull screen")
+        .await;
     o.screen.until_text("full screen").await;
-    o.cmds.send(Cmd::Lead).unwrap();
-    key(&o, 'y');
-    o.cmds.send(Cmd::Paste("pasted".into())).unwrap();
-    o.cmds.send(Cmd::Scroll(-3)).unwrap();
-    o.cmds.send(Cmd::Interrupt).unwrap();
-    loop {
-        let f = core.frame().await;
-        if f.channel == 0 {
-            let req: Value = serde_json::from_slice(&f.payload).unwrap();
-            assert_eq!(
-                req["method"], "terminal.interrupt",
-                "the sibling sent {req}"
-            );
-            break;
-        }
-        assert!(
-            !matches!(
-                f.kind,
-                wire::DATA | wire::RESIZE | wire::FOCUS | wire::FACTS | wire::CLOSE
-            ),
-            "the sibling sent {f:?}"
-        );
+    for cmd in [
+        Cmd::Lead,
+        Cmd::Watch,
+        Cmd::Paste("pasted".into()),
+        Cmd::Scroll(-3),
+        Cmd::Click(2, 1),
+        Cmd::PhoneSize(53, 45),
+        Cmd::Interrupt,
+    ] {
+        o.cmds.send(cmd).unwrap();
     }
+    key(&o, 'y');
+    if let Ok(f) = tokio::time::timeout(Duration::from_secs(1), core.frame()).await {
+        panic!("the sibling sent {f:?}");
+    }
+    // Every callback so far taken (a short pump: a long idle wait would let
+    // the link time out): none is Typing, and no interrupt ran.
+    while tokio::time::timeout(Duration::from_millis(100), o.screen.pump()).await == Ok(true) {}
     assert!(
         !o.screen.states.iter().any(|s| s.phase == TermPhase::Typing),
         "the sibling took over: {:?}",
         o.screen.states
     );
+    assert!(o.screen.reports.is_empty(), "{:?}", o.screen.reports);
+    core.exit(0, "");
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Waiting)
+        .await;
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![sized("t3", 80, 24)]).await;
+    let params = core.attach(5, (80, 24)).await;
+    assert_eq!(params["observe"], true);
+    core.get((80, 24)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching)
+        .await;
+    o.cmds.send(Cmd::Lead).unwrap();
+    key(&o, 'z');
+    if let Ok(f) = tokio::time::timeout(Duration::from_secs(1), core.frame()).await {
+        panic!("after the reconnect the sibling sent {f:?}");
+    }
 }
 
 // Hiding the keyboard while typing: RESIZE on the attach, the VT follows,

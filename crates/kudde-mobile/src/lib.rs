@@ -638,15 +638,22 @@ fn listener_sink(
     std::thread::Builder::new()
         .name("kudde-term".into())
         .spawn(move || {
-            while let Ok(item) = rx.recv() {
-                match item {
-                    SinkItem::Frame(f) => listener.on_frame(f),
-                    SinkItem::State(s) => {
-                        listener.on_state(s);
-                        delivered.fetch_sub(1, Ordering::SeqCst);
+            let delivery = std::panic::AssertUnwindSafe(|| {
+                while let Ok(item) = rx.recv() {
+                    match item {
+                        SinkItem::Frame(f) => listener.on_frame(f),
+                        SinkItem::State(s) => {
+                            listener.on_state(s);
+                            delivered.fetch_sub(1, Ordering::SeqCst);
+                        }
+                        SinkItem::Interrupt(r) => listener.on_interrupt(r),
                     }
-                    SinkItem::Interrupt(r) => listener.on_interrupt(r),
                 }
+            });
+            if std::panic::catch_unwind(delivery).is_err() {
+                // A listener that failed hears nothing more: its watch stays
+                // pending for good, so its grid never seeds a swipe (review 182 F3).
+                delivered.fetch_add(1, Ordering::SeqCst);
             }
         })
         .ok()?;
@@ -674,10 +681,10 @@ impl term::TermSink for ListenerSink {
     fn state(&self, state: TermState) {
         use std::sync::atomic::Ordering;
         // Counted before it is queued, so the listener thread never sees it uncounted.
+        // Never taken back when the send fails: the listener is gone, and
+        // its watch stays pending (review 182 F3).
         self.pending.fetch_add(1, Ordering::SeqCst);
-        if self.tx.send(SinkItem::State(state)).is_err() {
-            self.pending.fetch_sub(1, Ordering::SeqCst);
-        }
+        let _ = self.tx.send(SinkItem::State(state));
     }
     fn interrupted(&self, report: String) {
         let _ = self.tx.send(SinkItem::Interrupt(report));
@@ -957,6 +964,12 @@ impl TerminalView {
         #[cfg(feature = "vt")]
         {
             self.pending.load(std::sync::atomic::Ordering::SeqCst) > 0
+                || self
+                    .term
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(term::Term::size_unhandled)
         }
         #[cfg(not(feature = "vt"))]
         {
@@ -1049,6 +1062,53 @@ mod tests {
         assert!(!view.state_pending(), "both delivered");
         term::TermSink::frame(&sink, vec![0]);
         assert!(!view.state_pending(), "a frame is not a state");
+    }
+
+    // Review 182 F3: a listener that dies (a panic in on_frame or on_state)
+    // leaves its watch pending for good, so its old grid never seeds a swipe.
+    #[cfg(feature = "vt")]
+    #[test]
+    fn a_dead_listener_leaves_its_watch_pending_for_good() {
+        use std::time::{Duration, Instant};
+        struct Panics {
+            in_state: bool,
+        }
+        impl TerminalListener for Panics {
+            fn on_frame(&self, _: Vec<u8>) {
+                assert!(self.in_state, "listener failed in on_frame");
+            }
+            fn on_state(&self, _: TermState) {
+                assert!(!self.in_state, "listener failed in on_state");
+            }
+            fn on_interrupt(&self, _: String) {}
+        }
+        let attaching = TermState {
+            phase: TermPhase::Attaching,
+            cols: 80,
+            rows: 24,
+        };
+        for in_state in [false, true] {
+            let (sink, pending) = listener_sink(Arc::new(Panics { in_state })).unwrap();
+            let view = TerminalView {
+                term: Mutex::new(None),
+                keys: Mutex::new(keys_row::KeysRow::default()),
+                pending,
+            };
+            if in_state {
+                term::TermSink::state(&sink, attaching.clone());
+            } else {
+                term::TermSink::frame(&sink, vec![0]);
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while sink.tx.send(SinkItem::Interrupt(String::new())).is_ok()
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            term::TermSink::state(&sink, attaching.clone());
+            term::TermSink::state(&sink, attaching.clone());
+            assert!(view.state_pending(), "in_state={in_state}");
+        }
     }
 
     #[cfg(feature = "vt")]

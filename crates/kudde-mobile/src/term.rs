@@ -171,6 +171,7 @@ pub(crate) fn spawn(
     let conns = hub.connection(machine);
     let paused = Arc::<AtomicBool>::default();
     let live = Arc::new(watch::channel(None).0);
+    let handled = Arc::<std::sync::Mutex<Option<(u16, u16)>>>::default();
     let task = Task {
         hub: hub.clone(),
         conns: conns.clone(),
@@ -184,6 +185,7 @@ pub(crate) fn spawn(
         sink,
         bracketed: bracketed.clone(),
         paused: paused.clone(),
+        handled: handled.clone(),
         size: (0, 0),
         theme,
     };
@@ -198,6 +200,8 @@ pub(crate) fn spawn(
         conns,
         paused,
         bracketed,
+        address: address.to_owned(),
+        handled,
     }
 }
 
@@ -221,6 +225,9 @@ pub(crate) struct Term {
     /// Set by the task while it waits after a failed attach or an ended terminal.
     paused: Arc<AtomicBool>,
     bracketed: Arc<AtomicBool>,
+    address: String,
+    /// The desk size the task has handled last (review 182 F1).
+    handled: Arc<std::sync::Mutex<Option<(u16, u16)>>>,
 }
 
 impl Drop for Term {
@@ -230,6 +237,17 @@ impl Drop for Term {
 }
 
 impl Term {
+    /// Whether the hub knows a desk size for this terminal that the task has
+    /// not handled yet, or there is no connection to tell.
+    pub(crate) fn size_unhandled(&self) -> bool {
+        let published = self
+            .conns
+            .borrow()
+            .as_ref()
+            .map(|c| c.sizes.borrow().get(&self.address).copied());
+        published.is_none_or(|size| size != *self.handled.lock().unwrap())
+    }
+
     pub(crate) fn send(&self, cmd: Cmd) -> Result<(), mpsc::error::SendError<Cmd>> {
         if matches!(cmd, Cmd::Watch) {
             self.live.send_replace(None);
@@ -388,6 +406,8 @@ struct Task {
     bracketed: Arc<AtomicBool>,
     /// Failed or ended: input is not taken until the next attach (see [`Term`]).
     paused: Arc<AtomicBool>,
+    /// The desk size handled last, shared with [`Term::size_unhandled`].
+    handled: Arc<std::sync::Mutex<Option<(u16, u16)>>>,
     /// The size of the last frames, for states that do not change it.
     size: (u16, u16),
 }
@@ -583,6 +603,7 @@ impl Task {
             return Over::Pause;
         };
         let mut sizes = conn.sizes.clone();
+        *self.handled.lock().unwrap() = seen;
         // Look at the current size once at the start, whatever was marked seen.
         sizes.mark_changed();
         // A closed sizes channel answers changed() at once, forever: stop
@@ -641,6 +662,9 @@ impl Task {
                             // retired; the shown pane keeps its lifecycle (review 148).
                             self.state(TermPhase::Attaching, None);
                         }
+                        // After the Attaching above is counted, so the swipe sees one or
+                        // the other (review 182 F1).
+                        *self.handled.lock().unwrap() = size;
                         match viewer.size_changed(c, r).await {
                             Ok(Some(a)) => {
                                 self.check_observe_size(conn, Some(before), &a);
@@ -728,7 +752,8 @@ impl Task {
                         }
                         Cmd::Click(..) => {}
                         // A sibling only observes, whoever holds its handle (review 153 F2).
-                        Cmd::Lead | Cmd::Watch if self.observer => {}
+                        // A sibling watch is observe-only (review 153 F2, 182 F1).
+                        Cmd::Lead | Cmd::Watch | Cmd::Interrupt if self.observer => {}
                         Cmd::Lead | Cmd::Watch => {
                             // A reattach after a reconnect keeps the choice.
                             self.lead = matches!(cmd, Cmd::Lead);
@@ -897,5 +922,44 @@ fn interrupt_report(r: Result<serde_json::Value, CallError>) -> String {
         },
         Err(CallError::OutcomeUnknown) => "Outcome unknown".into(),
         Err(e) => format!("Interrupt failed: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    // Review 182 F1: a size the hub has published and the task has not yet
+    // handled keeps a sibling's old grid from seeding a swipe.
+    #[tokio::test]
+    async fn a_published_size_is_unhandled_until_the_task_takes_it() {
+        let (app, _desk) = tokio::io::duplex(64);
+        let (r, w) = tokio::io::split(app);
+        let client = herdr_proto::rpc::Client::start(r, w);
+        let size = |c, r| Arc::new(HashMap::from([("t3".to_owned(), (c, r))]));
+        let (sizes_tx, sizes) = watch::channel(size(80, 24));
+        let (conns_tx, conns) = watch::channel(Some(Conn {
+            epoch: 1,
+            client,
+            sizes,
+        }));
+        let handled = Arc::new(std::sync::Mutex::new(Some((80, 24))));
+        let (cmds, _rx) = mpsc::unbounded_channel();
+        let term = Term {
+            cmds,
+            conns,
+            paused: Arc::default(),
+            bracketed: Arc::default(),
+            address: "t3".into(),
+            handled: handled.clone(),
+        };
+        assert!(!term.size_unhandled());
+        sizes_tx.send(size(120, 40)).unwrap();
+        assert!(term.size_unhandled(), "published, not yet handled");
+        *handled.lock().unwrap() = Some((120, 40));
+        assert!(!term.size_unhandled());
+        conns_tx.send(None).unwrap();
+        assert!(term.size_unhandled(), "no connection: fails closed");
     }
 }
