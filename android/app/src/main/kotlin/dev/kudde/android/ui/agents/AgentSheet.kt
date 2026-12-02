@@ -76,7 +76,7 @@ fun BoxScope.AgentSheet(
     val input = LocalInputModeManager.current
     val sheetFocus = remember { FocusRequester() }
     val rowFocus = remember { mutableMapOf<AgentKey, FocusRequester>() }
-    // The row whose peek is open, when a keyboard opened it: focus goes back there.
+    // The row whose peek is open, however it was opened: a keyboard may take over before it closes.
     var peekedFrom by remember { mutableStateOf<AgentKey?>(null) }
     // Also when a keyboard comes into use with the sheet already open: the
     // covered list cannot be entered, so focus must start here.
@@ -86,7 +86,11 @@ fun BoxScope.AgentSheet(
         rowFocus.keys.retainAll(sheet.subAgents.map { it.key }.toSet())
         val row = peekedFrom?.let(rowFocus::get)
         peekedFrom = null
-        if (input.inputMode == InputMode.Keyboard) (row ?: sheetFocus).requestFocus()
+        if (input.inputMode == InputMode.Keyboard) {
+            // A row that cannot take focus (not laid out, or it left) falls back to the sheet.
+            val moved = row?.let { runCatching { it.requestFocus() }.getOrDefault(false) } ?: false
+            if (!moved) sheetFocus.requestFocus()
+        }
     }
     Box(
         Modifier
@@ -156,7 +160,7 @@ fun BoxScope.AgentSheet(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             .focusRequester(rowFocus.getOrPut(child.key) { FocusRequester() })
                             .clickable(role = Role.Button) {
-                                peekedFrom = child.key.takeIf { input.inputMode == InputMode.Keyboard }
+                                peekedFrom = child.key
                                 onPeek(child)
                             },
                         contentAlignment = Alignment.CenterStart,

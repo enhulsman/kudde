@@ -74,7 +74,7 @@ internal fun BoxScope.SubAgentPeek(
     var session by remember(child.key, main) { mutableStateOf(TerminalSession(child.key, main)) }
     val presentOnStart by rememberUpdatedState(childPresent)
     LifecycleStartEffect(child.key, main, ports) {
-        if (presentOnStart && !session.ended) {
+        if (presentOnStart) {
             val lastFrame = session.grid.toFullFrameOrNull()
             session = TerminalSession(child.key, main).also { observer ->
                 lastFrame?.let(observer::showCached)
@@ -86,7 +86,9 @@ internal fun BoxScope.SubAgentPeek(
         onStopOrDispose { observer.close() }
     }
     val observer = session
-    val ended = !childPresent || observer.ended
+    // Only a fresh list without the child ends the peek. A stream close
+    // (observer.ended) is not that: the child may run on, and a start retries.
+    val ended = !childPresent
     LaunchedEffect(observer, ended) {
         if (ended) {
             observer.markEnded()

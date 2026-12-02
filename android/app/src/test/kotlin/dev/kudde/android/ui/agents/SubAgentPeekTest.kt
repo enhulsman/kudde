@@ -320,6 +320,86 @@ class SubAgentPeekTest {
         assertTrue("focus is back in the sheet, not lost: ${focusedLabel()}", focusedLabel() in setOf("review docs · idle", "Close"))
     }
 
+    @Test
+    fun aStreamCloseWhileTheListStillHasTheChildDoesNotEndThePeek() {
+        showParent()
+        openPeek()
+        val opened = rig.ports.opens.single()
+        opened.listener.onState(TermState(TermPhase.Ended("The terminal closed"), 0u, 0u))
+        rig.frames()
+        draw()
+        assertNull("a close is not confirmed absence", nodeSaying("Ended."))
+        assertFalse("observer kept", "detach" in opened.view.calls)
+        assertNotNull(nodeSaying("Terminal"))
+
+        // Only a fresh list without the address ends it.
+        rig.publish(subAgentSnapshot(subAgents.drop(1)))
+        rig.frames()
+        draw()
+        assertNotNull(nodeSaying("Ended."))
+        assertTrue("detached on confirmed absence", "detach" in opened.view.calls)
+    }
+
+    @Test
+    fun aStreamCloseWhileMembershipIsUnknownDoesNotEndThePeek() {
+        showParent()
+        openPeek()
+        val opened = rig.ports.opens.single()
+        rig.publish(subAgentSnapshot().copy(machines = listOf(unreachable("workstation", lastConnected = 0L))))
+        opened.listener.onState(TermState(TermPhase.Ended("The terminal closed"), 0u, 0u))
+        rig.frames()
+        draw()
+        assertNull(nodeSaying("Ended."))
+        assertFalse("observer kept while membership is unknown", "detach" in opened.view.calls)
+    }
+
+    @Test
+    fun aClosedStreamOfALiveChildReattachesWhenTheActivityStarts() {
+        val stay = rig.app.stayConnected
+        val wasOn = stay.isOn()
+        if (!wasOn) stay.toggle()
+        try {
+            showParent()
+            openPeek()
+            val opened = rig.ports.opens.single()
+            opened.listener.onState(TermState(TermPhase.Ended("The terminal closed"), 0u, 0u))
+            rig.frames()
+            controller!!.pause().stop()
+            rig.frames()
+            controller!!.restart().start().resume().visible()
+            rig.frames()
+            assertEquals("retried after the close", 2, rig.ports.opens.size)
+            assertNull(nodeSaying("Ended."))
+        } finally {
+            if (!wasOn) stay.toggle()
+        }
+    }
+
+    @Test
+    fun aTouchOpenedPeekReturnsToItsRowWhenDismissedAfterSwitchingToKeyboard() {
+        showParent()
+        val peekRow = "review docs · idle"
+        assertTrue(nodeSaying(peekRow)!!.click())
+        rig.frames()
+        assertNotNull(nodeSaying("Terminal"))
+        useKeyboard()
+        activity.onBackPressedDispatcher.onBackPressed()
+        rig.frames()
+        assertNull(nodeSaying("Terminal"))
+        assertEquals("focus returns to the touched row", peekRow, focusedLabel())
+    }
+
+    @Test
+    fun aTouchOpenedPeekDismissedInTouchModeTakesNoFocus() {
+        showParent()
+        assertTrue(nodeSaying("review docs · idle")!!.click())
+        rig.frames()
+        activity.onBackPressedDispatcher.onBackPressed()
+        rig.frames()
+        assertNull(nodeSaying("Terminal"))
+        assertNull("touch mode focuses nothing", focusedLabel())
+    }
+
     private fun useKeyboard() {
         // A keyboard is in use: only then do tappable boxes take focus.
         inputMode!!.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
@@ -358,6 +438,7 @@ class SubAgentPeekTest {
         assertTrue(selectionShown())
 
         rig.ports.opens.single().listener.onState(TermState(TermPhase.Ended("The terminal closed"), 0u, 0u))
+        rig.publish(subAgentSnapshot(subAgents.drop(1)))
         rig.frames()
         draw()
         assertTrue(selectionShown())
