@@ -35,6 +35,8 @@ import uniffi.kudde_mobile.ChatImage
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
+import uniffi.kudde_mobile.ChatWindow
+import uniffi.kudde_mobile.UsageNote
 
 // The chat screen with an invented session, in paper and graphite (task 4.2).
 // Goldens: src/test/snapshots/chat-<scene>-<theme>.png.
@@ -180,6 +182,52 @@ class ChatScreenshotTest {
     fun ringOver() = bar("chat-ring-over", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codexAt(546_000u, 115u), font = 1.3f)
 
     private fun codexAt(used: ULong, percent: UInt) = poll(agent = "codex", used = used, window = 475_000u, percent = percent)
+
+    // --- The usage sheet (usage-gauge task 4.3, render usage-sheet): the three sheets, both themes,
+    // at 130% and at the largest font (2x). Thursday 26 November 2026, UTC, 24 hours. ---
+
+    private val utc = java.time.ZoneId.of("UTC")
+    private fun nov26(h: Int, m: Int) = java.time.ZonedDateTime.of(2026, 11, 26, h, m, 0, 0, utc).toEpochSecond()
+    private val tuesday7 = java.time.ZonedDateTime.of(2026, 12, 1, 7, 0, 0, 0, utc).toEpochSecond()
+
+    /** Codex with one weekly window; the phone at 14:07. */
+    private val usageCodex get() = codex.copy(limits = listOf(ChatWindow(10_080u, 6.0, tuesday7)), limitsAt = nov26(14, 6))
+
+    /** Claude Code with the sensor: read at 14:02, the 5-hour window's reset at 15:00 passed; the phone at 15:24. */
+    private val usageSensor get() = poll(used = 283_000u, window = 1_000_000u, percent = 28u).copy(
+        limits = listOf(ChatWindow(300u, 92.0, nov26(15, 0)), ChatWindow(10_080u, 70.0, tuesday7)), limitsAt = nov26(14, 2),
+    )
+
+    /** Claude Code without the sensor; the phone at 14:07. */
+    private val usageNoSensor get() = poll().copy(usageNote = UsageNote.SENSOR_OFF)
+
+    @Test
+    fun usageCodex() = usage("chat-usage-codex", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, usageCodex, nov26(14, 7))
+
+    @Test
+    fun usageSensor() = usage("chat-usage-sensor", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, usageSensor, nov26(15, 24))
+
+    @Test
+    fun usageNoSensor() = usage("chat-usage-no-sensor", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, usageNoSensor, nov26(14, 7))
+
+    private fun usage(scene: String, header: TerminalHeader, map: TitleMap, poll: ChatPoll, now: Long) {
+        val clock = UsageClock(now, utc, is24h = true, java.util.Locale.US)
+        try {
+            for ((font, size) in listOf(1.3f to "130", 2f to "200")) {
+                RuntimeEnvironment.setFontScale(font)
+                for (dark in listOf(false, true)) {
+                    captureRoboImage("src/test/snapshots/$scene-$size-${if (dark) "graphite" else "paper"}.png") {
+                        KuddeTheme(dark = dark) {
+                            ChatScreen(header, actions, poll, ChatState().apply { usageOpen = true }, source, { this.now }, onTerminal = {}, onPick = {}, onSend = {},
+                                animate = false, onChanges = {}, map = map, onMap = {}, machine = "workstation", usageClock = clock)
+                        }
+                    }
+                }
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
+    }
 
     /** As TerminalScreenshotTest's bars: with [menuOpen] the menu is drawn where its window puts it. */
     private fun bar(scene: String, header: TerminalHeader, map: TitleMap, poll: ChatPoll, font: Float, widthDp: Int = 412, menuOpen: Boolean = false) {

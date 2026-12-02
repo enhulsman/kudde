@@ -18,6 +18,7 @@ import dev.kudde.android.testing.role
 import dev.kudde.android.testing.semanticsNodes
 import dev.kudde.android.testing.stateText
 import dev.kudde.android.testing.texts
+import dev.kudde.android.testing.unmergedSemanticsNodes
 import dev.kudde.android.ui.terminal.SessionFixture
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalInputHandle
@@ -224,12 +225,13 @@ class ChatGaugeTest {
     fun aTapOpensTheSheetAndPutsNoLineUnderTheBar() {
         val state = ChatState()
         showChat(used = 223_000u, window = 475_000u, percent = 47u, state = state)
-        val before = semanticsNodes().first { n -> n.texts().any { said in it } }.boundsInWindow
+        // Read from the unmerged tree: the open sheet hides the chat from a screen reader (task 4.3).
+        val before = unmergedSemanticsNodes().first { n -> n.texts().any { said in it } }.boundsInWindow
         assertFalse(state.usageOpen)
         assertTrue(ring().click())
         idle()
         assertTrue("the usage sheet is open", state.usageOpen)
-        val after = semanticsNodes().first { n -> n.texts().any { said in it } }.boundsInWindow
+        val after = unmergedSemanticsNodes().first { n -> n.texts().any { said in it } }.boundsInWindow
         assertEquals("no strip under the title bar moved the chat", before, after)
     }
 

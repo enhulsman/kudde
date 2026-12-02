@@ -190,6 +190,16 @@ fun ChatRoute(
             else -> state.closeSheet()
         }
     }
+    // The hub reads the plan limits on the sheet's opening and while it stays open (design D1).
+    // A closed sheet is the hub's start, so it hears only an opening and the closing after it.
+    val toldOpen = remember(visit) { booleanArrayOf(false) }
+    LaunchedEffect(visit.chat, state.usageOpen) {
+        val chat = visit.chat ?: return@LaunchedEffect
+        val open = state.usageOpen
+        if (!open && !toldOpen[0]) return@LaunchedEffect
+        toldOpen[0] = open
+        withContext(Dispatchers.IO) { chat.setUsageOpen(open) }
+    }
     ChatScreen(
         header = header,
         actions = actions,
@@ -240,6 +250,7 @@ fun ChatRoute(
         map = map,
         onMap = onMap,
         hint = hint,
+        machine = visit.key.machine,
         onAnswer = { choice ->
             // The card has started the step (QuestionCard.start) for the call and step it was
             // tapped on, never the latest poll's (5.4 review); the hub checks and sends it.

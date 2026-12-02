@@ -68,6 +68,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -142,13 +143,22 @@ fun ChatScreen(
     onAnswer: (ChatChoice) -> Unit = {},
     /** The own-words field takes the focus when it opens; false in still screenshots (a focused cursor blinks forever). */
     focusOther: Boolean = true,
+    /** The agent's machine, named under the usage sheet's title. */
+    machine: String? = null,
+    /** The usage sheet's clock; null reads the phone's, ticking once a minute (tests and goldens fix it). */
+    usageClock: UsageClock? = null,
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
     val found = !chatLooking(poll) && poll != null && (poll.found == ChatFound.FOUND || poll.found == ChatFound.EMPTY || poll.exited)
     val broken = poll?.health is ChatHealth.Broken
+    // The usage sheet (a tap on the ring) is modal: the chat behind it is not read while it shows.
+    val usage = poll?.takeIf { state.usageOpen && gaugeSpoken(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) != null }
     Box(modifier.fillMaxSize().background(c.bg)) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        Column(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+                .then(if (usage != null) Modifier.clearAndSetSemantics {} else Modifier),
+        ) {
             // The gauge keeps its place (spaces spec), as a ring (usage-gauge); it gives way first where the bar is narrow.
             val gauge = poll?.takeIf { gaugeSpoken(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) != null }
             TitleBar(
@@ -204,6 +214,7 @@ fun ChatScreen(
         }
         val rows = poll?.rows.orEmpty()
         sheetCalls(rows, state.sheet)?.let { calls -> ToolSheet(calls, state, images) }
+        if (usage != null) UsageSheet(usage, machine, usageClock ?: rememberUsageClock()) { state.usageOpen = false }
         state.card.preview?.let { o ->
             val q = poll?.question
             val ask = q?.questions?.getOrNull(state.card.at)

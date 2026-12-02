@@ -13,7 +13,11 @@ import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
 import uniffi.kudde_mobile.ChatWindow
 import uniffi.kudde_mobile.UsageNote
+import java.time.DayOfWeek
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
 
 // The chat's own state: sheets follow their row by key, refusal and gauge
@@ -144,6 +148,9 @@ class ChatStateTest {
         assertEquals("1.5M", tokens(1_500_000u))
         assertEquals("rounded to the nearest thousand", "284k", tokens(283_600u))
         assertEquals("never 1000k", "1M", tokens(999_700u))
+        // Check 194: the step from plain counts to thousands, side by side.
+        assertEquals("999", tokens(999u))
+        assertEquals("1k", tokens(1_000u))
     }
 
     @Test
@@ -153,6 +160,9 @@ class ChatStateTest {
         assertEquals("2 hours", windowName(120u))
         assertEquals("2 days", windowName(2_880u))
         assertEquals("Window", windowName(null))
+        // Check 194: lengths that are not whole hours or days take the whole part.
+        assertEquals("2 hours", windowName(150u))
+        assertEquals("2 days", windowName(4_000u))
     }
 
     @Test
@@ -221,15 +231,49 @@ class ChatStateTest {
         assertEquals("Reset at 00:00, no reading since", resetPassedLine(at(1, 15, 0), tokyo, true, Locale.US))
     }
 
+    /** The phone's short weekday name: CLDR and COMPAT data differ ("Mi." and "Mi"), so it is derived (check 194). */
+    private fun day(d: DayOfWeek, locale: Locale) = d.getDisplayName(TextStyle.SHORT, locale)
+
     @Test
     fun weekdaysFollowThePhonesLocale() {
         val now = at(1, 9, 0)
-        assertEquals("Resets Mi. 07:00", resetLine(at(2, 7, 0), now, utc, true, Locale.GERMANY))
-        assertEquals("Resets wo 07:00", resetLine(at(2, 7, 0), now, utc, true, Locale("nl", "NL")))
-        assertEquals("As of Di. 14:02", asOfLine(at(1, 14, 2), at(2, 9, 0), utc, true, Locale.GERMANY))
-        assertEquals("As of di 23:02", asOfLine(at(1, 14, 2), at(2, 9, 0), tokyo, true, Locale("nl", "NL")))
-        assertEquals("5 hours, 41% used, resets at Mi. 07:00", windowSpoken(ChatWindow(300u, 41.0, at(2, 7, 0)), "5 hours", now, utc, true, Locale.GERMANY))
-        assertEquals("Week, 6% used, resets at wo 07:00", windowSpoken(ChatWindow(10_080u, 6.0, at(2, 7, 0)), "Week", now, utc, true, Locale("nl", "NL")))
+        val de = Locale.GERMANY
+        val nl = Locale("nl", "NL")
+        val wed = DayOfWeek.WEDNESDAY
+        val tue = DayOfWeek.TUESDAY
+        assertEquals("Resets ${day(wed, de)} 07:00", resetLine(at(2, 7, 0), now, utc, true, de))
+        assertEquals("Resets ${day(wed, nl)} 07:00", resetLine(at(2, 7, 0), now, utc, true, nl))
+        assertEquals("As of ${day(tue, de)} 14:02", asOfLine(at(1, 14, 2), at(2, 9, 0), utc, true, de))
+        assertEquals("As of ${day(tue, nl)} 23:02", asOfLine(at(1, 14, 2), at(2, 9, 0), tokyo, true, nl))
+        assertEquals("5 hours, 41% used, resets at ${day(wed, de)} 07:00", windowSpoken(ChatWindow(300u, 41.0, at(2, 7, 0)), "5 hours", now, utc, true, de))
+        assertEquals("Week, 6% used, resets at ${day(wed, nl)} 07:00", windowSpoken(ChatWindow(10_080u, 6.0, at(2, 7, 0)), "Week", now, utc, true, nl))
+        assertTrue("not the English name", day(wed, de) != "Wed")
+    }
+
+    private val newYork = ZoneId.of("America/New_York")
+
+    @Test
+    fun anAsOfLineAndARowFollowAZoneBehindUtc() {
+        // Check 194: New York is UTC-5 in December; 03:00 UTC on Wed 2 Dec is Tue 22:00 there.
+        val now = at(2, 3, 0)
+        assertEquals("As of 21:02", asOfLine(at(2, 2, 2), now, newYork, true, Locale.US))
+        assertEquals("As of Mon 23:02", asOfLine(at(1, 4, 2), now, newYork, true, Locale.US))
+        assertEquals("5 hours, 41% used, resets at 23:00", windowSpoken(ChatWindow(300u, 41.0, at(2, 4, 0)), "5 hours", now, newYork, true, Locale.US))
+        assertEquals("Week, 6% used, resets at Wed 07:00", windowSpoken(ChatWindow(10_080u, 6.0, at(2, 12, 0)), "Week", now, newYork, true, Locale.US))
+        assertEquals("5 hours, reset at 21:00, no reading since", windowSpoken(ChatWindow(300u, 92.0, at(2, 2, 0)), "5 hours", now, newYork, true, Locale.US))
+        assertEquals("in Tokyo", "5 hours, 41% used, resets at 13:00", windowSpoken(ChatWindow(300u, 41.0, at(2, 4, 0)), "5 hours", now, tokyo, true, Locale.US))
+    }
+
+    @Test
+    fun theTwelveHourMarkFollowsThePhonesLocale() {
+        // Check 194: the AM/PM mark is the locale's own, never a fixed "PM".
+        val ko = Locale.KOREA
+        val pm = DateTimeFormatter.ofPattern("a", ko).format(LocalTime.of(15, 0))
+        assertTrue("a mark of its own", pm != "PM")
+        val now = at(1, 9, 0)
+        assertEquals("Resets 3:00 $pm", resetLine(at(1, 15, 0), now, utc, false, ko))
+        assertEquals("As of 3:00 $pm", asOfLine(at(1, 15, 0), at(1, 16, 0), utc, false, ko))
+        assertEquals("5 hours, 41% used, resets at 3:00 $pm", windowSpoken(ChatWindow(300u, 41.0, at(1, 15, 0)), "5 hours", now, utc, false, ko))
     }
 
     @Test
