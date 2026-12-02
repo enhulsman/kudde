@@ -748,7 +748,10 @@ private fun TerminalArea(
                         // clicks gets one, as on the desk. Watching draws the desk's size, which
                         // the takeover changes, so a tap there only takes over at phone size.
                         onTap = { at ->
-                            if (screen.typing) {
+                            if (screen.typing && session.showingWatchedFrame) {
+                                // The desk-sized seed shows until the phone-sized attach paints:
+                                // no cell under the finger maps to the program's grid yet.
+                            } else if (screen.typing) {
                                 val col = floor((at.x - padX) / (phoneFont * TerminalMetrics.ADVANCE_EM)).toInt()
                                 val row = floor((at.y - padTop) / (phoneFont * TerminalMetrics.LINE_EM)).toInt()
                                 session.click(col.coerceAtLeast(0), row.coerceAtLeast(0))

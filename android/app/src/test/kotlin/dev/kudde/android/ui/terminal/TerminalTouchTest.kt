@@ -83,15 +83,21 @@ class TerminalTouchTest {
     private val tabs = mutableListOf<String>()
     private lateinit var actions: TerminalActions
 
+    /** [seed]: a desk-sized observer image shows instead of a live frame (live-sibling-panes). */
     private fun open(
         phase: TermPhase, cols: Int, rows: Int, typing: Boolean,
-        keyBar: KeyBar = KeyBar.standard, onGrid: (GridSize) -> Unit = {},
+        keyBar: KeyBar = KeyBar.standard, onGrid: (GridSize) -> Unit = {}, seed: Boolean = false,
     ): Triple<FakeTerminalView, TerminalScreenState, TerminalSession> {
         val view = FakeTerminalView()
         val session = TerminalSession(key) { it.run() }
         session.attach(view)
         session.listener.onState(TermState(phase, cols.toUShort(), rows.toUShort()))
-        session.listener.onFrame(SessionFixture.frame(cols, rows, wide = cols > 60, bottom = false))
+        if (seed) {
+            session.showWatched(frameOf(96, 44, (0 until 44).associateWith { if (it == 0) cellsOf("desk seed") else emptyList() }))
+            assertTrue(session.showingWatchedFrame)
+        } else {
+            session.listener.onFrame(SessionFixture.frame(cols, rows, wide = cols > 60, bottom = false))
+        }
         val screen = TerminalScreenState().apply {
             this.typing = typing
         }
@@ -156,6 +162,19 @@ class TerminalTouchTest {
     private val midY get() = activity.window.decorView.height / 2f
 
     private fun scrolled(view: FakeTerminalView) = view.calls.filter { it.startsWith("scroll ") }.sumOf { it.removePrefix("scroll ").toInt() }
+
+    // Review 148 LOW 3: typing has started but the shown attach has not painted yet, so the
+    // desk-sized seed is what the person sees; a tap mapped with the phone's font would click
+    // a cell that is not the one under the finger, so it clicks nothing.
+    @Test
+    fun aTapWhileTheDeskSeedShowsDuringTypingClicksNothing() {
+        val (view, _, session) = open(TermPhase.Typing, 53, 40, typing = true, seed = true)
+        val down = SystemClock.uptimeMillis()
+        send(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, midX, midY, 0))
+        send(MotionEvent.obtain(down, down + 40, MotionEvent.ACTION_UP, midX, midY, 0))
+        assertTrue(session.showingWatchedFrame)
+        assertTrue("calls: ${view.calls}", view.calls.none { it.startsWith("click") })
+    }
 
     @Test
     fun aDragDownWhileWatchingScrollsBackInHistory() {
