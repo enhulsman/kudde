@@ -235,7 +235,7 @@ A Codex chat SHALL NOT read the sensor's files.
 #### Scenario: A sensor, no reading at all
 - **GIVEN** the sensor is on, and its folder holds no reading
 - **WHEN** the sheet opens
-- **THEN** the gauge shows tokens only, and the limits section reads "No reading yet. It comes when Claude Code draws its status line, unless this project sets its own."
+- **THEN** the gauge shows tokens only, the context section shows the tokens used and no other line (not "No window size for this session yet. ..."), and the limits section reads "No reading yet. It comes when Claude Code draws its status line, unless this project sets its own."
 
 #### Scenario: The freshest limits win
 - **GIVEN** this session's reading made at 10:00 with the weekly window at 60%, and another session's made at 10:20 with 62%
