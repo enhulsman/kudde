@@ -771,13 +771,14 @@ async fn claude_sensor_output_of_another_shape_keeps_the_last_reading() {
         "session\nnewest -\n",
         six.as_str(),
     ] {
-        let (chat, c, _, desk) = fake_desk();
+        let (chat, c, calls, desk) = fake_desk();
         desk.answer("session-a", good.clone());
         load(&chat, Agent::Claude, CLAUDE_LOG, &claude_line(283_000));
         let now = Instant::now();
         chat.read_limits(&c, now).await;
         desk.answer("session-a", out.into());
         chat.read_limits(&c, now + Duration::from_secs(61)).await;
+        assert_eq!(sensor_calls(&calls).len(), 2, "{out:?} was read");
         let p = chat.view("idle", true, Times::default(), None);
         assert_eq!(
             p.gauge_window,
@@ -943,6 +944,64 @@ async fn claude_returning_to_the_chat_reads_at_once() {
     );
     chat.read_limits(&c, now + Duration::from_secs(20)).await;
     assert_eq!(sensor_calls(&calls).len(), 2);
+}
+
+#[tokio::test]
+async fn claude_reply_from_before_leaving_does_not_replace_the_return_read() {
+    let (chat, c, calls, desk) = fake_desk();
+    let seven = |p: f64| json!([{"id":"seven_day","used_percent":p}]);
+    desk.answer(
+        "session-a",
+        sensor(
+            Some(&sensor_reading(1000, Some(1_000_000), seven(60.0))),
+            None,
+        ),
+    );
+    let release = desk.hold("session-a");
+    load(&chat, Agent::Claude, CLAUDE_LOG, &claude_line(283_000));
+    let now = Instant::now();
+    let leave_and_return = async {
+        // The read from before leaving is still on its way back.
+        while sensor_calls(&calls).is_empty() {
+            tokio::task::yield_now().await;
+        }
+        chat.leave();
+        desk.answer(
+            "session-a",
+            sensor(
+                Some(&sensor_reading(1100, Some(200_000), seven(62.0))),
+                None,
+            ),
+        );
+        chat.read_limits(&c, now + Duration::from_secs(1)).await;
+        release.send(()).unwrap();
+    };
+    tokio::join!(chat.read_limits(&c, now), leave_and_return);
+    let p = chat.view("idle", true, Times::default(), None);
+    assert_eq!(sensor_calls(&calls).len(), 2);
+    assert_eq!(p.gauge_window, Some(200_000), "the return read's window");
+    assert_eq!(p.limits, vec![window(10080, 62.0, None)]);
+}
+
+#[tokio::test]
+async fn codex_open_sheet_keeps_its_minute_across_leaving() {
+    let (chat, c, calls) = fake_chat(reading(11, 35.0));
+    load(&chat, Agent::Codex, LOG, &reading(9, 20.0));
+    let now = Instant::now();
+    chat.set_usage_open(true);
+    chat.read_limits(&c, now).await;
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    chat.leave();
+    chat.read_limits(&c, now + Duration::from_secs(10)).await;
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "the sheet stayed open: at most one scan a minute"
+    );
+    chat.read_limits(&c, now + Duration::from_secs(61)).await;
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    let p = chat.view("idle", true, Times::default(), None);
+    assert_eq!(p.limits_at, Some(1795172400), "the 11:00 scan still lands");
 }
 
 #[test]

@@ -830,9 +830,19 @@ impl Chat {
     /// in the background): it makes no reads until polled again, and then
     /// looks up and reads only what was written since (design D12).
     pub fn leave(&self) {
-        self.state.lock().unwrap().leave();
-        // Coming back is a chat opening, which reads the usage at once.
-        self.usage.lock().unwrap().last = None;
+        let mut st = self.state.lock().unwrap();
+        let codex = st.shown().map(|s| s.0) == Some(Agent::Codex);
+        st.leave();
+        let mut usage = self.usage.lock().unwrap();
+        // A Codex scan follows the sheet, not the chat: while the sheet stays
+        // open its minute holds, and a late scan merges by freshness.
+        if codex && usage.open {
+            return;
+        }
+        // Coming back is a chat opening, which reads the usage at once; a read
+        // still on its way from before is dropped, so it cannot replace it.
+        usage.last = None;
+        usage.generation += 1;
     }
 
     /// Waits up to `timeout_ms` for a status, turn or title event of this

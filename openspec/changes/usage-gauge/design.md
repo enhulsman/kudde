@@ -127,7 +127,9 @@ to five lines, and the phone takes the one whose limits have the latest
 `at`. Each line counts for its file alone: an empty, cut, garbled or
 oversized one (over 4,096 bytes, checked before decoding) is no reading for
 that file, and the other still counts (review 180). Leaving the chat resets
-the minute, so coming back reads at once. One call gives the window and the freshest account limits
+the minute, so coming back reads at once, and drops a read still on its
+way, so it cannot replace the return's (review 190); a Codex sheet left
+open keeps its minute, since its scan follows the sheet. One call gives the window and the freshest account limits
 (decision 8, pick): of the two readings, the windows of the one with the
 later `at` among those that hold windows are shown; the window size comes
 from this session's file only. The session id is
@@ -351,6 +353,14 @@ dependency.
   leaves Claude Code's status line calling a missing program (it shows
   nothing). The docs say to run `usage off` first (task 3.5); `usage
   status` from a new place names the missing path.
+- **Same-second readings on BusyBox** (Codex check, report 190). The
+  sensor stores a reading's `at` in whole seconds, and BusyBox ash's
+  `test -nt` compares whole seconds. When two Claude Code sessions save a
+  reading in the same second, both files are printed with the same `at`,
+  and the phone keeps the first in glob order: it can show the slightly
+  older plan limits until the next status-line draw. Closing it needs a
+  finer `at`, a change to the stored format, left to the owner. Dash and
+  bash compare finer and print the newer file alone. Known limit.
 - **Clock skew.** Ages and resets are judged by the phone's clock against
   the desk's and Codex's timestamps. Minutes of skew move "As of" by
   minutes; acceptable.
