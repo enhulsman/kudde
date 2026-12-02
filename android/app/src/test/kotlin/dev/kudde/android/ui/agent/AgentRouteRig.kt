@@ -298,6 +298,7 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
         found = ChatFound.FOUND, answered = true, agent = "claude", title = "", version = "", status = "idle",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false,
         rows = emptyList(), gaugeUsed = null, gaugeWindow = null, gaugePercent = null,
+        limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false,
         queued = emptyList(), timings = "",
     )
     private val signal = io.signal()
@@ -309,6 +310,7 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     override fun leave() = io.call { signal.release() }
     override fun image(key: String): ByteArray? = null
     override fun enterAgain() = false
+    override fun setUsageOpen(open: Boolean) {}
     override fun send(text: String): ChatSent = ChatSent.Typed
     override fun sendWithImages(text: String, images: List<ChatUpload>): ChatSent = ChatSent.Typed
     override fun answerQuestion(id: String, step: UInt, choice: ChatChoice): ChatAnswer = io.call { ChatAnswer.Done }

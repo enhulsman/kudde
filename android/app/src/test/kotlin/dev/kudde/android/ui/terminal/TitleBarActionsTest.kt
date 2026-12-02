@@ -139,7 +139,7 @@ class TitleBarActionsTest {
     private val poll = ChatPoll(
         found = ChatFound.FOUND, answered = true, agent = "claude", title = "Upload retry fix", version = "2.1.325", status = "idle",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false, rows = emptyList(),
-        gaugeUsed = 283_000u, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "",
+        gaugeUsed = 283_000u, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "",
     )
 
     private fun show(content: @Composable (AgentKey) -> Unit) {
