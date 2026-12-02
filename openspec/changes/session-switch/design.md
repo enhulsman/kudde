@@ -1,0 +1,37 @@
+## Context
+
+The chat locates an agent's live log through a desk probe (`kudde-chat`
+`locate.rs`): Claude Code's `~/.claude/sessions/<pid>.json` names the
+session, whose log is `~/.claude/projects/<folder>/<id>.jsonl`; Codex's open
+rollout is found through its process. When the session in front changes,
+the chat looks the log up again and shows the new conversation. Sends go
+through herdr-core's guarded `terminal.send`.
+
+## Decisions
+
+### D1. Listing on the desk, bounded
+
+One exec call, with the folder of the current log as its argument, lists
+the newest 20 session files by modification time and prints, per file, the
+id, the time, a title record if present, and the first user message cut
+to 200 bytes. No file is read past its first 64 KiB, except title records,
+found by a bounded scan of the file's last 64 KiB. The phone parses this as
+untrusted text, like every other desk call.
+
+### D2. Resume by the agent's own command
+
+The phone sends `/resume <id>` and Enter through the chat's existing send,
+with its status guard (idle), so a turn that started meanwhile refuses it.
+The phone never edits the session file or starts a process.
+
+### D3. Codex
+
+Codex rollouts record their folder in the first record. The listing reads
+it to keep the same-folder rule. If `/resume <id>` is not taken inline by
+Codex (task 1.2), Codex has no switch in this change.
+
+## Risks
+
+- A session id the agent no longer knows (deleted between list and pick):
+  the agent shows its own error; the chat stays on the current session.
+- Large project folders: bounded by D1 (20 files, fixed read sizes).
