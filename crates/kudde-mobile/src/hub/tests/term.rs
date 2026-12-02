@@ -1078,19 +1078,29 @@ fn gated_connection_with_rejection(
 
 /// russh's `ChannelTx` with its session queue full (review 139): a frame is
 /// parked before there is room and goes out on the next poll whatever that
-/// poll is given. `full` holds every write; `room` wakes the writer.
+/// poll is given. `full` holds every write; `full_at_enter` lets frames
+/// through until one carrying an Enter, which fills the queue; `room` wakes
+/// the writer.
+#[derive(Default)]
+struct QueueState {
+    full: bool,
+    full_at_enter: bool,
+    waker: Option<std::task::Waker>,
+}
+
 #[derive(Clone, Default)]
-struct SendQueue(Arc<Mutex<(bool, Option<std::task::Waker>)>>);
+struct SendQueue(Arc<Mutex<QueueState>>);
 
 impl SendQueue {
-    fn full(&self) {
-        self.0.lock().unwrap().0 = true;
+    fn full_at_enter(&self) {
+        self.0.lock().unwrap().full_at_enter = true;
     }
     fn room(&self) {
         let waker = {
             let mut q = self.0.lock().unwrap();
-            q.0 = false;
-            q.1.take()
+            q.full = false;
+            q.full_at_enter = false;
+            q.waker.take()
         };
         if let Some(w) = waker {
             w.wake();
@@ -1114,8 +1124,14 @@ impl tokio::io::AsyncWrite for ParkingWriter {
         let parked = this.parked.get_or_insert_with(|| bytes.to_vec()).clone();
         {
             let mut q = this.queue.0.lock().unwrap();
-            if q.0 {
-                q.1 = Some(cx.waker().clone());
+            let enter = parked.len() == wire::HEADER + 1
+                && parked[4] == wire::DATA
+                && parked.ends_with(b"\r");
+            if q.full_at_enter && enter {
+                q.full = true;
+            }
+            if q.full {
+                q.waker = Some(cx.waker().clone());
                 return std::task::Poll::Pending;
             }
         }
@@ -1171,6 +1187,13 @@ fn parking_connection(rig: &Rig, epoch: u64) -> (Core, SendQueue) {
         },
         queue,
     )
+}
+
+/// `step` finishes within 30 s of test time, or the test says which step hung.
+async fn within<T>(step: &str, fut: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), fut)
+        .await
+        .unwrap_or_else(|_| panic!("{step}: still waiting after 30 s"))
 }
 
 /// The terminal task got past a write: it left Typing (the link ended) or
@@ -1440,14 +1463,24 @@ async fn arrows_repeat_is_bounded_and_cancelled_before_handoff() {
 // Review 139 (high and medium): a key parked by a full transport and then
 // cancelled (its tap expired, the view closed) must never reach the core, and
 // the terminal must not stay waiting on the write while output keeps coming.
+// Review 145: the parked key is the final Enter after a delivered character,
+// and after expiry the phone reconnects and types without the stale Enter.
+// The fixture's sizes channel is closed from the start: the reconnected
+// terminal must still go idle (it spun on the closed channel, so test time
+// stood still and the final drain never ended).
 #[tokio::test(start_paused = true)]
 async fn a_parked_key_cancelled_by_expiry_or_close_never_goes_out_and_frees_the_terminal() {
     for case in ["expiry", "close"] {
         let rig = rig(&format!("parked-{case}"));
         let (mut core, queue) = parking_connection(&rig, 1);
         let (view, mut screen) = typing_plain(&rig, &mut core, 5).await;
-        queue.full();
+        queue.full_at_enter();
         view.type_plain("x".into(), true);
+        assert_eq!(
+            within("x", core.typed(5)).await,
+            b"x",
+            "{case}: the character goes out"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
         core.send(5, wire::DATA, b"output keeps coming").await;
         match case {
@@ -1455,17 +1488,40 @@ async fn a_parked_key_cancelled_by_expiry_or_close_never_goes_out_and_frees_the_
             _ => view.close(),
         }
         assert!(
-            released(&mut screen).await,
-            "{case}: the terminal still waits on the parked write; saw {:?}",
+            within("released", released(&mut screen)).await,
+            "{case}: the terminal still waits on the parked Enter; saw {:?}",
             screen.states
         );
         queue.room();
-        let (frames, _) = frames_until_quiet(&mut core).await;
+        let (frames, closed) = within("drain", frames_until_quiet(&mut core)).await;
         assert!(
             !frames
                 .iter()
                 .any(|f| f.channel == 5 && f.kind == wire::DATA),
-            "{case}: the cancelled key reached the core: {frames:?}"
+            "{case}: the cancelled Enter reached the core: {frames:?}"
         );
+        assert!(
+            closed,
+            "{case}: an offered key that was cancelled ends the link"
+        );
+        if case == "expiry" {
+            let (mut replacement, _queue) = parking_connection(&rig, 2);
+            within("reattach", replacement.attach(6, PHONE)).await;
+            within(
+                "typing again",
+                screen.until_state(|s| s.phase == TermPhase::Typing),
+            )
+            .await;
+            view.type_plain("ok".into(), false);
+            assert_eq!(within("o", replacement.typed(6)).await, b"o");
+            assert_eq!(within("k", replacement.typed(6)).await, b"k");
+            let (frames, _) = within("drain again", frames_until_quiet(&mut replacement)).await;
+            assert!(
+                !frames
+                    .iter()
+                    .any(|f| f.kind == wire::DATA && f.payload.contains(&b'\r')),
+                "the stale Enter turned up after the reconnect: {frames:?}"
+            );
+        }
     }
 }

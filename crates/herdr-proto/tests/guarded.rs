@@ -4,6 +4,10 @@
 //! Pending, and its next `poll_write` sends the parked frame whatever buffer
 //! it is given. A write cancelled after that point must never reach the core,
 //! inside the next frame or on its own: the connection ends instead.
+//!
+//! Review 145: a frame the transport took only part of (its send window had
+//! one byte left) ends the link when cancelled before the rest goes, and a
+//! guarded key still queued behind a stalled ordinary write is withdrawn.
 
 use herdr_proto::rpc::Client;
 use herdr_proto::viewer::{Mode, Viewer};
@@ -20,18 +24,32 @@ const PHONE: (u16, u16) = (60, 30);
 const DESK: (u16, u16) = (180, 50);
 
 /// The send queue: closed holds every write, opening wakes the writer.
+/// `window` is the SSH send window: with Some(n) the transport takes at most
+/// n more bytes, then holds every write without parking (russh checks the
+/// window before copying).
+#[derive(Default)]
+struct QueueState {
+    full: bool,
+    window: Option<usize>,
+    waker: Option<Waker>,
+}
+
 #[derive(Clone, Default)]
-struct Queue(Arc<Mutex<(bool, Option<Waker>)>>);
+struct Queue(Arc<Mutex<QueueState>>);
 
 impl Queue {
     fn full(&self) {
-        self.0.lock().unwrap().0 = true;
+        self.0.lock().unwrap().full = true;
+    }
+    fn window(&self, bytes: usize) {
+        self.0.lock().unwrap().window = Some(bytes);
     }
     fn room(&self) {
         let w = {
             let mut q = self.0.lock().unwrap();
-            q.0 = false;
-            q.1.take()
+            q.full = false;
+            q.window = None;
+            q.waker.take()
         };
         if let Some(w) = w {
             w.wake();
@@ -54,11 +72,25 @@ impl AsyncWrite for Parking {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let this = &mut *self;
+        {
+            let mut q = this.queue.0.lock().unwrap();
+            if let Some(window) = q.window {
+                if window == 0 {
+                    q.waker = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
+                let n = window.min(buf.len());
+                drop(q);
+                let n = std::task::ready!(Pin::new(&mut this.inner).poll_write(cx, &buf[..n]))?;
+                *this.queue.0.lock().unwrap().window.as_mut().unwrap() -= n;
+                return Poll::Ready(Ok(n));
+            }
+        }
         let parked = this.parked.get_or_insert_with(|| buf.to_vec()).clone();
         {
             let mut q = this.queue.0.lock().unwrap();
-            if q.0 {
-                q.1 = Some(cx.waker().clone());
+            if q.full {
+                q.waker = Some(cx.waker().clone());
                 return Poll::Pending;
             }
         }
@@ -84,14 +116,28 @@ struct FakeCore {
     w: WriteHalf<DuplexStream>,
 }
 
+/// What the core read next.
+enum Read {
+    Frame(Frame),
+    /// The phone closed the connection between frames.
+    Eof,
+    /// The stream broke off inside a frame, or the bytes are no frame.
+    Broken(std::io::Error),
+}
+
 impl FakeCore {
-    /// The next frame, or None once the phone closed the connection.
-    async fn frame(&mut self) -> Option<Frame> {
-        wire::read_frame(&mut self.r).await.ok().flatten()
+    async fn frame(&mut self) -> Read {
+        match wire::read_frame(&mut self.r).await {
+            Ok(Some(f)) => Read::Frame(f),
+            Ok(None) => Read::Eof,
+            Err(e) => Read::Broken(e),
+        }
     }
     async fn next(&mut self) -> Frame {
         loop {
-            let f = self.frame().await.expect("the phone closed the connection");
+            let Read::Frame(f) = self.frame().await else {
+                panic!("the phone closed the connection");
+            };
             if f.kind != wire::CREDIT {
                 return f;
             }
@@ -119,14 +165,25 @@ impl FakeCore {
         .await;
     }
     /// Every frame until the phone closes the connection or `quiet` passes
-    /// without one.
+    /// without one. A frame broken off or garbled fails the test: the
+    /// connection must end between frames.
     async fn drain(&mut self, quiet: Duration) -> (Vec<Frame>, bool) {
+        let (seen, end) = self.drain_any(quiet).await;
+        if let Some(Err(e)) = &end {
+            panic!("the connection ended inside a frame ({e}) after {seen:?}");
+        }
+        (seen, end.is_some())
+    }
+    /// Like [`drain`], but a connection cut inside a frame is allowed: None
+    /// when still open, Some(Ok) on a clean end, Some(Err) on a cut one.
+    async fn drain_any(&mut self, quiet: Duration) -> (Vec<Frame>, Option<std::io::Result<()>>) {
         let mut seen = vec![];
         loop {
             match tokio::time::timeout(quiet, self.frame()).await {
-                Ok(Some(f)) => seen.push(f),
-                Ok(None) => return (seen, true),
-                Err(_) => return (seen, false),
+                Ok(Read::Frame(f)) => seen.push(f),
+                Ok(Read::Eof) => return (seen, Some(Ok(()))),
+                Ok(Read::Broken(e)) => return (seen, Some(Err(e))),
+                Err(_) => return (seen, None),
             }
         }
     }
@@ -195,6 +252,20 @@ fn sent_on(frames: &[Frame], channel: u32, bytes: &[u8]) -> bool {
         .any(|f| f.channel == channel && f.kind == wire::DATA && f.payload == bytes)
 }
 
+/// The DATA frames in order, keys by their bytes and calls by method name.
+fn data(frames: &[Frame]) -> Vec<String> {
+    frames
+        .iter()
+        .filter(|f| f.kind == wire::DATA)
+        .map(|f| match f.channel {
+            0 => serde_json::from_slice::<Value>(&f.payload)
+                .map(|v| v["method"].as_str().unwrap_or("reply").to_string())
+                .unwrap_or_else(|_| "garbled".into()),
+            c => format!("{c}:{:?}", String::from_utf8_lossy(&f.payload)),
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn a_cancelled_enter_parked_by_the_transport_never_reaches_the_core() {
     for bytes in [b"\r".as_slice(), b"\x1b[A".as_slice()] {
@@ -246,13 +317,8 @@ async fn a_write_the_transport_holds_still_goes_out_whole_when_not_cancelled() {
     let call = tokio::spawn(async move { c.call("test.marker", json!({})).await });
     let (frames, closed) = core.drain(Duration::from_millis(300)).await;
     assert!(!closed, "{frames:?}");
-    // The Enter went out on its own before; the marker follows whole.
-    assert!(
-        frames
-            .iter()
-            .any(|f| f.channel == 0 && f.kind == wire::DATA),
-        "{frames:?}"
-    );
+    // The Enter went out on its own, whole, then the marker.
+    assert_eq!(data(&frames), ["9:\"\\r\"", "test.marker"], "{frames:?}");
     drop(call);
 }
 
@@ -275,4 +341,77 @@ async fn a_cancelled_write_is_released_while_the_transport_stays_blocked() {
     queue.room();
     let (frames, _) = core.drain(Duration::from_millis(300)).await;
     assert!(!sent_on(&frames, 9, b"\r"), "{frames:?}");
+}
+
+#[tokio::test]
+async fn a_key_cancelled_after_part_of_its_frame_went_out_ends_the_link() {
+    // Review 145 (medium): with one byte of send window left the transport
+    // takes the first byte; the rest was written without a recheck, so a
+    // cancelled key held the terminal task as long as the window stayed shut.
+    let (client, mut core, queue) = connect();
+    let viewer = Arc::new(typing(&client, &mut core).await);
+    queue.window(1);
+    let current = Arc::new(AtomicBool::new(true));
+    let flag = current.clone();
+    let v = viewer.clone();
+    let write = tokio::spawn(async move {
+        v.write_current(b"\x1b[A", move || flag.load(Ordering::SeqCst))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !write.is_finished(),
+        "the window holds the rest of the frame"
+    );
+    current.store(false, Ordering::SeqCst);
+    core.send(9, wire::DATA, b"output keeps coming").await;
+    let done = tokio::time::timeout(Duration::from_secs(1), write).await;
+    assert_eq!(
+        done.ok().map(Result::unwrap),
+        Some(false),
+        "released, not sent"
+    );
+    assert!(
+        client.is_ended(),
+        "a started frame cannot be skipped: the link ends"
+    );
+    queue.room();
+    let (frames, _) = core.drain_any(Duration::from_millis(300)).await;
+    assert!(!sent_on(&frames, 9, b"\x1b[A"), "{frames:?}");
+}
+
+#[tokio::test]
+async fn a_key_queued_behind_a_stalled_write_is_withdrawn_when_cancelled() {
+    // Review 145 (medium): an ordinary frame the transport holds kept a
+    // guarded key queued behind it, and its caller waiting, past cancellation.
+    let (client, mut core, queue) = connect();
+    let viewer = Arc::new(typing(&client, &mut core).await);
+    queue.full();
+    let c = client.clone();
+    let blocker = tokio::spawn(async move { c.call("test.blocker", json!({})).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let current = Arc::new(AtomicBool::new(true));
+    let flag = current.clone();
+    let v = viewer.clone();
+    let write = tokio::spawn(async move {
+        v.write_current(b"\r", move || flag.load(Ordering::SeqCst))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!write.is_finished(), "queued behind the held frame");
+    current.store(false, Ordering::SeqCst);
+    let done = tokio::time::timeout(Duration::from_secs(1), write).await;
+    assert_eq!(
+        done.ok().map(Result::unwrap),
+        Some(false),
+        "released, not sent"
+    );
+    // Never offered to the transport, so the link lives on without the key.
+    queue.room();
+    let c = client.clone();
+    let marker = tokio::spawn(async move { c.call("test.marker", json!({})).await });
+    let (frames, closed) = core.drain(Duration::from_millis(300)).await;
+    assert!(!closed, "{frames:?}");
+    assert_eq!(data(&frames), ["test.blocker", "test.marker"], "{frames:?}");
+    drop((blocker, marker));
 }

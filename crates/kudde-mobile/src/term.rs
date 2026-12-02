@@ -571,6 +571,9 @@ impl Task {
         let mut sizes = conn.sizes.clone();
         // Look at the current size once at the start, whatever was marked seen.
         sizes.mark_changed();
+        // A closed sizes channel answers changed() at once, forever: stop
+        // watching it then, or this loop never goes idle.
+        let mut sizes_open = true;
         let mut dirty = false;
         let mut next_frame = Instant::now();
         loop {
@@ -604,8 +607,9 @@ impl Task {
                         return Over::Lost;
                     }
                 }
-                changed = sizes.changed() => {
+                changed = sizes.changed(), if sizes_open => {
                     if changed.is_err() {
+                        sizes_open = false;
                         continue;
                     }
                     let size = sizes.borrow_and_update().get(self.address.as_ref()).copied();
