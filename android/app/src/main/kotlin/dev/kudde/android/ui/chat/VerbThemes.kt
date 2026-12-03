@@ -4,9 +4,9 @@ package dev.kudde.android.ui.chat
 // line's words are a phone setting"). Every text of the change sits in this
 // file, so a reworded text is one edit here.
 //
-// TEXT PENDING: the theme names, every word but Herd's, and the row and dialog
-// texts below are not yet approved by the owner (verb-themes proposal,
-// "Texts"). Herd's words are today's, unchanged.
+// The theme names, every word and the row and dialog texts below are
+// approved word for word (Ezra, 3 December). Herd's words are today's,
+// unchanged.
 
 /** A set of words for the working line, kept by [stored], a fixed name independent of the Kotlin name. */
 enum class VerbTheme(val stored: String) {
@@ -24,7 +24,7 @@ enum class VerbTheme(val stored: String) {
     }
 }
 
-/** The texts of the "Working line" row and its dialog (TEXT PENDING). */
+/** The texts of the "Working line" row and its dialog. */
 object WorkingLineTexts {
     const val ROW = "Working line"
     const val DIALOG_TITLE = "Working line"
