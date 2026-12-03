@@ -1,6 +1,6 @@
 ## 1. Owner
 
-- [ ] 1.1 Owner answers the three picks (base order, per-commit diffs, newest 50 below the list) and approves the texts.
+- [x] 1.1 Owner answers the three picks (base order, per-commit diffs, newest 50 below the list) and approves the texts. (3 December: all three as proposed; the eight texts approved as written, with "Committed changes do not show here." dropped when the section shows; read-only git calls only, never a fetch.)
 
 ## 2. Tests first, from the scenarios
 
