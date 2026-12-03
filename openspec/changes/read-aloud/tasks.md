@@ -2,7 +2,7 @@
 
 - [x] 1.1 Owner answers the three picks (mode in the menu, code summarised, keyboard dictation) and approves the texts (2026-12-03 16:13; tables are read out instead of summarised).
 - [x] 1.1a Owner answers the revision: table reading, voice language, the text "Table, <n> rows". (2026-12-03 16:40, "Approve #29 as revised".)
-- [ ] 1.2 Probe on the test phone: with a chat open and the screen locked, do new answers still reach the chat? Record; it decides whether the mode speaks with the screen off.
+- [x] 1.2 Probe on the test phone: with a chat open and the screen locked, do new answers still reach the chat? Record; it decides whether the mode speaks with the screen off. (3 December 17:26-17:28, the #45 debug build, a throwaway Claude Code agent.) No: about 6 s after the screen locked, the phone's connection to the desk closed (no established connection until the unlock); an answer written 16 s after the lock was not read while locked and showed at once after the unlock. So the mode speaks only while the screen is on, as the proposal says; speaking with the screen off would need the chat to stay connected while locked, a separate change.
 
 ## 2. Tests first, from the scenarios
 
