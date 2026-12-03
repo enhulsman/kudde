@@ -54,15 +54,25 @@ n=$((e - o))
 if [ "$n" -le 0 ]; then echo "from $o"; echo "next $o"; exit 0; fi
 HC_TAIL_F=$f; export HC_TAIL_F
 tail -c +$((o + 1)) "$f" | head -c "$n" | LC_ALL=C awk -v start="$o" -v skip="$skip" -v total="$n" -v size="$s" -v nl="$nl" -v max="$max" -v omax=8000000 '
-# Recognize only the canonical key order at byte zero, within 200 bytes.
+# Recognize only the canonical key order at byte zero, within 400 bytes.
 # Any deviation costs bytes instead of losing a potentially relevant record.
+# 0 keep, 1 drop, 2 token count, 3 call output reduced to its call_id.
 function codex(h,   p) {
   if (!match(h, /^\{"timestamp":"[^"\\]*","ordinal":(0|[1-9][0-9]*),"type":/)) return 0
   p=substr(h,RLENGTH+1)
   if (p ~ /^"(world_state|token_usage_record)","payload":\{/) return 1
-  if (p ~ /^"response_item","payload":\{"type":"(message|reasoning|additional_tools|function_call|function_call_output|configuration_update)"[,}]/) return 1
+  if (p ~ /^"response_item","payload":\{"type":"(message|reasoning|additional_tools|configuration_update)"[,}]/) return 1
+  # A question call (codex-questions D1) crosses whole; any other named call is dropped.
+  if (p ~ /^"response_item","payload":\{"type":"function_call",("status":"[^"\\]*",)?("id":"[^"\\]*",)?"name":"request_user_input"[,}]/) return 0
+  if (p ~ /^"response_item","payload":\{"type":"function_call",("status":"[^"\\]*",)?("id":"[^"\\]*",)?"name":"[^"\\]*"[,}]/) return 1
+  if (p ~ /^"response_item","payload":\{"type":"function_call_output",("id":"[^"\\]*",)?"call_id":"[^"\\]*"[,}]/) return 3
   if (p ~ /^"event_msg","payload":\{"type":"token_count"[,}]/) return 2
   return 0
+}
+# The output of a call, without its text: only whether a question was answered matters.
+function outhead(h) {
+  match(h, /"call_id":"[^"\\]*"/)
+  return "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\"," substr(h, RSTART, RLENGTH) "}}"
 }
 function hidden(h) {
   return index(h, "{\"type\":\"api-request") == 1 || codex(h) == 1
@@ -109,23 +119,26 @@ BEGIN { from = -1 }
 {
   len = length($0) + 1
   at = start + used
-  if (used + len > total) { full = 1; cut = (skip && NR == 1); hd = substr($0, 1, 200); exit }
+  if (used + len > total) { full = 1; cut = (skip && NR == 1); hd = substr($0, 1, 400); exit }
   used += len
   if (skip && NR == 1) next
   if (from < 0) from = at
-  hd = substr($0, 1, 200)
+  hd = substr($0, 1, 400)
   if (hidden(hd)) next
   kind = codex(hd)
-  # Raw log references have no provenance, including escaped keys and values.
-  line = (index($0, "image_url") || index($0, "\\u")) ? scrub($0) : $0
-  out = ""; k = 0
-  while (match(line, /"(data|base64)":"[A-Za-z0-9+\/=]+"|"image_url":"data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+\/=]+"/)) {
-    key = substr(line, RSTART + 1, 9) == "image_url" ? "image_url" : (substr(line, RSTART + 1, 4) == "data" ? "data" : "base64")
-    if (RLENGTH > 300 || key == "image_url") out = out substr(line, 1, RSTART - 1) "\"" key "\":\"@" at ":" k "\""
-    else out = out substr(line, 1, RSTART + RLENGTH - 1)
-    line = substr(line, RSTART + RLENGTH); k++
+  if (kind == 3) p = at " " outhead(hd)
+  else {
+    # Raw log references have no provenance, including escaped keys and values.
+    line = (index($0, "image_url") || index($0, "\\u")) ? scrub($0) : $0
+    out = ""; k = 0
+    while (match(line, /"(data|base64)":"[A-Za-z0-9+\/=]+"|"image_url":"data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+\/=]+"/)) {
+      key = substr(line, RSTART + 1, 9) == "image_url" ? "image_url" : (substr(line, RSTART + 1, 4) == "data" ? "data" : "base64")
+      if (RLENGTH > 300 || key == "image_url") out = out substr(line, 1, RSTART - 1) "\"" key "\":\"@" at ":" k "\""
+      else out = out substr(line, 1, RSTART + RLENGTH - 1)
+      line = substr(line, RSTART + RLENGTH); k++
+    }
+    p = at " " out line
   }
-  p = at " " out line
   # Reserve the pending count inside the same output budget.
   # What is printed stays under what exec keeps: offsets make it longer than what was read.
   if (outb - (kind == 2 ? tcb : 0) + length(p) + 1 > omax) {
@@ -148,7 +161,8 @@ END {
     done = (at + whole < size) || (at + whole == size && nl)
     if (done && cut) used += whole
     else if (done && whole > max) {
-      if (!hidden(hd)) print "skip " at " " whole
+      if (codex(hd) == 3) print at " " outhead(hd)
+      else if (!hidden(hd)) print "skip " at " " whole
       if (from < 0) from = at
       used += whole
     }
@@ -209,6 +223,23 @@ pub fn parse_chunk(out: &str) -> Option<Chunk> {
                                 }
                             }
                         }).to_string());
+                    }
+                    // Codex questions (codex-questions D1): the call whole,
+                    // its output only as the call it answers.
+                    "response_item"
+                        if p["type"] == "function_call"
+                            && p["name"] == crate::codex_question::TOOL => {}
+                    "response_item" if p["type"] == "function_call_output" => {
+                        header = Some(
+                            serde_json::json!({
+                                "type": "response_item",
+                                "payload": {
+                                    "type": "function_call_output",
+                                    "call_id": p["call_id"]
+                                }
+                            })
+                            .to_string(),
+                        );
                     }
                     "response_item" if p["type"] != "custom_tool_call_output" => continue,
                     "world_state" | "token_usage_record" => continue,

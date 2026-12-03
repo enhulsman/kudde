@@ -40,12 +40,15 @@ fn wire_drops_only_known_prefixes_and_keeps_last_count() {
         "message",
         "reasoning",
         "additional_tools",
-        "function_call",
-        "function_call_output",
         "configuration_update",
     ] {
         dropped.push(row("response_item", &format!("{{\"type\":\"{kind}\"}}")));
     }
+    // A named call other than a question (codex-questions D1).
+    dropped.push(row(
+        "response_item",
+        "{\"type\":\"function_call\",\"status\":\"completed\",\"id\":\"fc_1\",\"name\":\"exec_command\",\"arguments\":\"{}\"}",
+    ));
     dropped.extend([
         row("world_state", "{}"),
         row("token_usage_record", "{}"),
@@ -157,5 +160,126 @@ fn wire_mixed_count_formats_keep_the_latest_by_file_offset() {
     assert!(
         !records(&out).contains(&first.trim_end()),
         "earlier canonical count crossed wire"
+    );
+}
+
+// ---- Codex questions (codex-questions D1, #113): the rollout's real layout
+// puts the call's name and the output's call_id past byte 200.
+
+const ASK_ID: &str = "call_3e5ac8ec69f04154967e8b49d0149d0c";
+const ASK_ARGS: &str = r#"{"questions":[{"header":"Colour","id":"colour","question":"Which colour?","options":[{"label":"Red","description":""},{"label":"Blue","description":""}]}]}"#;
+
+fn real_call(ordinal: u32, name: &str, call_id: &str, args: &str) -> String {
+    format!(
+        "{{\"timestamp\":\"2026-12-02T23:09:21.901Z\",\"ordinal\":{ordinal},\"type\":\"response_item\",\"payload\":{{\"type\":\"function_call\",\"status\":\"completed\",\"id\":\"fc_0c8e0e9889dea87b016b10a52109c087d292963853cd8edce2\",\"name\":\"{name}\",\"arguments\":{},\"call_id\":\"{call_id}\"}}}}\n",
+        serde_json::to_string(args).unwrap()
+    )
+}
+
+fn real_output(ordinal: u32, call_id: &str, output: &str) -> String {
+    format!(
+        "{{\"timestamp\":\"2026-12-02T23:09:32.985Z\",\"ordinal\":{ordinal},\"type\":\"response_item\",\"payload\":{{\"type\":\"function_call_output\",\"id\":\"fco_01a23905-37b9-71e0-bc4a-9bcb0fb05115\",\"call_id\":\"{call_id}\",\"output\":{}}}}}\n",
+        serde_json::to_string(output).unwrap()
+    )
+}
+
+#[test]
+fn wire_keeps_a_question_call_whole_and_drops_other_calls() {
+    let ask = real_call(24, "request_user_input", ASK_ID, ASK_ARGS);
+    assert!(
+        ask.find("request_user_input\"").unwrap() + 19 > 200,
+        "the probe layout is what makes this hard"
+    );
+    let exec = real_call(25, "exec_command", "call_other", r#"{"cmd":"ls"}"#);
+    let out = wire("ask", &(ask.clone() + &exec));
+    assert!(
+        records(&out).contains(&ask.trim_end()),
+        "question call lost"
+    );
+    assert!(
+        !out.contains("exec_command"),
+        "an ordinary call crossed the wire"
+    );
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.offsets, vec![0]);
+    let mut parser = Parser::new(Agent::Codex);
+    parser.feed_lines(&chunk.text, &chunk.offsets);
+    let asked = parser.question().expect("the open question");
+    assert_eq!(asked.id, ASK_ID);
+    assert_eq!(asked.state, kudde_chat::question::State::Pending);
+}
+
+#[test]
+fn wire_reduces_a_call_output_to_its_call_id() {
+    let secret = "answer text that never crosses the wire";
+    let ask = real_call(24, "request_user_input", ASK_ID, ASK_ARGS);
+    let done = real_output(27, ASK_ID, &format!("{{\"answers\":\"{secret}\"}}"));
+    assert!(done.find(ASK_ID).unwrap() + ASK_ID.len() > 200);
+    let out = wire("output", &(ask.clone() + &done));
+    assert!(!out.contains(secret), "output text crossed the wire");
+    assert!(out.contains(&format!("\"call_id\":\"{ASK_ID}\"")));
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.offsets, vec![0, ask.len() as u64]);
+    assert!(!chunk.text.contains(secret));
+    let mut parser = Parser::new(Agent::Codex);
+    parser.feed_lines(&chunk.text, &chunk.offsets);
+    assert!(
+        parser
+            .question()
+            .is_none_or(|a| a.state == kudde_chat::question::State::Answered),
+        "the output did not close the question"
+    );
+}
+
+#[test]
+fn wire_output_in_a_later_read_closes_an_earlier_call() {
+    let ask = real_call(24, "request_user_input", ASK_ID, ASK_ARGS);
+    let other = real_output(26, "call_other", "{}");
+    let done = real_output(27, ASK_ID, "{}");
+    let mut parser = Parser::new(Agent::Codex);
+    for (name, text) in [("first", ask.clone()), ("second", other + &done)] {
+        let chunk = tail::parse_chunk(&wire(name, &text)).unwrap();
+        parser.feed_lines(&chunk.text, &chunk.offsets);
+        if name == "first" {
+            assert!(parser.question().is_some());
+        }
+    }
+    assert!(
+        parser
+            .question()
+            .is_none_or(|a| a.state == kudde_chat::question::State::Answered)
+    );
+}
+
+#[test]
+fn wire_oversized_call_output_still_carries_its_call_id() {
+    let done = real_output(27, ASK_ID, &"x".repeat(tail::READ_MAX as usize));
+    let out = wire("big-output", &done);
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.next, done.len() as u64);
+    assert!(chunk.skipped.is_none(), "a reduced output needs no barrier");
+    assert!(chunk.text.contains(ASK_ID), "{out}");
+    assert!(!chunk.text.contains("xxxx"));
+}
+
+#[test]
+fn parse_chunk_reduces_noncanonical_outputs_and_keeps_question_calls() {
+    // Deviations pass the shell whole; the structural pass does the same work.
+    let ask = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"request_user_input\",\"arguments\":\"{}\",\"call_id\":\"c1\"}}";
+    let exec = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"exec_command\",\"arguments\":\"{}\",\"call_id\":\"c2\"}}";
+    let done = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"private\"}}";
+    let out = format!("size 300\n0 {ask}\n100 {exec}\n200 {done}\nfrom 0\nnext 300\n");
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.offsets, vec![0, 200]);
+    let lines: Vec<serde_json::Value> = chunk
+        .text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["payload"]["name"], "request_user_input");
+    assert_eq!(
+        lines[1],
+        serde_json::json!({"type": "response_item",
+            "payload": {"type": "function_call_output", "call_id": "c1"}})
     );
 }
