@@ -1,0 +1,397 @@
+package dev.kudde.android.ui.chat
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uniffi.kudde_mobile.ChatRow
+
+// read-aloud tasks 2.1a and 2.2 (the mode's own rules); design D1, D3, D4;
+// chat-view spec, "Answers can be read aloud". The speaker is a fake and
+// detection runs inline.
+class ReadAloudTest {
+    private fun row(key: String, text: String, kind: String = "said") = ChatRow(key, kind, text, "", emptyList(), emptyList())
+
+    private class Rig(
+        val speaker: FakeSpeaker? = FakeSpeaker(),
+        val languages: FakeLanguages = FakeLanguages(),
+    ) {
+        var notes = 0
+        var opened = 0
+        val live = LiveRows()
+        var rows = emptyList<ChatRow>()
+        private var now = 0L
+        val mode = ReadAloud(
+            open = { opened++; speaker },
+            languages = { languages },
+            noVoice = { notes++ },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            detectOn = Dispatchers.Unconfined,
+        )
+
+        /** The chat's first read: history. */
+        fun history(vararg r: ChatRow) {
+            rows = r.toList()
+            live.saw(rows, ++now, live = false)
+            mode.next(rows, live)
+        }
+
+        /** A live poll adds [r]. */
+        fun arrive(vararg r: ChatRow) {
+            rows = rows + r
+            live.saw(rows, ++now, live = true)
+            mode.next(rows, live)
+        }
+
+        fun said() = speaker!!.said.map { it.text }
+        fun voices() = speaker!!.said.map { it.voice }
+    }
+
+    // --- The voice pick (D3) ---
+
+    @Test
+    fun dutchAtAndAboveTheThresholdWithADutchVoice() {
+        assertEquals(Voice.Dutch, pickVoice(0.8f, dutchInstalled = true))
+        assertEquals(Voice.Dutch, pickVoice(0.99f, dutchInstalled = true))
+    }
+
+    @Test
+    fun dutchBelowTheThresholdIsEnglish() {
+        assertEquals(Voice.English, pickVoice(0.79f, dutchInstalled = true))
+        assertEquals(Voice.English, pickVoice(0f, dutchInstalled = true))
+    }
+
+    @Test
+    fun noDutchVoiceIsEnglish() {
+        assertEquals(Voice.English, pickVoice(1f, dutchInstalled = false))
+    }
+
+    /** Scenario "A Dutch answer". */
+    @Test
+    fun aDutchAnswerIsReadInTheDutchVoice() {
+        val text = "Klaar. Twee bestanden aangepast, de tests zijn groen."
+        val rig = Rig(languages = FakeLanguages(mapOf(text to 0.97f)))
+        rig.history(row("1", "Done."))
+        rig.mode.turnOn(rig.rows)
+        rig.arrive(row("2", text))
+        assertEquals(listOf(Voice.English, Voice.Dutch), rig.voices())
+        assertEquals(text, rig.said().last())
+    }
+
+    @Test
+    fun aDutchAnswerJustUnderTheThresholdIsEnglish() {
+        val text = "Klaar, de tests zijn groen."
+        val rig = Rig(languages = FakeLanguages(mapOf(text to 0.79f)))
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", text))
+        assertEquals(listOf(Voice.English), rig.voices())
+    }
+
+    /** Scenario "Too short to tell". */
+    @Test
+    fun tooShortToTellIsEnglish() {
+        val rig = Rig(languages = FakeLanguages(mapOf("Done." to 0.3f)))
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", "Done."))
+        assertEquals(listOf(FakeSpeaker.Said("Done.", Voice.English)), rig.speaker!!.said)
+    }
+
+    /** Scenario "No Dutch voice". */
+    @Test
+    fun noDutchVoiceInstalledReadsADutchAnswerInEnglish() {
+        val text = "Klaar. Twee bestanden aangepast, de tests zijn groen."
+        val rig = Rig(speaker = FakeSpeaker(dutch = false), languages = FakeLanguages(mapOf(text to 0.97f)))
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", text))
+        assertEquals(listOf(Voice.English), rig.voices())
+    }
+
+    @Test
+    fun detectionRunsOnTheSpeechTextNotTheMarkdown() {
+        val rig = Rig()
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", "**Klaar.** Zie [de docs](https://example.org)"))
+        assertEquals(listOf("Klaar. Zie de docs."), rig.languages.asked)
+    }
+
+    @Test
+    fun aQueuedEnglishAnswerBehindADutchOneKeepsItsVoice() {
+        val dutch = "Klaar. Twee bestanden aangepast, de tests zijn groen."
+        val english = "Done. Two files changed, the tests are green."
+        val rig = Rig(languages = FakeLanguages(mapOf(dutch to 0.97f, english to 0.01f)))
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", dutch), row("2", english))
+        assertEquals(listOf(FakeSpeaker.Said(dutch, Voice.Dutch), FakeSpeaker.Said(english, Voice.English)), rig.speaker!!.said)
+        // Both still queued: the Dutch one did not re-voice the English one behind it.
+        assertEquals(2, rig.speaker.queued.size)
+    }
+
+    @Test
+    fun theFixedPhrasesAreReadInTheAnswersVoice() {
+        val text = "Klaar.\n\n```\na\nb\n```"
+        val rig = Rig(languages = FakeLanguages(mapOf("Klaar. Code, 2 lines." to 0.9f)))
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", text))
+        assertEquals(listOf(FakeSpeaker.Said("Klaar. Code, 2 lines.", Voice.Dutch)), rig.speaker!!.said)
+    }
+
+    // --- No engine ---
+
+    @Test
+    fun noEnginePutsTheNoteUpAndTheModeStaysOff() {
+        val rig = Rig(speaker = null)
+        rig.mode.turnOn(listOf(row("1", "Done.")))
+        assertEquals(1, rig.notes)
+        assertFalse(rig.mode.on)
+        assertFalse(rig.mode.speaking)
+    }
+
+    @Test
+    fun noEnglishVoiceIsNoEngine() {
+        val speaker = FakeSpeaker(english = false)
+        val rig = Rig(speaker = speaker)
+        rig.mode.turnOn(listOf(row("1", "Done.")))
+        assertEquals(1, rig.notes)
+        assertFalse(rig.mode.on)
+        assertTrue("the engine is let go", speaker.shutDown)
+        assertEquals(emptyList<FakeSpeaker.Said>(), speaker.said)
+    }
+
+    @Test
+    fun anEngineThatFailsLateTurnsTheModeOff() {
+        val speaker = FakeSpeaker(english = false, startNow = false)
+        val rig = Rig(speaker = speaker)
+        rig.mode.turnOn(listOf(row("1", "Done.")))
+        assertTrue(rig.mode.on)
+        speaker.comeUp()
+        assertEquals(1, rig.notes)
+        assertFalse(rig.mode.on)
+    }
+
+    @Test
+    fun answersWaitForTheEngineAndKeepTheirOrder() {
+        val speaker = FakeSpeaker(startNow = false)
+        val rig = Rig(speaker = speaker)
+        rig.history(row("1", "First."))
+        rig.mode.turnOn(rig.rows)
+        rig.arrive(row("2", "Second."))
+        assertEquals(emptyList<String>(), rig.said())
+        assertTrue("queued speech shows the bar", rig.mode.speaking)
+        speaker.comeUp()
+        assertEquals(listOf("First.", "Second."), rig.said())
+    }
+
+    // --- Which answers, and once (2.2's rules) ---
+
+    /** Scenario "Turning it on". */
+    @Test
+    fun turningItOnReadsTheLastAnswer() {
+        val rig = Rig()
+        rig.history(row("1", "Looking at the job."), row("2", "Fix it?", kind = "user"), row("3", "Done. Two files changed."), row("4", "", kind = "tools"))
+        assertEquals(0, rig.opened)
+        rig.mode.turnOn(rig.rows)
+        assertTrue(rig.mode.on)
+        assertEquals(listOf("Done. Two files changed."), rig.said())
+    }
+
+    @Test
+    fun turningItOnWithNoAnswerReadsNothing() {
+        val rig = Rig()
+        rig.history(row("1", "Hi", kind = "user"))
+        rig.mode.turnOn(rig.rows)
+        assertTrue(rig.mode.on)
+        assertEquals(emptyList<String>(), rig.said())
+        assertFalse(rig.mode.speaking)
+    }
+
+    @Test
+    fun eachNewAnswerIsReadOnce() {
+        val rig = Rig()
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", "First."))
+        rig.mode.next(rig.rows, rig.live)
+        rig.arrive(row("2", "Second."))
+        rig.mode.next(rig.rows, rig.live)
+        assertEquals(listOf("First.", "Second."), rig.said())
+    }
+
+    /** Scenario "Tools and own messages". */
+    @Test
+    fun onlyAnswersAreRead() {
+        val rig = Rig()
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", "Run the tests", kind = "user"), row("2", "", kind = "tools"), row("3", "Thinking it over", kind = "update"),
+            row("4", "Checked the docs", kind = "agent"), row("5", "Conversation compacted", kind = "note"), row("6", "All green."))
+        assertEquals(listOf("All green."), rig.said())
+    }
+
+    @Test
+    fun historyIsNotReadAfterTurningOn() {
+        val rig = Rig()
+        rig.history(row("1", "Old."), row("2", "Last."))
+        rig.mode.turnOn(rig.rows)
+        // A read-back brings older rows: history, not read.
+        val older = listOf(row("0", "Older.")) + rig.rows
+        rig.live.saw(older, 99, live = false)
+        rig.mode.next(older, rig.live)
+        assertEquals(listOf("Last."), rig.said())
+    }
+
+    @Test
+    fun ofTheAnswersBeforeTurningOnOnlyTheLastIsRead() {
+        val rig = Rig()
+        rig.arrive(row("1", "One."), row("2", "Two."))
+        assertEquals(0, rig.opened)
+        rig.mode.turnOn(rig.rows)
+        rig.mode.next(rig.rows, rig.live)
+        rig.arrive(row("3", "After."))
+        assertEquals(listOf("Two.", "After."), rig.said())
+    }
+
+    @Test
+    fun aLongAnswerGoesOutInPiecesUnderTheLimit() {
+        val speaker = FakeSpeaker(maxInput = 60)
+        val rig = Rig(speaker = speaker)
+        rig.mode.turnOn(emptyList())
+        val text = (1..8).joinToString("\n\n") { "Paragraph number $it is here." }
+        rig.arrive(row("1", text))
+        assertTrue(speaker.said.size > 1)
+        speaker.said.forEach { assertTrue(it.text.length <= 60) }
+        assertEquals(speechText(text), rig.said().joinToString(" "))
+    }
+
+    // --- Speaking, Stop, focus, off ---
+
+    @Test
+    fun speakingWhileAnythingIsQueued() {
+        val speaker = FakeSpeaker()
+        val rig = Rig(speaker = speaker)
+        rig.mode.turnOn(emptyList())
+        assertFalse(rig.mode.speaking)
+        rig.arrive(row("1", "First."), row("2", "Second."))
+        assertTrue(rig.mode.speaking)
+        speaker.finish()
+        assertTrue(rig.mode.speaking)
+        speaker.finish()
+        assertFalse(rig.mode.speaking)
+    }
+
+    /** D4: focus for each burst, let go when it ends. */
+    @Test
+    fun focusIsHeldForEachBurst() {
+        val speaker = FakeSpeaker()
+        val rig = Rig(speaker = speaker)
+        rig.mode.turnOn(emptyList())
+        assertFalse(speaker.focused)
+        rig.arrive(row("1", "First."), row("2", "Second."))
+        assertTrue(speaker.focused)
+        assertEquals(1, speaker.focusRequests)
+        speaker.finishAll()
+        assertFalse(speaker.focused)
+        rig.arrive(row("3", "Third."))
+        assertEquals(2, speaker.focusRequests)
+    }
+
+    /** Scenario "Dictating a reply" and the Stop button: the same call. */
+    @Test
+    fun stopEndsSpeechAndKeepsTheModeOn() {
+        val speaker = FakeSpeaker()
+        val rig = Rig(speaker = speaker)
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", "First."), row("2", "Second."))
+        rig.mode.stop()
+        assertEquals(1, speaker.stops)
+        assertFalse(rig.mode.speaking)
+        assertFalse(speaker.focused)
+        assertTrue(rig.mode.on)
+        // Stopped answers are not read again; the next new one is.
+        rig.mode.next(rig.rows, rig.live)
+        rig.arrive(row("3", "Third."))
+        assertEquals(listOf("First.", "Second.", "Third."), rig.said())
+        assertTrue(rig.mode.speaking)
+    }
+
+    @Test
+    fun aDoneAfterStopDoesNotEndTheNextBurst() {
+        var late: (() -> Unit)? = null
+        val speaker = object : Speaker by FakeSpeaker() {
+            var n = 0
+            override fun speak(text: String, voice: Voice, done: () -> Unit) {
+                if (n++ == 0) late = done
+            }
+        }
+        val rig = Rig(speaker = null)
+        val mode = ReadAloud({ speaker }, { FakeLanguages() }, {}, CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined)
+        mode.turnOn(emptyList())
+        rig.arrive(row("1", "First."))
+        mode.next(rig.rows, rig.live)
+        mode.stop()
+        rig.arrive(row("2", "Second."))
+        mode.next(rig.rows, rig.live)
+        assertTrue(mode.speaking)
+        late!!.invoke()
+        assertTrue("the stopped utterance's late callback must not count for the new one", mode.speaking)
+    }
+
+    @Test
+    fun losingFocusStopsAndKeepsTheModeOn() {
+        val speaker = FakeSpeaker()
+        val rig = Rig(speaker = speaker)
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", "First."))
+        speaker.loseFocus()
+        assertEquals(1, speaker.stops)
+        assertFalse(rig.mode.speaking)
+        assertTrue(rig.mode.on)
+    }
+
+    /** Scenario "Leaving the chat": the route turns it off. */
+    @Test
+    fun turningOffStopsAndLetsTheSpeakerGo() {
+        val speaker = FakeSpeaker()
+        val rig = Rig(speaker = speaker)
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", "First."))
+        rig.mode.turnOff()
+        assertFalse(rig.mode.on)
+        assertFalse(rig.mode.speaking)
+        assertTrue(speaker.shutDown)
+        rig.arrive(row("2", "Second."))
+        assertEquals(listOf("First."), rig.said())
+    }
+
+    @Test
+    fun toggleTurnsOnAndOff() {
+        val rig = Rig()
+        rig.history(row("1", "Last."))
+        rig.mode.toggle(rig.rows)
+        assertTrue(rig.mode.on)
+        rig.mode.toggle(rig.rows)
+        assertFalse(rig.mode.on)
+        rig.mode.toggle(rig.rows)
+        assertEquals("a fresh turn-on reads the last answer again", listOf("Last.", "Last."), rig.said())
+        assertEquals(2, rig.opened)
+    }
+
+    @Test
+    fun turningOffWhileTheEngineStartsDropsItsLateAnswer() {
+        val speaker = FakeSpeaker(startNow = false)
+        val rig = Rig(speaker = speaker)
+        rig.history(row("1", "Last."))
+        rig.mode.turnOn(rig.rows)
+        rig.mode.turnOff()
+        speaker.comeUp()
+        assertFalse(rig.mode.on)
+        assertEquals(emptyList<String>(), rig.said())
+    }
+
+    @Test
+    fun anEmptyAnswerIsSkipped() {
+        val rig = Rig()
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", "  "), row("2", "Next."))
+        assertEquals(listOf("Next."), rig.said())
+    }
+}

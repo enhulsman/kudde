@@ -14,6 +14,10 @@ import dev.kudde.android.testing.PopupSafeClock
 import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.agents.AgentsHome
 import dev.kudde.android.ui.chat.ChatStates
+import dev.kudde.android.ui.chat.FakeLanguages
+import dev.kudde.android.ui.chat.FakeSpeaker
+import dev.kudde.android.ui.chat.Languages
+import dev.kudde.android.ui.chat.Speaker
 import dev.kudde.android.ui.chat.ChatViewSetting
 import dev.kudde.android.ui.terminal.ZoomMemory
 import dev.kudde.android.ui.spaces.SpacesFixtures
@@ -301,6 +305,13 @@ class FakeAgentPorts : AgentPorts {
     }
 
     override fun openChat(key: AgentKey): ChatInterface = chat(key)
+
+    /** Read-aloud's speakers, one per turn-on; [speakerEnglish] false is a phone with no English voice. */
+    val speakers = CopyOnWriteArrayList<FakeSpeaker>()
+    @Volatile var speakerEnglish = true
+    @Volatile var dutch: Map<String, Float> = emptyMap()
+    override fun openSpeaker(context: Context): Speaker = FakeSpeaker(english = speakerEnglish).also { speakers += it }
+    override fun languages(context: Context): Languages = FakeLanguages(dutch)
 
     override fun openChanges(key: AgentKey): ChangesInterface {
         changes += key

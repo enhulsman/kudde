@@ -49,8 +49,14 @@ import uniffi.kudde_mobile.ChatUpload
 /** How long the terminal view waits for an event before its next look at the terminal. */
 private const val WATCH_MS = 10_000L
 
-/** One visit to a terminal: its chat in the hub, the state held for it, the switch and the poll lock. */
-class ChatVisit(val key: AgentKey, val chat: ChatInterface?, val state: ChatState, val switch: ChatSwitch) {
+/** One visit to a terminal: its chat in the hub, the state held for it, the switch, the poll lock and read-aloud. */
+class ChatVisit(
+    val key: AgentKey,
+    val chat: ChatInterface?,
+    val state: ChatState,
+    val switch: ChatSwitch,
+    val readAloud: ReadAloud = ReadAloud(open = { null }, languages = { Languages { 0f } }, noVoice = {}),
+) {
     /** poll, watch and older all change what the hub holds: one at a time. */
     val lock = Mutex()
 }
@@ -60,6 +66,8 @@ fun rememberChatVisit(
     app: KuddeApp,
     key: AgentKey,
     openChat: (AgentKey) -> ChatInterface?,
+    openSpeaker: () -> Speaker? = { null },
+    languages: () -> Languages = { Languages { 0f } },
 ): ChatVisit {
     val hub = app.hubHost.hub
     return remember(key, hub) {
@@ -68,7 +76,8 @@ fun rememberChatVisit(
         // What the hub holds is drawn at once; rows read back were dropped on leaving.
         val held = chat?.held()
         state.poll = held
-        ChatVisit(key, chat, state, ChatSwitch(app.chatView.chat, held))
+        val readAloud = ReadAloud(openSpeaker, languages, noVoice = { state.refusal = Refusal(NO_VOICE, terminal = false) }, app.chatScope)
+        ChatVisit(key, chat, state, ChatSwitch(app.chatView.chat, held), readAloud)
     }
 }
 
@@ -95,8 +104,11 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
     val readerOn by rememberUpdatedState(rememberScreenReaderOn())
     val view = LocalView.current
     LaunchedEffect(visit, state.poll?.rows) {
-        val heard = state.poll?.rows?.let { state.announced.next(it, state.live) }.orEmpty()
-        if (readerOn) heard.forEach(view::announceForAccessibility)
+        val rows = state.poll?.rows
+        val heard = rows?.let { state.announced.next(it, state.live) }.orEmpty()
+        rows?.let { visit.readAloud.next(it, state.live) }
+        // Read aloud speaks new answers itself: TalkBack is not handed them as well (D5).
+        if (readerOn && !visit.readAloud.on) heard.forEach(view::announceForAccessibility)
     }
     // The question card: its arrival, a step change and a refusal, each heard once.
     LaunchedEffect(visit, state.poll?.question, state.card.problem, state.card.at) {
@@ -187,6 +199,9 @@ fun ChatRoute(
             },
         )
     }
+    // Leaving the chat ends read-aloud: off when it is opened again (D1).
+    val readAloud = visit.readAloud
+    DisposableEffect(visit) { onDispose { readAloud.turnOff() } }
     val motion = remember(context) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
     }
@@ -261,6 +276,13 @@ fun ChatRoute(
         verbTheme = verbTheme,
         ownWords = ownWords,
         sent = sent,
+        readAloud = ReadAloudControls(
+            on = readAloud.on,
+            speaking = readAloud.speaking,
+            onToggle = { readAloud.toggle(state.poll?.rows.orEmpty()) },
+            onStop = readAloud::stop,
+        ),
+        onBoxTap = { if (readAloud.speaking) readAloud.stop() },
         onChanges = onChanges,
         map = map,
         onMap = onMap,
