@@ -41,12 +41,15 @@ import uniffi.kudde_mobile.ChatFound
 import uniffi.kudde_mobile.ChatHealth
 import uniffi.kudde_mobile.ChatAnswer
 import uniffi.kudde_mobile.ChatChoice
+import uniffi.kudde_mobile.ChatFileFetch
 import uniffi.kudde_mobile.ChatInterface
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRow
 import uniffi.kudde_mobile.ChatSent
+import uniffi.kudde_mobile.ChatSentFile
 import uniffi.kudde_mobile.ChatUpload
 import uniffi.kudde_mobile.HubSnapshot
+import uniffi.kudde_mobile.SentFileProgress
 import uniffi.kudde_mobile.TermPhase
 import uniffi.kudde_mobile.TermState
 import uniffi.kudde_mobile.TerminalListener
@@ -308,6 +311,7 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     override fun waitChange(timeoutMs: UInt): Boolean = io.waitForEvent(signal)
     override fun leave() = io.call { signal.release() }
     override fun image(key: String): ByteArray? = null
+    override fun sentFile(dir: String, file: ChatSentFile, progress: SentFileProgress?): ChatFileFetch = ChatFileFetch.Failed
     override fun enterAgain() = false
     override fun send(text: String): ChatSent = ChatSent.Typed
     override fun sendWithImages(text: String, images: List<ChatUpload>): ChatSent = ChatSent.Typed

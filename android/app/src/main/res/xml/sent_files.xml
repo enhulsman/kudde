@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the sent-files FileProvider may hand another app ("Open with"): only
+     the cached copies of files an agent sent, never the rest of the cache. -->
+<paths>
+    <cache-path name="sent" path="sent-files/" />
+</paths>

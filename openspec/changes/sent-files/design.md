@@ -92,6 +92,29 @@ application/zip 9, image/gif 2, application/pdf 1. Delivered sizes: median
   (may be retried). The cache is `<dir>/<session>/<file id or path
   hash>/<name>`, with `dir` the app's `cacheDir/sent-files`.
 
+## Build notes (Android half, 3 December)
+
+- A file over 30 MiB at fetch time reads "Changed since it was sent" when
+  the log has its size, else "Not delivered". A failed or stopped fetch
+  shows nothing; tapping again retries. Leaving the chat stops a fetch;
+  thumbnail fetches are not stoppable.
+- Save fetches first, then opens the save dialog, so a gone file never
+  leaves an empty document. Saving a gone or changed file shows the row's
+  text on the row and as a notice (seen over the viewer, player or
+  Markdown view). A gone or changed image or video draws as a file row.
+- Sizes in decimal units, one decimal under 10. The Markdown limit is
+  1,000,000 bytes. Notices last 4 s, 8 s with a Save action.
+- `FileProvider` comes from androidx.core, already present through
+  activity-compose.
+- For the phone check (3.5): the player's controls, aspect and Back; Open
+  with on a PDF through the read grant; the save dialog's suggested name
+  and type; progress on a 20 MB video; the notice against the player's
+  controls; TalkBack on tiles, rows and each Save; the cache cleared by
+  Android. Two looks to settle there: a row already known gone or changed
+  still shows Save (it can only repeat the row's text), and the player
+  has Save on the left and close on the right where the Markdown view has
+  Back on the left and Save on the right.
+
 ## Risks
 
 - A path reused by a later call (an agent regenerating `clip.mp4`) shows

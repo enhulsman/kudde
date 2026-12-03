@@ -74,8 +74,10 @@ private fun toolKinds(calls: List<ChatCall>): String {
     return parts.joinToString(", ").replaceFirstChar { it.uppercase() }
 }
 
-/** A row's images in the order shown: the person's own, then each call's. */
-fun imageKeys(row: ChatRow): List<String> = (row.images + row.calls.flatMap { it.images }).map { it.key }
+/** A row's images in the order shown: the person's own, then each call's, then the images an agent sent (delivered ones). */
+fun imageKeys(row: ChatRow): List<String> =
+    (row.images + row.calls.flatMap { it.images }).map { it.key } +
+        row.files.filter { it.delivered && it.kind == "image" }.map(::sentKey)
 
 /** The image [step] places from [key] among [keys] (a swipe in the viewer); null past either end. */
 fun stepImage(keys: List<String>, key: String, step: Int): String? {

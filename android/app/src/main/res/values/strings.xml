@@ -390,4 +390,23 @@
     <string name="setup_command_title">kudde setup command</string>
     <!-- The multi-select question card's footer: how many options are ticked (chat-questions, approved 2026-11-25). -->
     <string name="chat_question_selected">%1$d selected</string>
+
+    <!-- Files the agent sends (sent-files, #45; all approved 2026-12-03). A tile or row shows
+         "<name>, <size>" (ChatSentFiles.fileLabel, no words); TalkBack adds the line below. -->
+    <string name="sent_file_spoken">%1$s, sent by the agent</string>
+    <!-- A file row's state: gone from the machine, a different size now, refused by Claude Code (over 30 MiB). -->
+    <string name="sent_gone">No longer on the machine</string>
+    <string name="sent_changed">Changed since it was sent</string>
+    <string name="sent_not_delivered">Not delivered</string>
+    <!-- Tapping a file no app on the phone opens; the notice's action is sent_save. -->
+    <string name="sent_no_app">No app on this phone opens this file</string>
+    <!-- The full-screen player, a video Android cannot play. -->
+    <string name="sent_cannot_play">This video cannot play here</string>
+    <!-- At the top of the image viewer, the player and the Markdown view, and beside a file row.
+         TalkBack reads each as sent_save_named: %1$s is the file's name. -->
+    <string name="sent_save">Save</string>
+    <string name="sent_save_named">Save %1$s</string>
+    <!-- After the system save dialog: written, or the write failed. Cancelling shows nothing. -->
+    <string name="sent_saved">Saved to the phone</string>
+    <string name="sent_save_failed">Could not save the file</string>
 </resources>

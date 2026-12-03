@@ -172,7 +172,20 @@ fun ChatRoute(
             state.attached = state.attached + picked
         }
     }
-    val images = remember(visit) { DeskImages(visit.chat) }
+    // Files the agent sent come into the app's cache folder, which Android may clear (sent-files, design 8).
+    val sent = remember(visit, context) {
+        val dir = java.io.File(context.cacheDir, "sent-files").path
+        SentFiles(visit.chat?.let { chat -> SentFetch { f, progress -> chat.sentFile(dir, f, progress) } })
+    }
+    // A sent image's thumbnail and viewer go through the same fetch and cache as its Save.
+    val images = remember(visit, sent) {
+        DeskImages(
+            fetch = { key ->
+                if (key.startsWith(SENT_KEY)) sentFileOf(state.poll?.rows.orEmpty(), key)?.let { sent.imageBytes(it, state.files) }
+                else visit.chat?.image(key)
+            },
+        )
+    }
     val motion = remember(context) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
     }
@@ -182,8 +195,9 @@ fun ChatRoute(
     val waiting = state.pending.isNotEmpty() || state.poll?.status == "working" || state.turnEnd != null
     val clock = rememberUptimeTicker(waiting, everyMs = 250)
     val now = remember(clock) { { clock.value } }
-    BackHandler(enabled = state.viewer != null || state.sheet != null || state.card.preview != null) {
+    BackHandler(enabled = state.files.opened != null || state.viewer != null || state.sheet != null || state.card.preview != null) {
         when {
+            state.files.opened != null -> state.files.opened = null
             state.viewer != null -> state.viewer = null
             state.card.preview != null -> state.card.preview = null
             state.detail != null -> state.closeDetail(sheetCalls(state.poll?.rows.orEmpty(), state.sheet).orEmpty())
@@ -236,6 +250,7 @@ fun ChatRoute(
             }
         },
         animate = animate,
+        sent = sent,
         onChanges = onChanges,
         map = map,
         onMap = onMap,

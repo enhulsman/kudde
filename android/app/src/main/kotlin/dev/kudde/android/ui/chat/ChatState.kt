@@ -57,6 +57,9 @@ class ChatState {
     var detail by mutableStateOf<Int?>(null)
     var viewer by mutableStateOf<Viewer?>(null)
 
+    /** Files the agent sent: each one's fetch, what is open full screen, the notice (sent-files). */
+    val files = SentFileStates()
+
     /** Follow new rows at the bottom; off once the person scrolls up. */
     var stick by mutableStateOf(true)
     var loadingOlder by mutableStateOf(false)

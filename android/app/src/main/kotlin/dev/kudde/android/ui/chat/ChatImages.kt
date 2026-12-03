@@ -173,7 +173,15 @@ private fun Thumb(key: String, source: ChatImageSource, onOpen: (String) -> Unit
 private val SWIPE = 64.dp
 
 @Composable
-fun ImageViewer(key: String, keys: List<String>, source: ChatImageSource, onShow: (String) -> Unit, onClose: () -> Unit) {
+fun ImageViewer(
+    key: String,
+    keys: List<String>,
+    source: ChatImageSource,
+    onShow: (String) -> Unit,
+    /** Drawn at the top start for the image shown: a sent image's Save. */
+    top: @Composable (String) -> Unit = {},
+    onClose: () -> Unit,
+) {
     var scale by remember(key) { mutableFloatStateOf(1f) }
     var offset by remember(key) { mutableStateOf(Offset.Zero) }
     val threshold = with(LocalDensity.current) { SWIPE.toPx() }
@@ -230,6 +238,7 @@ fun ImageViewer(key: String, keys: List<String>, source: ChatImageSource, onShow
         ) {
             BasicText("✕", style = KuddeType.terminalTitle.copy(color = Color.White))
         }
+        Box(Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) { top(key) }
     }
 }
 

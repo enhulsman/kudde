@@ -61,6 +61,16 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the user's opt-in SSH connections to their own machines open, so the agent list stays current and returning to the app needs no reconnect." />
         </service>
+        <!-- "Open with" for a file an agent sent (sent-files): a read grant on one cached copy at a time. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.sentfiles"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/sent_files" />
+        </provider>
     </application>
 
 </manifest>
