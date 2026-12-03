@@ -1094,4 +1094,105 @@ class ChatQuestionTest {
         assertEquals("Answer", ANSWER)
         assertEquals("Answer the question: Which login?", answerSpoken("Which login?"))
     }
+
+    // ---- codex-questions 2.3: Codex's card (design D4, D5; spec "A Codex question shows as a card")
+
+    private val colour = ChatAsk(
+        text = "Which colour?", header = "Colour", multi = false, answerable = true,
+        options = listOf(ChatOption("Red", "", null), ChatOption("Blue", "", null)),
+    )
+    private val size = ChatAsk(
+        text = "Which size?", header = "Size", multi = false, answerable = true,
+        options = listOf(ChatOption("Small", "", null), ChatOption("Large", "", null)),
+    )
+
+    private fun codex(vararg asks: ChatAsk, step: UInt = 0u) = question(*asks, step = step, id = "call_01").copy(codex = true)
+
+    @Test
+    fun aCodexCardOffersNoneOfTheAboveAndNoSkip() {
+        show(poll(codex(colour)))
+        assertTrue(shows("Which colour?"))
+        assertNotNull(node("Option 1 of 2, Red"))
+        assertNotNull(node("Option 2 of 2, Blue"))
+        assertNotNull(node(NONE_OF_THE_ABOVE))
+        assertFalse("Codex has no decline (D5)", shows(SKIP))
+        assertFalse(shows(SOMETHING_ELSE))
+    }
+
+    @Test
+    fun aCodexOptionIsSentAtOnceEvenInACallOfSeveral() {
+        val s = show(poll(codex(colour, size)))
+        assertTrue(shows(stepLine(1, 2)))
+        assertNull("the phone keeps no answers: no stepping between questions (D4)", node(PREVIOUS_QUESTION))
+        assertNull(node(NEXT_QUESTION))
+        tap("Option 2 of 2, Blue")
+        assertEquals(listOf<ChatChoice>(ChatChoice.Pick(1u)), answers)
+        assertEquals("call_01" to 0u, s.card.sentFor)
+        assertNull("one at a time, no review step", s.card.toSend(ChatChoice.Pick(1u)))
+    }
+
+    @Test
+    fun aCodexCardFollowsTheQuestionTheScreenShows() {
+        val card = QuestionCard()
+        val first = codex(colour, size)
+        card.follow(first)
+        assertTrue(card.start(ChatChoice.Pick(1u), first))
+        card.finished(ChatAnswer.Done, "call_01" to 0u)
+        assertTrue(card.busy)
+        // The same call, the dialog on its second question: the card answers that one.
+        val second = first.copy(step = 1u)
+        card.follow(second)
+        assertEquals(1, card.at)
+        assertFalse(card.busy)
+        assertNull(card.chosen)
+        assertNull(card.problem)
+        assertFalse("a tap drawn for the first question must not answer the second", card.start(ChatChoice.Pick(0u), first))
+        assertTrue(card.start(ChatChoice.Pick(0u), second))
+        assertEquals("call_01" to 1u, card.sentFor)
+        // A refusal keeps the card on its question until the poll moves it.
+        card.finished(ChatAnswer.Changed, "call_01" to 1u)
+        card.follow(second)
+        assertEquals(QUESTION_CHANGED, card.problem?.text)
+        // Opened on the second question straight away.
+        val late = QuestionCard()
+        late.follow(second)
+        assertEquals(1, late.at)
+    }
+
+    @Test
+    fun noneOfTheAboveSendsWithoutANote() {
+        val s = show(poll(codex(colour)))
+        tap(NONE_OF_THE_ABOVE)
+        assertTrue(shows(ADD_A_NOTE))
+        tap(SEND)
+        assertEquals("an empty note is no note", listOf<ChatChoice>(ChatChoice.Other("")), answers)
+        assertNull(s.card.toSend(ChatChoice.Other("")))
+    }
+
+    @Test
+    fun noneOfTheAboveSendsItsNote() {
+        val s = show(poll(codex(colour)))
+        tap(NONE_OF_THE_ABOVE)
+        s.card.otherText = "medium please"
+        idle()
+        tap(SEND)
+        assertEquals(listOf<ChatChoice>(ChatChoice.Other("medium please")), answers)
+    }
+
+    @Test
+    fun aCodexNoteIsOneLine() {
+        // Its Enter would send the note early (D3), so a pasted line break becomes a space.
+        assertEquals("medium please, thanks", codexNote("medium please,\r\nthanks"))
+        assertEquals("a b", codexNote("a\nb"))
+        assertTrue(canSendNote(""))
+        assertFalse(canSendNote("x".repeat(OTHER_MAX + 1)))
+    }
+
+    @Test
+    fun aClaudeCardStillTakesItsOwnRoutes() {
+        val card = QuestionCard()
+        card.follow(question(login))
+        assertEquals(listOf<ChatChoice>(ChatChoice.Pick(0u)), card.toSend(ChatChoice.Pick(0u)))
+        assertNull("Skip declines at once", card.toSend(ChatChoice.Skip))
+    }
 }

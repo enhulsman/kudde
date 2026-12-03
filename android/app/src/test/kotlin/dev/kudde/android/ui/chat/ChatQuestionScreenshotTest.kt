@@ -255,4 +255,35 @@ class ChatQuestionScreenshotTest {
         "no-hook",
         ChatQuestion("waiting", readable = false, questions = emptyList(), texts = emptyList(), step = 0u, review = false, hookMissing = true),
     )
+
+    // codex-questions 2.3: Codex's card. "None of the above" in Something else's place, no Skip;
+    // a later question shows its step without stepping (D4); the note field open with a note.
+    private val colour = ChatAsk(
+        text = "Which colour should the buttons be?", header = "Colour", multi = false, answerable = true,
+        options = listOf(
+            ChatOption("Blue (Recommended)", "Matches the logo.", null),
+            ChatOption("Green", "Reads as go.", null),
+            ChatOption("Grey", "Quiet; lets the content lead.", null),
+        ),
+    )
+
+    private fun codex(vararg asks: ChatAsk, step: UInt = 0u) =
+        ChatQuestion("call_01", readable = true, questions = asks.toList(), texts = emptyList(), step = step, review = false, codex = true)
+
+    @Test
+    fun codexCard() = capture("codex", codex(colour))
+
+    @Test
+    fun codexSecondQuestion() = capture("codex-second", codex(login, colour, step = 1u))
+
+    @Test
+    fun codexNote() = capture("codex-note", codex(colour)) {
+        ChatState().apply {
+            card.otherOpen = true
+            card.otherText = "Dark blue, like the header"
+        }
+    }
+
+    @Test
+    fun codexNoteEmpty() = capture("codex-note-empty", codex(colour)) { ChatState().apply { card.otherOpen = true } }
 }

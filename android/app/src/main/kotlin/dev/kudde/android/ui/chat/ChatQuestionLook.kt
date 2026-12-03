@@ -124,15 +124,16 @@ internal fun StepLine(text: String) {
  * null action draws the chevron dimmed and disabled.
  */
 @Composable
-internal fun StepNav(text: String, back: (() -> Unit)?, forward: (() -> Unit)?) {
+internal fun StepNav(text: String, back: (() -> Unit)?, forward: (() -> Unit)?, stepping: Boolean = true) {
     Row(
-        Modifier.fillMaxWidth().padding(start = TEXT_START - 4.dp, end = INSET - 12.dp),
+        Modifier.fillMaxWidth().padding(start = if (stepping) TEXT_START - 4.dp else TEXT_START, end = INSET - 12.dp)
+            .then(if (stepping) Modifier else Modifier.heightIn(min = TOUCH)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        NavChevron(LineIcon.ChevronLeft, PREVIOUS_QUESTION, back)
+        if (stepping) NavChevron(LineIcon.ChevronLeft, PREVIOUS_QUESTION, back)
         // Read with the question below it (one stop), not here.
         BasicText(text, style = KuddeType.secondary.copy(color = KuddeTheme.colors.dim), modifier = Modifier.weight(1f).clearAndSetSemantics {})
-        NavChevron(LineIcon.ChevronRight, NEXT_QUESTION, forward)
+        if (stepping) NavChevron(LineIcon.ChevronRight, NEXT_QUESTION, forward)
     }
 }
 
@@ -390,7 +391,7 @@ internal fun Footer(
 
 /** "Something else" in the footer: the pen in an outlined keycap, then the words. */
 @Composable
-internal fun SomethingElse(enabled: Boolean, onClick: () -> Unit) {
+internal fun SomethingElse(enabled: Boolean, label: String = SOMETHING_ELSE, onClick: () -> Unit) {
     val c = KuddeTheme.colors
     Row(
         Modifier.heightIn(min = TOUCH).clip(RoundedCornerShape(KuddeRadius.button)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(end = 8.dp),
@@ -398,7 +399,7 @@ internal fun SomethingElse(enabled: Boolean, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(GAP),
     ) {
         OutlineKey(LineIcon.Pen)
-        BasicText(SOMETHING_ELSE, style = KuddeType.rowName.copy(color = if (enabled) c.muted else c.dim, lineHeight = 20.sp))
+        BasicText(label, style = KuddeType.rowName.copy(color = if (enabled) c.muted else c.dim, lineHeight = 20.sp))
     }
 }
 
@@ -431,6 +432,7 @@ internal fun OtherRow(content: @Composable RowScope.() -> Unit) {
 @Composable
 internal fun RowScope.OtherField(
     empty: Boolean,
+    hint: String = TYPE_YOUR_ANSWER,
     focused: Boolean,
     lead: @Composable () -> Unit,
     send: (@Composable () -> Unit)?,
@@ -448,7 +450,7 @@ internal fun RowScope.OtherField(
         Box(Modifier.size(SLOT), contentAlignment = Alignment.Center) { lead() }
         Box(Modifier.weight(1f).padding(vertical = KuddeSpacing.s8)) {
             val style = KuddeType.rowName.copy(lineHeight = 20.sp)
-            if (empty) BasicText(TYPE_YOUR_ANSWER, style = style.copy(color = c.dimText))
+            if (empty) BasicText(hint, style = style.copy(color = c.dimText))
             input(style.copy(color = c.fg), SolidColor(c.fg))
         }
         send?.invoke()

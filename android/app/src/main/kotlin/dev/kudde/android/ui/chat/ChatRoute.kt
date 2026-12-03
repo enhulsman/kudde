@@ -250,11 +250,8 @@ fun ChatRoute(
             } else {
                 // Skip declines at once; Send answers sends the kept answers (D11), from the first
                 // not yet typed; an answer at once (a call without a review step) is a send of one.
-                val answers = when (choice) {
-                    is ChatChoice.Skip -> null
-                    is ChatChoice.Submit -> state.card.answersToSend()
-                    else -> listOf(choice)
-                }
+                // A Codex answer is always one step (codex-questions D4).
+                val answers = state.card.toSend(choice)
                 val from = if (choice is ChatChoice.Submit) state.card.sent.toUInt() else 0u
                 app.chatScope.launch {
                     // Under the poll's lock: the answer reads the log too.

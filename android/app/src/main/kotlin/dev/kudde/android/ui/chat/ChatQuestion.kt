@@ -60,6 +60,9 @@ const val CHOOSE_THIS = "Choose this"
 const val PREVIOUS_QUESTION = "Previous question"
 const val NEXT_QUESTION = "Next question"
 const val NEXT = "Next"
+// codex-questions (Codex's own free row), approved by the owner (2026-12-03, "yes to all").
+const val NONE_OF_THE_ABOVE = "None of the above"
+const val ADD_A_NOTE = "Add a note (optional)"
 const val CHANGE = "Change"
 // Ezra, 2026-11-25: Skip question, Skip all, Send with gaps (replaces "Skip sends Esc" on question steps).
 const val SOME_UNANSWERED = "Some questions have no answer yet. Send what you have, or skip them all."
@@ -89,6 +92,12 @@ fun stepLine(n: Int, of: Int) = "Question $n of $of"
 fun previewTitle(label: String) = "Preview: $label"
 
 fun canSendOther(text: String) = text.isNotBlank() && text.length <= OTHER_MAX
+
+/** A Codex note is one line: its Enter would send it early (codex-questions D3), so a pasted line break becomes a space. */
+fun codexNote(text: String) = text.replace(Regex("[\r\n]+"), " ")
+
+/** Codex's "None of the above": the note is optional, so Send works on an empty field. */
+fun canSendNote(text: String) = text.length <= OTHER_MAX && '\n' !in text && '\r' !in text
 
 /** Options with previews: the dialog has no free-text row then, so no "Something else" (owner, 2026-11-25). */
 fun hasPreviews(a: ChatAsk) = a.options.any { it.preview != null }
@@ -153,6 +162,13 @@ class QuestionCard {
     var shownId by mutableStateOf<String?>(null)
         private set
     private var count = 0
+
+    /** A Codex call (codex-questions D4): the card follows the dialog's step, one answer at a time. */
+    var codex by mutableStateOf(false)
+        private set
+
+    /** The dialog's step the card shows, for a Codex call. */
+    private var shownStep = 0
 
     /** The question the phone shows (from 0); [count] is the review step. */
     var at by mutableStateOf(0)
@@ -234,15 +250,25 @@ class QuestionCard {
     /** Buttons are disabled: an answer is on its way or arrived. */
     val busy: Boolean get() = sending || done
 
-    /** The poll's card: a new call forgets everything; the dialog's step does not move the card. */
+    /**
+     * The poll's card: a new call forgets everything; the dialog's own step
+     * does not move the card, except for Codex, whose card answers the
+     * question the screen shows (codex-questions D4).
+     */
     fun follow(q: ChatQuestion?) {
-        if (q?.id == shownId) return
+        val step = q?.step?.toInt() ?: 0
+        if (q?.id == shownId && (q?.codex != true || step == shownStep)) return
         if (q != null) landOnLine = false
         // A card that never held a call has nothing to forget (what was set on it before stays).
         val fresh = shownId == null && answers.isEmpty() && !sending && !done
         shownId = q?.id
+        codex = q?.codex == true
+        shownStep = step
         count = q?.questions?.size ?: 0
-        if (fresh && q != null) return
+        if (fresh && q != null) {
+            if (codex) at = step.coerceIn(0, (count - 1).coerceAtLeast(0))
+            return
+        }
         answers = emptyMap()
         sent = 0
         sending = false
@@ -250,7 +276,7 @@ class QuestionCard {
         problem = null
         stepped = 0
         fromReview = false
-        show(0)
+        show(if (codex) step.coerceIn(0, (count - 1).coerceAtLeast(0)) else 0)
     }
 
     /** Shows question [i] (or the review step at [count]) with its kept answer restored. */
@@ -326,6 +352,17 @@ class QuestionCard {
         step(open ?: count)
     }
 
+    /**
+     * What the route sends for [choice]: null for one answer to the step
+     * shown (Skip, and every Codex answer: the phone keeps none, D4), else the
+     * answers for Send answers or for an answer sent at once.
+     */
+    fun toSend(choice: ChatChoice): List<ChatChoice>? = when {
+        codex || choice is ChatChoice.Skip -> null
+        choice is ChatChoice.Submit -> answersToSend()
+        else -> listOf(choice)
+    }
+
     /** The kept answers in the call's order, for Send answers; a question without one goes as Skip (Tab past it). */
     fun answersToSend(): List<ChatChoice> = (0 until count).map { answers[it] ?: ChatChoice.Skip }
 
@@ -347,6 +384,8 @@ class QuestionCard {
     fun start(choice: ChatChoice, on: ChatQuestion? = null): Boolean {
         if (busy) return false
         if (on != null && shownId != null && on.id != shownId) return false
+        // A Codex tap drawn for an earlier question of the same call.
+        if (codex && on != null && on.step.toInt() != shownStep) return false
         val id = on?.id ?: shownId
         sentFor = id?.let { it to at.toUInt() }
         chosen = when (choice) {
@@ -419,9 +458,10 @@ fun QuestionCard(
     modifier: Modifier = Modifier,
     focusOther: Boolean = true,
 ) {
-    val held = q.readable && hasReview(q)
+    // Codex keeps no answers on the phone: each is sent at once (codex-questions D4).
+    val held = q.readable && hasReview(q) && !q.codex
     // The route follows the poll; a card shown on its own (previews, tests) follows its call here.
-    LaunchedEffect(q.id, card.shownId) { if (card.shownId != q.id) card.follow(q) }
+    LaunchedEffect(q.id, q.step, card.shownId) { card.follow(q) }
     val ask = q.questions.getOrNull(card.at).takeIf { q.readable && !card.onReview }
     fun send(choice: ChatChoice) {
         if (card.start(choice, q)) onAnswer(choice)
@@ -485,7 +525,10 @@ fun QuestionCard(
             }
             if (ask != null) {
                 val step = stepLine(card.at + 1, q.questions.size).takeIf { q.questions.size > 1 }
-                if (step != null) {
+                if (step != null && q.codex) {
+                    // Codex's dialog moves on by itself: the step, without stepping.
+                    StepNav(step, back = null, forward = null, stepping = false)
+                } else if (step != null) {
                     StepNav(
                         step,
                         back = { card.previous() }.takeIf { card.at > 0 && !card.busy },
@@ -525,6 +568,19 @@ fun QuestionCard(
                         }
                     },
                     below = otherProblem(card.otherText),
+                )
+                // Codex's own free row, its note optional; no Skip (codex-questions D5).
+                q.codex -> Footer(
+                    left = {
+                        if (card.otherOpen) {
+                            Other(card, focusOther, held, ::answer, note = true)
+                        } else {
+                            SomethingElse(enabled = !card.busy, label = NONE_OF_THE_ABOVE) { card.otherOpen = true }
+                        }
+                    },
+                    right = {},
+                    below = otherProblem(card.otherText).takeIf { card.otherOpen },
+                    fieldOpen = card.otherOpen,
                 )
                 // A question with previews has no free-text row in the dialog: no Something else there.
                 hasPreviews(ask) -> Footer(left = {}, right = { SkipButton() })
@@ -592,7 +648,7 @@ private fun Options(ask: ChatAsk, card: QuestionCard, focusOther: Boolean, held:
  * its button gives both back, enabled for 1 to 2000 characters.
  */
 @Composable
-private fun RowScope.Other(card: QuestionCard, takeFocus: Boolean, held: Boolean, answer: (ChatChoice) -> Unit, multi: Boolean = false) {
+private fun RowScope.Other(card: QuestionCard, takeFocus: Boolean, held: Boolean, answer: (ChatChoice) -> Unit, multi: Boolean = false, note: Boolean = false) {
     val text = card.otherText
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -602,12 +658,14 @@ private fun RowScope.Other(card: QuestionCard, takeFocus: Boolean, held: Boolean
     DisposableEffect(Unit) { onDispose { keyboard?.hide() } }
     OtherField(
         empty = text.isEmpty(),
+        hint = if (note) ADD_A_NOTE else TYPE_YOUR_ANSWER,
         focused = focused,
         lead = { if (multi) CheckBox(text.isNotBlank()) else Pencil() },
         // On multi-select the footer's one Send takes the text with the ticks.
         send = if (multi) null else ({
             // Kept until Send answers in a call with a review step ("Next"), sent at once otherwise.
-            SendCircle(enabled = !card.busy && canSendOther(text), small = true, label = if (held) NEXT else SEND) {
+            val ok = if (note) canSendNote(text) else canSendOther(text)
+            SendCircle(enabled = !card.busy && ok, small = true, label = if (held) NEXT else SEND) {
                 focusManager.clearFocus()
                 keyboard?.hide()
                 answer(ChatChoice.Other(text))
@@ -615,12 +673,13 @@ private fun RowScope.Other(card: QuestionCard, takeFocus: Boolean, held: Boolean
         }),
     ) { style, cursor ->
         BasicTextField(
-            text, { card.otherText = it },
+            text, { card.otherText = if (note) codexNote(it) else it },
             // While the answer is on its way the field holds its text but takes no focus.
             enabled = !card.busy,
             textStyle = style,
             cursorBrush = cursor,
-            maxLines = 6,
+            singleLine = note,
+            maxLines = if (note) 1 else 6,
             modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused },
         )
     }
