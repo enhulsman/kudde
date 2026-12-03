@@ -1,7 +1,9 @@
 ## 1. Owner and probes
 
-- [ ] 1.1 Owner answers the three picks in the proposal (scope split, the agent's own command, where it sits) and approves the texts.
+- [x] 1.1 Owner answers the three picks in the proposal (scope split, the agent's own command, where it sits) and approves the texts. (3 December: all three as proposed, the four texts approved as written; a split-off issue for pane, tab and space names is drafted for his OK.)
 - [ ] 1.2 Desk probe in throwaway terminals: Claude Code and Codex `/rename` while idle and while working (runs as a command, or reaches the model as text?), and whether each sets the title the core reports.
+  - Claude Code 2.1.334 (3 December): idle, `/rename` runs as a command and the core's `title` follows at once. Sent mid-turn, the text stays in the input box until the turn ends, then runs as a command (a `custom-title` record, no model turn); the title follows. No fallback for Claude Code.
+  - Codex: to do.
 
 ## 2. Tests first, from the scenarios
 
