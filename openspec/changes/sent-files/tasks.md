@@ -1,7 +1,7 @@
 ## 1. Owner
 
 - [x] 1.1 Owner answers the four picks in the proposal (player, what the phone keeps, saving, large files) and approves the texts. (3 December: picks 1, 2 and 4 as proposed; pick 3 replaced by in-app Markdown and Save on every file; the six texts approved.)
-- [ ] 1.2 Owner approves the new texts (Save, the notices, the no-app action, the Markdown title, TalkBack lines).
+- [x] 1.2 Owner approves the new texts (Save, the notices, the no-app action, the Markdown title, TalkBack lines). (3 December: approved as written, with the save dialog and the three behaviours.)
 
 ## 2. Tests first, from the scenarios
 
