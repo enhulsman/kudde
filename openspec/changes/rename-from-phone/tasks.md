@@ -3,7 +3,7 @@
 - [x] 1.1 Owner answers the three picks in the first proposal and approves its texts. (3 December: the agent-title rename approved, then parked behind the pane and tab rename at 15:58; no split-off issue.)
 - [x] 1.2 Desk probe, agent title (Claude Code 2.1.334): `/rename` runs as a command idle and mid-turn; the core's title follows. Codex not probed (parked).
 - [x] 1.3 Desk probe, pane and tab names (3 December 16:03-16:04, throwaway space, on the owner's word): an outside `doc.set` showed in the open app after 0.52 s; the app's next write kept the names; a stale write got `conflict`; pane key `title`; the document read back equals what was sent; the space closed and the document back as before.
-- [ ] 1.4 Owner approves the route-a revision: the three picks and the texts.
+- [x] 1.4 Owner approves the route-a revision: the three picks and the texts (2026-12-03 16:34, "Approve #44 as revised").
 
 ## 2. Tests first, from the scenarios
 

@@ -47,7 +47,7 @@ nothing else changed.
 
 ## Texts, word for word
 
-New, for approval (`TEXT PENDING` until approved):
+New, approved 2026-12-03 16:34 (were `TEXT PENDING`):
 
 | Where | Text |
 |---|---|
