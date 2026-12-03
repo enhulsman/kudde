@@ -37,8 +37,12 @@ rollout's call is still open; the screen shows the call's question k and
 its options, and the pointer `›` on one row. The keys are then computed
 from that read: Down presses from the pointer's row to the chosen row, and
 Enter, all in one `terminal.keys` call. "None of the above" with a note:
-Down presses to its row, Tab, the note as text, Enter, in one call after
-the same checks; with no note, Enter on the row. After the keys the screen
+Down presses to its row and Tab in one call after the same checks; once
+the screen shows the notes field open (`› Add notes`), the note is typed
+with its Enter (`terminal.send`, as for a Claude Code note: a keys call
+carries key names, not text, build note 3 December); a note with a line
+break is refused, its Enter would send early. With no note, Enter on the
+row. After the keys the screen
 is read again, and the rollout's output for the call confirms the answer.
 The digit keys (report 233) pick a row and move on to the next question;
 on the last question they were not tried. So on a question that is not
