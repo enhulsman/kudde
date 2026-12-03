@@ -94,6 +94,7 @@ class AgentRouteLeakTest {
                         view.get().copy(open = path, diff = if (path == null) null else uniffi.kudde_mobile.ChangesDiff.Reading)
                             .also { view.set(it) }
                     }
+                    override fun openCommit(id: String?) = ports.io.call { view.get() }
                     override fun waitChange(timeoutMs: UInt) = ports.io.waitForEvent(signal)
                     override fun leave() = ports.io.call { calls += "leave"; signal.release() }
                 }

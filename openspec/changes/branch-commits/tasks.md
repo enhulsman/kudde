@@ -6,7 +6,7 @@
 
 - [x] 2.1 `kudde-changes`: scratch-git tests for each base case (origin/HEAD, main, master, none), merge base missing (shallow, unrelated), HEAD at base, 300 commits, merge and root commits, hostile subjects (NUL, newlines, 10 KB); args tests pin every new argument list; no call writes or fetches.
 - [x] 2.2 `kudde-mobile` `hub/tests/changes.rs`: the section read on the existing triggers; commit files read once.
-- [ ] 2.3 Android: section states and texts, commit rows and spoken form, merge note; screenshots in both themes.
+- [x] 2.3 Android: section states and texts, commit rows and spoken form, merge note; screenshots in both themes.
 - [x] 2.4 Record the red runs before implementing.
   - `cargo test -p kudde-changes --no-fail-fast` (3 December): `args` 8 of 21 failed, every one on the `todo!()` stubs of `Oid`, `RefName` and the new shapes (the 13 passing are the existing shapes); `commits` 23 of 23 failed, every one on the `todo!()` of `CommitsReader::start` or `parse_log`, after their scratch repositories (clones, a shallow clone, 300 commits, merges, a root, hostile subjects) were built; `hostile` 2 of 6 failed (the hostile repository and the partial clone never fetched from), both on the stubs; `caps` and `git` unchanged and green.
   - `cargo test -p kudde-mobile --lib hub::tests::changes` (3 December): 14 of 18 failed: 5 on the stubs of `kudde-changes`, 9 waiting for the section's calls the read does not make yet; the 4 passing are the unit tests of folder, replies and events, and "no git on the desk" (no section, no call), which already held.
@@ -16,7 +16,8 @@
 
 - [x] 3.1 Rust call shapes, parsers, UniFFI.
   - Green (3 December): `kudde-changes` args 21, caps 12, commits 23, git 18, hostile 6; `kudde-mobile` `hub::tests::changes` 18 of 18 with and without `--features vt`; clippy `-D warnings` and fmt clean. Two tests had setup faults, fixed in the test: the main-before-master test cloned into the folder its first repository already used, and the huge-commit test named its long file `gen/big.log`, which sorts after the 1,000 capped files (now `big.log`).
-- [ ] 3.2 Android section and commit file list.
-  - Open (3 December): all Android unit tests green but `ChangesCommitsScreenTest.aCommitOpensAndBackWalksOut`: through the real route the read lands (one `read` call) yet the list under the title stays an unmeasured 0x0 node, so no commit row shows. Not fixed by stepping frames (`idleFor`, `BoundedFrames.step` with the Choreographer paused) nor by NATIVE graphics. The 18 goldens are recorded, not committed.
-- [ ] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
+- [x] 3.2 Android section and commit file list.
+  - Green (3 December): the `ui/changes` tests and the eight `AgentRoute*` classes. The route walk (`aCommitOpensAndBackWalksOut`) first ran on a bare activity, where a list read after the first layout is never measured (the window is never drawn); it now runs on the AgentRoute rig, which draws the window, with the same steps and assertions. The plain commit's screenshot fixture now lists its own two files, matching its "2 files".
+- [x] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
+  - 3 December: `:app:verifyRoborazziDebug :app:assembleDebug` green, 1,558 unit tests, no failures; 18 new goldens for the section and a commit's files, the existing ones unchanged.
 - [ ] 3.4 Phone check on a scratch repository with a throwaway agent.

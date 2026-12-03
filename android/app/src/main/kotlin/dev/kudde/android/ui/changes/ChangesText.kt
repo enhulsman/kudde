@@ -1,8 +1,11 @@
 package dev.kudde.android.ui.changes
 
+import uniffi.kudde_mobile.ChangesCommit
+import uniffi.kudde_mobile.ChangesCommits
 import uniffi.kudde_mobile.ChangesEntry
 import uniffi.kudde_mobile.ChangesLine
 import uniffi.kudde_mobile.ChangesList
+import uniffi.kudde_mobile.ChangesView
 
 // The Changes screen apart from drawing it (OpenSpec change changes-view):
 // what each diff line is, wrapping, the marks, the 2,000-line cut, the list
@@ -233,3 +236,59 @@ fun diffSubtitle(e: ChangesEntry): String {
     val counts = listOfNotNull(r.plus, r.minus).joinToString(" ")
     return listOf(r.dir, r.word, counts).filter { it.isNotEmpty() }.joinToString(" · ")
 }
+
+// --- The branch's commits (OpenSpec change branch-commits): the texts the
+// owner approved on 3 December, word for word. ---
+
+const val NO_BASE = "No main branch found. Looked for the remote's default, main and master."
+const val COMMITS_CAPPED = "Showing the newest 50 commits"
+const val MERGE_NOTE = "Merge commit, shown against its first parent"
+
+/** "Commits not on origin/main (3)". */
+fun commitsHeading(base: String, n: ULong): String = "Commits not on $base (${grouped(n.toLong())})"
+
+/** "No commits beyond origin/main". */
+fun noCommitsBeyond(base: String): String = "No commits beyond $base"
+
+/** "Could not find where this branch left origin/main". */
+fun noMergeBase(base: String): String = "Could not find where this branch left $base"
+
+/** "3 files"; one is "1 file". */
+fun filesText(n: ULong): String = if (n == 1uL) "1 file" else "${grouped(n.toLong())} files"
+
+/** A commit row: the subject, the line under it ("a1b2c3d · 5m ago · 3 files") and what it is read as. */
+data class CommitRowText(val subject: String, val meta: String, val description: String)
+
+/** [ago] is how long ago the commit was made, as the app writes it ("5m ago"). */
+fun commitRow(c: ChangesCommit, ago: String): CommitRowText {
+    val files = filesText(c.files)
+    return CommitRowText(c.subject, "${c.short} · $ago · $files", "Commit ${c.subject}, $ago, $files")
+}
+
+/** What the section below the uncommitted list draws: a heading over rows, or a note (git's [line] under a failure). */
+data class CommitsSection(
+    val heading: String?,
+    val note: String?,
+    val line: String? = null,
+    val commits: List<ChangesCommit> = emptyList(),
+    val capped: Boolean = false,
+)
+
+/** The section, or null when there is none. */
+fun commitsSection(commits: ChangesCommits?): CommitsSection? = when (commits) {
+    null -> null
+    ChangesCommits.NoBase -> CommitsSection(null, NO_BASE)
+    is ChangesCommits.NoMergeBase -> CommitsSection(null, noMergeBase(commits.base))
+    is ChangesCommits.Failed -> CommitsSection(null, FAILED, commits.line)
+    is ChangesCommits.Listed -> if (commits.commits.isEmpty()) {
+        CommitsSection(null, noCommitsBeyond(commits.base))
+    } else {
+        CommitsSection(
+            commitsHeading(commits.base, commits.total), null,
+            commits = commits.commits, capped = commits.total > commits.commits.size.toULong(),
+        )
+    }
+}
+
+/** "Committed changes do not show here." under "No changes since the last commit", dropped when the section shows. */
+fun noneDetail(view: ChangesView): String? = if (view.commits == null) NONE_DETAIL else null

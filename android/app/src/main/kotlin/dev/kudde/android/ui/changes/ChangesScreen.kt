@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -57,12 +60,16 @@ import androidx.compose.ui.unit.sp
 import dev.kudde.android.R
 import dev.kudde.android.ui.components.Chevron
 import dev.kudde.android.ui.components.ChevronIcon
+import dev.kudde.android.ui.machines.agoText
 import dev.kudde.android.ui.theme.KuddeFonts
 import dev.kudde.android.ui.theme.KuddeLayout
 import dev.kudde.android.ui.theme.KuddeRadius
 import dev.kudde.android.ui.theme.KuddeSpacing
 import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.KuddeType
+import uniffi.kudde_mobile.ChangesCommit
+import uniffi.kudde_mobile.ChangesCommitFiles
+import uniffi.kudde_mobile.ChangesCommits
 import uniffi.kudde_mobile.ChangesDiff
 import uniffi.kudde_mobile.ChangesEntry
 import uniffi.kudde_mobile.ChangesList
@@ -70,7 +77,9 @@ import uniffi.kudde_mobile.ChangesView
 
 // The Changes screen (OpenSpec change changes-view), drawn to the signed-off
 // renders 14-23 in design/renders/screens.html: the list of uncommitted files,
-// one file's diff, and their states. It only draws; reading is the route's.
+// one file's diff, and their states. Below the list, the branch's commits not
+// on the base (branch-commits), each opening its own files and diffs, drawn
+// in the list's own row and note styles. It only draws; reading is the route's.
 
 /** Diff text: JetBrains Mono 12.2 at 1.45, ligatures off (`.diff`). */
 private val DiffText = TextStyle(
@@ -87,7 +96,8 @@ private const val CUT_TAIL = 8
 private const val CR_TAIL = 4
 
 /**
- * The Changes screen for [view]: the list, or the open file's diff. [whole]
+ * The Changes screen for [view]: the list and the branch's commits, a
+ * commit's files, or the open file's diff. [nowMs] dates the commits. [whole]
  * shows a long diff in full. [onBack] leaves the diff for the list, or the
  * list for the terminal; the route decides which. [listScroll] and
  * [diffScroll] are the route's, so the list keeps its place under a diff and
@@ -106,15 +116,27 @@ fun ChangesScreen(
     modifier: Modifier = Modifier,
     listScroll: LazyListState = rememberLazyListState(),
     diffScroll: LazyListState = rememberLazyListState(),
+    onOpenCommit: (String) -> Unit = {},
+    nowMs: Long = System.currentTimeMillis(),
+    filesScroll: LazyListState = rememberLazyListState(),
 ) {
     val c = KuddeTheme.colors
     val open = view.open
+    val commitId = view.commit
+    val res = LocalContext.current.resources
+    val ago = { at: ChangesCommit -> agoText(nowMs - at.timeS * 1000, res) }
+    val commit = commitId?.let { id -> (view.commits as? ChangesCommits.Listed)?.commits?.firstOrNull { it.id == id } }
     Column(modifier.fillMaxSize().background(c.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        if (open == null) {
+        if (open == null && commitId == null) {
             ChangesTitle(CHANGES, listSubtitle(agent, space, view.list), onBack)
-            Box(Modifier.fillMaxWidth().weight(1f)) { ListBody(view.list, listScroll, onOpen, onRetry) }
+            Box(Modifier.fillMaxWidth().weight(1f)) { ListBody(view, ago, listScroll, onOpen, onOpenCommit, onRetry) }
+        } else if (open == null) {
+            val r = commit?.let { commitRow(it, ago(it)) }
+            ChangesTitle(r?.subject ?: commitId.orEmpty().take(7), r?.meta.orEmpty(), onBack)
+            Box(Modifier.fillMaxWidth().weight(1f)) { CommitFilesBody(commit?.merge == true, view.files, filesScroll, onOpen, onRetry) }
         } else {
-            val entry = (view.list as? ChangesList.Listed)?.entries?.firstOrNull { it.path == open }
+            val entries = if (commitId != null) (view.files as? ChangesCommitFiles.Listed)?.entries else (view.list as? ChangesList.Listed)?.entries
+            val entry = entries?.firstOrNull { it.path == open }
             val name = open.trimEnd('/').substringAfterLast('/')
             ChangesTitle(name, entry?.let(::diffSubtitle) ?: open.substringBeforeLast('/', ""), onBack)
             Box(Modifier.fillMaxWidth().weight(1f)) { DiffPane(entry?.kind ?: "changed", view.diff, whole, diffScroll, onRetry, onWhole) }
@@ -175,19 +197,124 @@ private fun OutlineButton(text: String, modifier: Modifier = Modifier, onClick: 
     ) { BasicText(text, style = KuddeType.settingRow.copy(color = c.fg)) }
 }
 
+/** Keys of the rows that are not files: a path never holds a NUL. */
+private const val NOT_A_PATH = "\u0000"
+
 @Composable
-private fun ListBody(list: ChangesList, state: LazyListState, onOpen: (String) -> Unit, onRetry: () -> Unit) {
-    when (list) {
+private fun ListBody(
+    view: ChangesView,
+    ago: (ChangesCommit) -> String,
+    state: LazyListState,
+    onOpen: (String) -> Unit,
+    onOpenCommit: (String) -> Unit,
+    onRetry: () -> Unit,
+) {
+    when (val list = view.list) {
         ChangesList.Reading -> Empty(null, READING)
         ChangesList.NotARepo -> Empty(NOT_A_REPO, null)
         is ChangesList.Failed -> Empty(FAILED, list.line, mono = true, onRetry = onRetry)
-        is ChangesList.Listed -> if (list.entries.isEmpty()) {
-            Empty(NONE, NONE_DETAIL)
-        } else {
-            LazyColumn(Modifier.fillMaxSize(), state) {
-                itemsIndexed(list.entries, key = { _, e -> e.path }) { _, e -> FileRow(e, onOpen) }
-                if (list.capped) item(key = "capped") { CapNote() }
+        is ChangesList.Listed -> {
+            val section = commitsSection(view.commits)
+            if (list.entries.isEmpty() && section == null) {
+                Empty(NONE, noneDetail(view))
+            } else {
+                LazyColumn(Modifier.fillMaxSize(), state) {
+                    if (list.entries.isEmpty()) item(key = NOT_A_PATH + "none") { NoneLine() }
+                    itemsIndexed(list.entries, key = { _, e -> e.path }) { _, e -> FileRow(e, onOpen) }
+                    if (list.capped) item(key = "capped") { CapNote() }
+                    if (section != null) commitItems(section, ago, onOpenCommit, onRetry)
+                }
             }
+        }
+    }
+}
+
+/** "No changes since the last commit" above the section, in place of the centred state. */
+@Composable
+private fun NoneLine() {
+    val c = KuddeTheme.colors
+    val border = c.border
+    BasicText(
+        NONE,
+        style = KuddeType.settingRow.copy(color = c.muted),
+        modifier = Modifier.fillMaxWidth()
+            .drawBehind { drawLine(border, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1.dp.toPx()) }
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+    )
+}
+
+/** The section below the uncommitted list: its heading and commits, or its note. */
+private fun LazyListScope.commitItems(section: CommitsSection, ago: (ChangesCommit) -> String, onOpenCommit: (String) -> Unit, onRetry: () -> Unit) {
+    section.heading?.let { h -> item(key = NOT_A_PATH + "heading") { SectionHeading(h) } }
+    section.note?.let { n ->
+        item(key = NOT_A_PATH + "note") { SectionNote(n, section.line, if (n == FAILED) onRetry else null) }
+    }
+    items(section.commits, key = { NOT_A_PATH + it.id }) { CommitRow(it, ago(it), onOpenCommit) }
+    if (section.capped) item(key = NOT_A_PATH + "capped") { Note(COMMITS_CAPPED) }
+}
+
+/** `components.sectionHeader`'s look: 40 high, 13 at 500, dim. */
+@Composable
+private fun SectionHeading(text: String) {
+    val c = KuddeTheme.colors
+    BasicText(
+        text,
+        style = KuddeType.sectionHeader.copy(color = c.dimText),
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.fillMaxWidth().heightIn(min = KuddeLayout.sectionHeaderHeight + 12.dp)
+            .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
+    )
+}
+
+/** One of the section's texts in place of its commits; git's line and Retry under a failure. */
+@Composable
+private fun SectionNote(text: String, line: String?, onRetry: (() -> Unit)?) {
+    val c = KuddeTheme.colors
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        BasicText(text, style = KuddeType.settingRow.copy(fontSize = 14.sp, lineHeight = 20.sp, color = c.muted))
+        if (line != null) BasicText(line, style = DiffText.copy(fontSize = 12.5.sp, lineHeight = 18.sp, color = c.muted))
+        if (onRetry != null) OutlineButton(RETRY, Modifier.padding(top = 6.dp), onRetry)
+    }
+}
+
+/** A commit: its subject, then its short id, age and files; read as "Commit <subject>, <age>, <n> files". */
+@Composable
+private fun CommitRow(commit: ChangesCommit, ago: String, onOpenCommit: (String) -> Unit) {
+    val c = KuddeTheme.colors
+    val r = remember(commit, ago) { commitRow(commit, ago) }
+    val border = c.border
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 60.dp)
+            .drawBehind { drawLine(border, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1.dp.toPx()) }
+            .clickable(role = Role.Button) { onOpenCommit(commit.id) }
+            .clearAndSetSemantics { contentDescription = r.description }
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            BasicText(r.subject, style = KuddeType.rowName.copy(fontSize = 15.5.sp, color = c.fg), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(fontFamily = KuddeFonts.mono, fontFeatureSettings = KuddeFonts.MONO_FEATURES, fontSize = 12.5.sp)) { append(commit.short) }
+                    append(r.meta.removePrefix(commit.short))
+                },
+                style = KuddeType.secondary.copy(color = c.dimText),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** A commit's files, as the uncommitted list shows its own; a merge says what they are against. */
+@Composable
+private fun CommitFilesBody(merge: Boolean, files: ChangesCommitFiles?, state: LazyListState, onOpen: (String) -> Unit, onRetry: () -> Unit) {
+    when (files) {
+        null, ChangesCommitFiles.Reading -> Empty(null, READING)
+        is ChangesCommitFiles.Failed -> Empty(FAILED, files.line, mono = true, onRetry = onRetry)
+        is ChangesCommitFiles.Listed -> LazyColumn(Modifier.fillMaxSize(), state) {
+            if (merge) item(key = NOT_A_PATH + "merge") { Note(MERGE_NOTE) }
+            itemsIndexed(files.entries, key = { _, e -> e.path }) { _, e -> FileRow(e, onOpen) }
+            if (files.capped) item(key = NOT_A_PATH + "capped") { CapNote() }
         }
     }
 }
@@ -259,9 +386,13 @@ private fun FileRow(e: ChangesEntry, onOpen: (String) -> Unit) {
 }
 
 @Composable
-private fun CapNote() {
+private fun CapNote() = Note(CAPPED)
+
+/** A line of the table's texts among the rows. */
+@Composable
+private fun Note(text: String) {
     val c = KuddeTheme.colors
-    BasicText(CAPPED, style = KuddeType.secondary.copy(color = c.dimText), modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
+    BasicText(text, style = KuddeType.secondary.copy(color = c.dimText), modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
 }
 
 @Composable

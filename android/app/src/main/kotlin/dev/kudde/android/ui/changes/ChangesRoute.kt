@@ -22,6 +22,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.kudde_mobile.ChangesCommitFiles
 import uniffi.kudde_mobile.ChangesDiff
 import uniffi.kudde_mobile.ChangesInterface
 import uniffi.kudde_mobile.ChangesList
@@ -56,16 +57,27 @@ suspend fun followChanges(changes: ChangesInterface, waitMs: UInt = WAIT_MS, sho
     }
 }
 
-enum class ChangesBack { ToList, Close }
+enum class ChangesBack { ToList, ToCommit, Close }
 
-/** Back from a diff shows the list; from the list it closes the screen. */
-fun backFrom(view: ChangesView): ChangesBack = if (view.open != null) ChangesBack.ToList else ChangesBack.Close
+/** Back from a diff shows the list (a commit's diff: that commit's files); from a commit's files the list; from the list it closes the screen. */
+fun backFrom(view: ChangesView): ChangesBack = when {
+    view.open != null && view.commit != null -> ChangesBack.ToCommit
+    view.open != null || view.commit != null -> ChangesBack.ToList
+    else -> ChangesBack.Close
+}
+
+/** A tapped commit, drawn reading before the hub has read its files. */
+fun openingCommit(view: ChangesView, id: String): ChangesView =
+    view.copy(commit = id, files = ChangesCommitFiles.Reading, open = null, diff = null)
+
+/** A commit's files again, without waiting for the hub. */
+fun toFiles(view: ChangesView): ChangesView = view.copy(open = null, diff = null)
 
 /** A tapped file, drawn reading before the hub has fetched it. */
 fun opening(view: ChangesView, path: String): ChangesView = view.copy(open = path, diff = ChangesDiff.Reading)
 
 /** The list again, without waiting for the hub. */
-fun toList(view: ChangesView): ChangesView = view.copy(open = null, diff = null)
+fun toList(view: ChangesView): ChangesView = view.copy(open = null, diff = null, commit = null, files = null)
 
 /**
  * The Changes screen for one terminal: [changes] is the hub's object (null
@@ -80,7 +92,8 @@ fun ChangesRoute(changes: ChangesInterface?, agent: String, space: String, onClo
     val scope = rememberCoroutineScope()
     val listScroll = rememberLazyListState()
     // A diff keeps its place when it is read again; another file starts at its top.
-    val diffScroll = remember(view.open) { LazyListState() }
+    val diffScroll = remember(view.commit, view.open) { LazyListState() }
+    val filesScroll = remember(view.commit) { LazyListState() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(changes) {
         if (changes == null) return@LaunchedEffect
@@ -89,18 +102,25 @@ fun ChangesRoute(changes: ChangesInterface?, agent: String, space: String, onClo
     fun open(path: String?) {
         val c = changes ?: return
         whole = false
-        view = if (path == null) toList(view) else opening(view, path)
+        view = if (path == null) toFiles(view) else opening(view, path)
         scope.launch { view = withContext(Dispatchers.IO) { c.open(path) } }
+    }
+    fun openCommit(id: String?) {
+        val c = changes ?: return
+        whole = false
+        view = if (id == null) toList(view) else openingCommit(view, id)
+        scope.launch { view = withContext(Dispatchers.IO) { c.openCommit(id) } }
     }
     val back = {
         when (backFrom(view)) {
-            ChangesBack.ToList -> open(null)
+            ChangesBack.ToCommit -> open(null)
+            ChangesBack.ToList -> if (view.open != null) open(null) else openCommit(null)
             ChangesBack.Close -> onClose()
         }
     }
-    // A file owns the ordinary step back to the list. On the list, the host
+    // A file or a commit owns the ordinary step back. On the list, the host
     // owns Back so its predictive pop can seek, cancel and commit the cover.
-    BackHandler(enabled = backFrom(view) == ChangesBack.ToList, onBack = back)
+    BackHandler(enabled = backFrom(view) != ChangesBack.Close, onBack = back)
     ChangesScreen(
         agent = agent,
         space = space,
@@ -115,6 +135,8 @@ fun ChangesRoute(changes: ChangesInterface?, agent: String, space: String, onClo
         onWhole = { whole = true },
         listScroll = listScroll,
         diffScroll = diffScroll,
+        onOpenCommit = { openCommit(it) },
+        filesScroll = filesScroll,
     )
 }
 

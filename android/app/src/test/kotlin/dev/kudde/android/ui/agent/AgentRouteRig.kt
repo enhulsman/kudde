@@ -322,6 +322,7 @@ class FakeAgentPorts : AgentPorts {
             private val view = ChangesView(ChangesList.NotARepo, null, null)
             override fun read() = io.call { view }
             override fun open(path: String?) = io.call { view }
+            override fun openCommit(id: String?) = io.call { view }
             override fun waitChange(timeoutMs: UInt): Boolean = io.waitForEvent(signal)
             override fun leave() = io.call { signal.release() }
         }
@@ -421,6 +422,7 @@ fun FakeAgentPorts.withListedChanges(paths: List<String> = listOf("docs/guide.md
                         v.copy(open = path, diff = if (path == null) null else uniffi.kudde_mobile.ChangesDiff.Reading)
                     }
                 }
+                override fun openCommit(id: String?) = io.call { view.get() }
                 override fun waitChange(timeoutMs: UInt) = io.waitForEvent(signal)
                 override fun leave() = io.call { signal.release() }
             }
