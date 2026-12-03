@@ -1,6 +1,6 @@
 ## 1. Owner
 
-- [ ] 1.1 Owner answers the three picks (shared label, ends with the process, menu and crossed bell) and approves the texts.
+- [x] 1.1 Owner answers the three picks (shared label, ends with the process, menu and crossed bell) and approves the texts. (3 December: all three as proposed; "Mute alerts", "Unmute alerts" and TalkBack "muted" approved as written; the two costs in design D2 stay known limits.)
 
 ## 2. Tests first, from the scenarios
 
