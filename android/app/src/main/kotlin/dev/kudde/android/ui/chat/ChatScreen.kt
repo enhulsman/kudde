@@ -156,11 +156,14 @@ fun ChatScreen(
     focusOther: Boolean = true,
     /** The person's text keys, drawn as one row above the message box (compose-shortcuts); none: no row. */
     textKeys: List<TextKey> = emptyList(),
+    /** Brings a file the agent sent into the cache (sent-files); none in screenshots. */
+    sent: SentFiles = SentFiles.None,
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
     val found = !chatLooking(poll) && poll != null && (poll.found == ChatFound.FOUND || poll.found == ChatFound.EMPTY || poll.exited)
     val broken = poll?.health is ChatHealth.Broken
+    val files = rememberSentActions(sent, state)
     Box(modifier.fillMaxSize().background(c.bg)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
             // The gauge keeps its place (spaces spec): as today, text; it gives way first where the bar is narrow.
@@ -179,7 +182,7 @@ fun ChatScreen(
                 when {
                     chatLooking(poll) -> Centered(LOOKING)
                     !found -> Centered(NO_CONVERSATION, onTerminal)
-                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal, verbTheme, ownWords)
+                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal, files, verbTheme, ownWords)
                 }
                 if (hint != null && map != null) {
                     dev.kudde.android.ui.hint.TitleBarHintCard(
@@ -243,7 +246,24 @@ fun ChatScreen(
                 onClose = { state.card.preview = null },
             )
         }
-        state.viewer?.let { v -> ImageViewer(v.image, viewerImages(rows, v), images, onShow = { state.viewer = v.copy(image = it) }) { state.viewer = null } }
+        state.viewer?.let { v ->
+            ImageViewer(
+                v.image, viewerImages(rows, v), images, onShow = { state.viewer = v.copy(image = it) },
+                top = { key -> sentFileOf(rows, key)?.let { f -> SaveButton(f.name, { files.save(f) }, onDark = true) } },
+            ) { state.viewer = null }
+        }
+        when (val o = state.files.opened) {
+            is Opened.Player -> SentPlayer(o.file.name, o.path, onSave = { files.save(o.file) }, onClose = { state.files.opened = null })
+            is Opened.Markdown -> SentMarkdownView(o.file.name, o.text, onSave = { files.save(o.file) }, onBack = { state.files.opened = null })
+            null -> Unit
+        }
+        // Above the message box, and over a full-screen file when one is open.
+        state.files.notice?.let { n ->
+            SentNoticeBar(
+                n, onSave = files.save, onDone = { if (state.files.notice === n) state.files.notice = null },
+                modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 84.dp),
+            )
+        }
     }
 }
 
@@ -319,6 +339,7 @@ private fun Messages(
     animate: Boolean,
     onOlder: () -> Unit,
     onTerminal: () -> Unit,
+    files: SentActions,
     verbTheme: VerbTheme = VerbTheme.Default,
     ownWords: List<String> = emptyList(),
 ) {
@@ -389,7 +410,7 @@ private fun Messages(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             items(rows, key = { it.key }) { row ->
-                Arrives(state.live.since(row.key), animate) { RowContent(row, state, images, working, animate, row.key == landKey, ::front) }
+                Arrives(state.live.since(row.key), animate) { RowContent(row, state, images, working, animate, row.key == landKey, ::front, files) }
             }
             items(pending, key = { "pending ${it.id}" }) { p ->
                 PendingBubble(p, now, onTerminal, onDismiss = { state.drop(p.id) }, onDismissWait = { state.update(p.id) { it.dismissWait() } })
@@ -404,13 +425,15 @@ private fun Messages(
 
 /** One row of the conversation; [front] closes the keyboard before a sheet or the viewer opens. */
 @Composable
-private fun RowContent(row: ChatRow, state: ChatState, images: ChatImageSource, working: Boolean, animate: Boolean, land: Boolean = false, front: (() -> Unit) -> Unit) {
+private fun RowContent(row: ChatRow, state: ChatState, images: ChatImageSource, working: Boolean, animate: Boolean, land: Boolean = false, front: (() -> Unit) -> Unit, files: SentActions) {
     when (row.kind) {
         "user" -> UserBubble(row, images) { key -> front { state.viewer = Viewer(row.key, key) } }
         "said" -> Copyable(row.text) { Said(row.text) }
         // A note Claude Code writes while it works: the agent's own words, a step quieter, as its terminal shows them.
         "update" -> Copyable(row.text) { MdText(inline(row.text), KuddeType.body.copy(color = KuddeTheme.colors.dimText)) }
         "agent" -> AgentCard(row)
+        // Files the agent sent: its caption as an answer, then the files.
+        "files" -> SentItem(row, state.files, images, files) { Copyable(row.text) { Said(row.text) } }
         "tools" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ToolLine(
                 row.calls, live = shimmers(row.calls, working), animate,
@@ -528,7 +551,7 @@ private fun UserBubble(row: ChatRow, images: ChatImageSource, onOpen: (String) -
 
 /** The message's text is selectable as usual; a small Copy under it copies all of it. */
 @Composable
-private fun Copyable(text: String, end: Boolean = false, content: @Composable () -> Unit) {
+internal fun Copyable(text: String, end: Boolean = false, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (end) Alignment.End else Alignment.Start) {
         SelectionContainer { content() }
         CopyButton(text, Modifier.padding(8.dp))
@@ -573,7 +596,7 @@ private fun AgentCard(row: ChatRow) {
 }
 
 @Composable
-private fun Said(text: String, maxBlocks: Int = Int.MAX_VALUE) {
+internal fun Said(text: String, maxBlocks: Int = Int.MAX_VALUE) {
     MdBlocks(markdownBlocks(text).take(maxBlocks), KuddeTheme.colors.fg)
 }
 

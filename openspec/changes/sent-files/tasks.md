@@ -7,15 +7,15 @@
 
 - [x] 2.1 Parser (`kudde-chat`): fixtures shaped as the probed records (names and paths invented): one item per call at its place; caption; display render, attach and missing; delivered and refused files; a result without `toolUseResult`; a call without a result shows nothing; no tool row.
 - [x] 2.2 Fetch (`kudde-mobile`): the ranged script over a temp file (size line, pieces, last short piece, a size change, a missing file, over 30 MiB); the bridge assembles pieces into the cache and renames only when complete; the cache key by session and file id.
-- [ ] 2.3 Android: the item's rows per kind and display; a tap per type (image, video, Markdown, other) in both displays; the Markdown view; Save from the viewer, player, Markdown view and a row (dialog result written, cancelled, failed, file gone, not delivered = no Save); the texts; TalkBack descriptions; the player route's error text; "Open with" with and without a handler, the no-handler notice's Save (Robolectric); screenshots in both themes.
-- [ ] 2.4 Record the red runs before implementing.
+- [x] 2.3 Android: the item's rows per kind and display; a tap per type (image, video, Markdown, other) in both displays; the Markdown view; Save from the viewer, player, Markdown view and a row (dialog result written, cancelled, failed, file gone, not delivered = no Save); the texts; TalkBack descriptions; the player route's error text; "Open with" with and without a handler, the no-handler notice's Save (Robolectric); screenshots in both themes.
+- [x] 2.4 Record the red runs before implementing.
   - Rust (3 December): `cargo test -p kudde-chat --test sent_files --test sent_fetch` did not compile, 6 errors (no `sent` module, no `Item::SentFiles`, no `is_shown`); `cargo test -p kudde-mobile --lib` did not compile, 48 errors (no `ChatSentFile`, `ChatFileFetch`, `SentFileProgress`, cache and fetch functions). Then green: workspace 821, kudde-mobile --features vt 363, fmt, clippy -D warnings both ways.
-  - Android: to do.
+  - Android (3 December): `./gradlew :app:testDebugUnitTest --tests "*Sent*"` did not compile, 186 errors, all unresolved references (no `SentFiles`, `SentState`, `Look`, `Tap`, `sizeText`, `ChatState.files`, `SentPlayer`, `SentMarkdownView`, the `sent_*` strings). Then green: the 54 sent-files tests (SentFilesTest 15, ChatSentFilesTest 34, ChatSentScreenshotTest 5), and the whole app suite.
 
 ## 3. Implement and verify
 
 - [x] 3.1 Parser item and its bridge record (UniFFI).
 - [x] 3.2 Ranged fetch and cache.
-- [ ] 3.3 Rows, the player route, the Markdown view, Save through the save dialog, the file provider and "Open with".
-- [ ] 3.4 Disk guard, then the Rust tests (kudde-mobile with and without `--features vt`) and `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
+- [x] 3.3 Rows, the player route, the Markdown view, Save through the save dialog, the file provider and "Open with".
+- [x] 3.4 Disk guard, then the Rust tests (kudde-mobile with and without `--features vt`) and `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`. (3 December: Gradle green, 1585 tests, 0 failures; Rust untouched since 3.2, its runs above stand.)
 - [ ] 3.5 Phone check on the test phone with a fake agent's log: an image, a 20 MB video, a Markdown file, a PDF, a deleted file; save one of each into Downloads.
