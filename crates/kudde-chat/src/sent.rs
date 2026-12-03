@@ -94,9 +94,7 @@ impl SentFile {
     /// delivered.
     pub(crate) fn from_attachment(a: &Value) -> Option<Self> {
         let path = a["path"].as_str().filter(|p| !p.is_empty())?;
-        let refused = a.get("upload_error").is_some()
-            || a.get("upload_error_code").is_some()
-            || a["pathValidated"] == false;
+        let refused = refused(a);
         Some(SentFile {
             path: path.to_owned(),
             name: name_of(path),
@@ -115,33 +113,42 @@ impl SentFile {
     }
 }
 
+/// An entry of `toolUseResult.attachments` Claude Code did not deliver.
+pub(crate) fn refused(a: &Value) -> bool {
+    a.get("upload_error").is_some()
+        || a.get("upload_error_code").is_some()
+        || a["pathValidated"] == false
+}
+
 /// A call's path as Claude Code reads it: a relative one is resolved in
-/// the session's working folder `cwd` (when known), as the result lists it.
-pub(crate) fn resolve(cwd: &str, path: &str) -> String {
-    if path.starts_with('/') || cwd.is_empty() {
-        path.to_owned()
-    } else {
+/// the call record's own working folder `cwd`, as the result lists it.
+/// None when it cannot be told which file is meant: a relative path
+/// without an absolute `cwd`, or a `..` (see [`normal`]).
+pub(crate) fn resolve(cwd: &str, path: &str) -> Option<String> {
+    if path.starts_with('/') {
+        normal(path)
+    } else if cwd.starts_with('/') {
         normal(&format!("{}/{path}", cwd.trim_end_matches('/')))
+    } else {
+        None
     }
 }
 
-/// `path` with `.` and empty parts dropped and `..` applied, by its text
-/// alone (no link is looked at); a relative path is left as it is.
-pub(crate) fn normal(path: &str) -> String {
+/// `path` with `.` and empty parts dropped, by its text alone; a relative
+/// path is left as it is. None with a `..` part: the folder before it may
+/// be a link the machine follows first, so `..` is never applied as text.
+pub(crate) fn normal(path: &str) -> Option<String> {
+    if path.split('/').any(|p| p == "..") {
+        return None;
+    }
     if !path.starts_with('/') {
-        return path.to_owned();
+        return Some(path.to_owned());
     }
-    let mut parts: Vec<&str> = Vec::new();
-    for p in path.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    format!("/{}", parts.join("/"))
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    Some(format!("/{}", parts.join("/")))
 }
 
 fn name_of(path: &str) -> String {

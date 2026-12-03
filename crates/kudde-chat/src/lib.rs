@@ -168,6 +168,8 @@ pub struct Parser {
     completed: HashSet<String>,
     last_text_id: Option<String>,
     cwd: String,
+    /// The `cwd` of the record being read; empty when it has none.
+    record_cwd: String,
     lines: u32,
     recognised: u32,
     unknown: u32,
@@ -269,6 +271,7 @@ impl Parser {
             completed: HashSet::new(),
             last_text_id: None,
             cwd: String::new(),
+            record_cwd: String::new(),
             lines: 0,
             recognised: 0,
             unknown: 0,
@@ -587,6 +590,10 @@ impl Parser {
         {
             self.recognised += 1;
         }
+        v["cwd"]
+            .as_str()
+            .unwrap_or("")
+            .clone_into(&mut self.record_cwd);
         if let Some(cwd) = v["cwd"].as_str() {
             self.cwd = cwd.to_owned();
         }
@@ -775,7 +782,11 @@ impl Parser {
             .flatten()
             .filter_map(Value::as_str)
             .filter(|p| !p.is_empty())
-            .map(|p| sent::SentFile::from_path(&sent::resolve(&self.cwd, p), true))
+            .map(|p| match sent::resolve(&self.record_cwd, p) {
+                Some(path) => sent::SentFile::from_path(&path, true),
+                // Which file is meant cannot be told: never fetched.
+                None => sent::SentFile::from_path(p, false),
+            })
             .collect();
         self.last_text_id = None;
         self.agent_wrote();
@@ -797,6 +808,10 @@ impl Parser {
     /// a listed path the call did not name was not delivered: the result
     /// never makes the phone read a file the agent did not send.
     fn claude_sent(&mut self, i: usize, result: &Value, failed: bool) {
+        // The first result is final: a second one for the call changes nothing.
+        if matches!(self.items.get(i), Some(Item::SentFiles { done: true, .. })) {
+            return;
+        }
         self.touch(i);
         self.agent_wrote();
         let Some(Item::SentFiles {
@@ -813,13 +828,18 @@ impl Parser {
             files.iter_mut().for_each(|f| f.delivered = false);
             return;
         }
-        let listed: Option<Option<Vec<_>>> = result["attachments"]
-            .as_array()
-            .map(|a| a.iter().map(sent::SentFile::from_attachment).collect());
+        let list = result["attachments"].as_array();
+        let listed: Option<Option<Vec<_>>> =
+            list.map(|a| a.iter().map(sent::SentFile::from_attachment).collect());
         if let Some(mut listed) = listed.flatten().filter(|l| !l.is_empty()) {
-            let mut asked: Vec<String> = files.iter().map(|f| sent::normal(&f.path)).collect();
+            let mut asked: Vec<String> = files
+                .iter()
+                .filter(|f| f.delivered)
+                .filter_map(|f| sent::normal(&f.path))
+                .collect();
             for f in &mut listed {
-                match asked.iter().position(|a| *a == sent::normal(&f.path)) {
+                let at = sent::normal(&f.path).and_then(|p| asked.iter().position(|a| *a == p));
+                match at {
                     Some(at) => {
                         asked.swap_remove(at);
                     }
@@ -837,6 +857,10 @@ impl Parser {
             {
                 *display = d;
             }
+        } else if list.into_iter().flatten().any(sent::refused) {
+            // A list that cannot be read whole still says a file was
+            // refused, and not always which: none of the call's is delivered.
+            files.iter_mut().for_each(|f| f.delivered = false);
         }
     }
 

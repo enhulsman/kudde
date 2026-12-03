@@ -101,6 +101,14 @@ application/zip 9, image/gif 2, application/pdf 1. Delivered sizes: median
   fetched. The call-path fallback also resolves a relative path in `cwd`.
   An empty path is no file (in the call: left out; in the result: as an
   entry without a path, so the call's paths stand).
+- Fix round 247, all reading "Not delivered" (existing text), never
+  fetched: a path with a `..` part, in the call or the result (the folder
+  before it may be a link the machine follows first, so `..` is never
+  applied as text; only `.` and repeated `/` are dropped); a relative call
+  path whose own record has no absolute `cwd` (an earlier record's folder
+  is not the call's); every file of a result whose list cannot be read
+  whole while an entry in it is refused. The first result of a call is
+  final: a second one for the same call changes nothing.
 - A symbolic link at the path is never followed: the fetch reads it as
   "Changed since it was sent" (existing text). The script opens the file
   once, checks the opened file is the non-link file at the path, and reads
@@ -134,7 +142,16 @@ Known limits, left as they are:
   expanded, the file reads "Not delivered" (no such call in the probed logs).
 - Two writes of the same length within one tick of the file system's
   clock (a few milliseconds) with a piece read between them share a
-  version.
+  version. A writer through a shared memory mapping (mmap) can change
+  bytes without moving the modification or change time at all, across
+  ticks too, so a fetch can mix two versions and still be kept.
+- Between the script's type check and its open, a link or a FIFO swapped
+  in at the path is opened (a FIFO can hold the fetch until it is
+  stopped). A swap that stays is still caught: the opened file must be
+  the non-link file at the path before any byte is sent.
+- Two files in one session with the same `file_uuid`, name and size
+  (a reused or malformed id) share one cache file: the second shows and
+  saves the first's bytes.
 
 ## Build notes (Android half, 3 December)
 
