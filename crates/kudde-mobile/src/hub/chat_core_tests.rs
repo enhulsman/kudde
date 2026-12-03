@@ -868,3 +868,43 @@ fn a_chat_is_answered_once_the_desk_answers_a_lookup() {
     missed.take_watch_lookup(&term("idle"), Some(Lookup::Missed("no session file")), t0);
     assert!(missed.view().answered, "a missing log is an answer");
 }
+
+// --- Sent files (sent-files spec: "Files the agent sends show in the chat") ---
+
+fn send_files(id: &str, path: &str) -> String {
+    format!(
+        "{{\"type\":\"assistant\",\"sessionId\":\"s\",\"message\":{{\"id\":\"m-{id}\",\"role\":\"assistant\",\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"SendUserFile\",\"input\":{{\"files\":[\"{path}\"],\"caption\":\"Shot\",\"status\":\"normal\",\"display\":\"render\"}}}}]}}}}"
+    )
+}
+fn files_sent(id: &str, path: &str) -> String {
+    format!(
+        "{{\"type\":\"user\",\"sessionId\":\"s\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\"content\":\"1 file delivered to user.\"}}]}},\"toolUseResult\":{{\"caption\":\"Shot\",\"display\":\"render\",\"attachments\":[{{\"path\":\"{path}\",\"size\":10,\"isImage\":true,\"media_type\":\"image/png\",\"pathValidated\":true,\"file_uuid\":\"u-1\"}}]}}}}"
+    )
+}
+
+#[test]
+fn a_sent_files_call_shows_only_once_its_result_is_read() {
+    let t0 = Instant::now();
+    let shot = "/srv/work/website/shots/before.png";
+    let mut lines = vec![said("m1", "Sending"), send_files("toolu_1", shot)];
+    let (mut c, ch) = opened(&lines, t0);
+    let rows = |c: &ChatCore| {
+        c.view()
+            .rows
+            .iter()
+            .map(|r| match &r.item {
+                Item::SentFiles { caption, .. } => format!("files {caption}"),
+                Item::Assistant { text } => format!("said {text}"),
+                other => format!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&c), ["said Sending"]);
+    lines.push(files_sent("toolu_1", shot));
+    lines.push(said("m2", "Done"));
+    c.see(&term("working"), t0);
+    let next = chunk(&lines[2..], end_of(&ch), 0);
+    assert!(c.plan_read().is_some());
+    c.take_read(Ok(next), t0);
+    assert_eq!(rows(&c), ["said Sending", "files Shot", "said Done"]);
+}

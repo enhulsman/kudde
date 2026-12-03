@@ -542,6 +542,7 @@ impl ChatCore {
             .items()
             .iter()
             .zip(&o.keys)
+            .filter(|(item, _)| item.is_shown())
             .map(|(item, key)| Row {
                 key: *key,
                 item: item.clone(),

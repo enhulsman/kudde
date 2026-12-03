@@ -8,11 +8,13 @@
 
 use super::HubCore;
 use super::chat_core::{ChatCore, Kind, Read, Row, Term};
+use super::sent::{ChatFileFetch, ChatSentFile, SentFileProgress, chat_sent_file};
 use base64::Engine;
 use herdr_proto::rpc::{CallError, Client, Stream, StreamItem};
 use kudde_chat::locate::{self, Lookup};
 use kudde_chat::question::{self, Answer, Moved, Progress, Shape, State};
 use kudde_chat::send::{self, Refusal, Seen};
+use kudde_chat::sent::Display;
 use kudde_chat::{Agent, Health, Image, Item, image, tail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -55,13 +57,21 @@ pub struct ChatRow {
     /// The row's identity (design D3): kept while the log grows and is read
     /// back, so the screen keys its list by it.
     pub key: String,
-    /// "user", "said", "tools", "note" or "agent".
+    /// "user", "said", "tools", "note", "agent", or "files" (files the
+    /// agent sent: `text` is the caption, then [`ChatRow::files`]).
     pub kind: String,
     pub text: String,
     /// For "agent": who sent it (a subagent's task, or a session's name).
     pub from: String,
     pub images: Vec<ChatImage>,
     pub calls: Vec<ChatCall>,
+    /// For "files": "render", "attach" (every file a row), or empty when
+    /// the log has none (drawn as "render").
+    #[uniffi(default)]
+    pub display: String,
+    /// For "files": the files, in the order sent.
+    #[uniffi(default)]
+    pub files: Vec<ChatSentFile>,
 }
 
 /// One option of a question card (chat-questions).
@@ -418,6 +428,8 @@ fn chat_row(r: &Row, session: &str) -> ChatRow {
         from: String::new(),
         images: vec![],
         calls: vec![],
+        display: String::new(),
+        files: vec![],
     };
     match &r.item {
         Item::User { text, images } => ChatRow {
@@ -431,6 +443,21 @@ fn chat_row(r: &Row, session: &str) -> ChatRow {
         },
         Item::Note { text } => row("note", text),
         Item::Update { text } => row("update", text),
+        Item::SentFiles {
+            caption,
+            display,
+            files,
+            ..
+        } => ChatRow {
+            display: match display {
+                Display::Render => "render",
+                Display::Attach => "attach",
+                Display::Missing => "",
+            }
+            .into(),
+            files: files.iter().map(|f| chat_sent_file(f, session)).collect(),
+            ..row("files", caption)
+        },
         Item::Tools { calls } => ChatRow {
             calls: calls
                 .iter()
@@ -984,6 +1011,25 @@ impl Chat {
         let core = self.core.clone();
         core.runtime()
             .block_on(self.send_answers_async(id, answers, from))
+    }
+
+    /// A file the agent sent, in the cache folder `dir` (the app's
+    /// `<cache dir>/sent-files`): a cached copy at once, else fetched from
+    /// the machine in pieces, `progress` told of each. Blocks.
+    pub fn sent_file(
+        &self,
+        dir: String,
+        file: ChatSentFile,
+        progress: Option<Arc<dyn SentFileProgress>>,
+    ) -> ChatFileFetch {
+        let core = self.core.clone();
+        core.runtime().block_on(super::sent::fetch(
+            std::path::Path::new(&dir),
+            &file,
+            kudde_chat::sent::PIECE,
+            |argv| self.exec_bytes(argv),
+            progress.as_deref(),
+        ))
     }
 
     /// The bytes of one image from [`ChatImage::key`], fetched from the desk
@@ -1944,6 +1990,29 @@ impl Chat {
         }
     }
 
+    /// One `machine.exec` run's stdout; `Err` without a connection, or for a
+    /// run that failed, timed out or was cut at the 8 MB cap.
+    async fn exec_bytes(&self, argv: Vec<String>) -> Result<Vec<u8>, ()> {
+        let c = self.core.live_conn(&self.machine).ok_or(())?.client;
+        let got = c
+            .call_timeout(
+                "machine.exec",
+                json!({"argv": argv, "timeout": 30}),
+                Duration::from_secs(120),
+            )
+            .await
+            .map_err(|_| ())?;
+        if got["truncated"] == true
+            || got["timed_out"] == true
+            || got.get("code").is_some_and(|code| code.as_i64() != Some(0))
+        {
+            return Err(());
+        }
+        base64::engine::general_purpose::STANDARD
+            .decode(got["stdout"].as_str().ok_or(())?)
+            .map_err(|_| ())
+    }
+
     async fn fetch_image(&self, key: &str) -> Option<Vec<u8>> {
         self.fetch_image_checked(key).await.ok().flatten()
     }
@@ -2572,5 +2641,168 @@ mod tests {
             (c.key.as_str(), c.kind.as_str(), c.text.as_str()),
             ("2048:1", "note", "Interrupted")
         );
+    }
+
+    #[test]
+    fn a_sent_files_row_carries_its_caption_display_and_files() {
+        use kudde_chat::sent::{Display, SentFile};
+        let f = |path: &str, media: &str, delivered: bool| SentFile {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            size: Some(10),
+            media_type: Some(media.into()),
+            delivered,
+            file_id: delivered.then(|| "u-1".into()),
+        };
+        for (display, shown) in [
+            (Display::Render, "render"),
+            (Display::Attach, "attach"),
+            (Display::Missing, ""),
+        ] {
+            let r = Row {
+                key: (512, 0),
+                item: Item::SentFiles {
+                    caption: "Before and after".into(),
+                    display,
+                    files: vec![
+                        f("/srv/work/website/shots/before.png", "image/png", true),
+                        f("/tmp/site.zip", "application/zip", false),
+                    ],
+                    done: true,
+                },
+            };
+            let c = chat_row(&r, "session-a");
+            assert_eq!(
+                (c.key.as_str(), c.kind.as_str(), c.text.as_str()),
+                ("512:0", "files", "Before and after")
+            );
+            assert_eq!(c.display, shown);
+            assert_eq!(c.files.len(), 2);
+            assert_eq!(c.files[0].kind, "image");
+            assert_eq!(c.files[0].cache_key, "session-a/u-1");
+            assert!(!c.files[1].delivered);
+            assert!(c.images.is_empty() && c.calls.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_sent_file_is_fetched_over_machine_exec_into_the_cache() {
+        use herdr_proto::wire;
+        use tokio::io::AsyncWriteExt;
+        struct NoDial;
+        impl crate::link::Dialer for NoDial {
+            fn dial(&self, _: crate::link::Target) -> crate::link::Dialing {
+                Box::pin(async { Err(crate::link::DialError::Rejected) })
+            }
+        }
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("../../target/mobile-sent-file-exec-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        let data: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+        std::fs::write(&clip, &data).unwrap();
+        let truncate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let hub;
+        {
+            let _enter = rt.enter();
+            hub = HubCore::start(dir.clone(), Arc::new(NoDial));
+            let (app, remote) = tokio::io::duplex(65536);
+            let (r, w) = tokio::io::split(app);
+            let client = Client::start(r, w);
+            let mut live = super::super::Live::paused();
+            live.epoch = 1;
+            hub.state
+                .lock()
+                .unwrap()
+                .live
+                .insert("workstation".into(), live);
+            let conn = super::super::Conn {
+                epoch: 1,
+                client,
+                sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+            };
+            hub.conns.lock().unwrap().insert(
+                "workstation".into(),
+                tokio::sync::watch::channel(Some(conn)).0,
+            );
+            let truncate = truncate.clone();
+            rt.spawn(async move {
+                let (mut r, mut w) = tokio::io::split(remote);
+                while let Ok(Some(frame)) = wire::read_frame(&mut r).await {
+                    if frame.channel != 0 || frame.kind != wire::DATA {
+                        continue;
+                    }
+                    let req: Value = serde_json::from_slice(&frame.payload).unwrap();
+                    assert_eq!(req["method"], "machine.exec");
+                    let args: Vec<_> = req["params"]["argv"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_str().unwrap())
+                        .collect();
+                    let out = std::process::Command::new(args[0])
+                        .args(&args[1..])
+                        .output()
+                        .unwrap();
+                    let cut = truncate.load(std::sync::atomic::Ordering::SeqCst);
+                    let reply = json!({"jsonrpc":"2.0","id":req["id"],"result":{
+                        "stdout":base64::engine::general_purpose::STANDARD.encode(out.stdout),
+                        "code":out.status.code(),"timed_out":false,"truncated":cut}});
+                    if w.write_all(&wire::encode(0, wire::DATA, reply.to_string().as_bytes()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+        let chat = Chat::new(hub.clone(), "workstation".into(), "t1".into());
+        let cache = dir.join("sent-files");
+        let file = super::super::sent::chat_sent_file(
+            &kudde_chat::sent::SentFile {
+                path: clip.to_str().unwrap().into(),
+                name: "clip.mp4".into(),
+                size: Some(5000),
+                media_type: Some("video/mp4".into()),
+                delivered: true,
+                file_id: Some("u-9".into()),
+            },
+            "session-a",
+        );
+        truncate.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            chat.sent_file(cache.to_str().unwrap().into(), file.clone(), None),
+            ChatFileFetch::Failed,
+            "a cut reply is a failure"
+        );
+        truncate.store(false, std::sync::atomic::Ordering::SeqCst);
+        let got = chat.sent_file(cache.to_str().unwrap().into(), file.clone(), None);
+        let ChatFileFetch::Ready { path } = got else {
+            panic!("{got:?}");
+        };
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert!(path.starts_with(cache.to_str().unwrap()));
+        std::fs::remove_file(&clip).unwrap();
+        assert_eq!(
+            chat.sent_file(cache.to_str().unwrap().into(), file.clone(), None),
+            ChatFileFetch::Ready { path: path.clone() },
+            "the cached copy, though gone from the machine"
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            chat.sent_file(cache.to_str().unwrap().into(), file.clone(), None),
+            ChatFileFetch::Gone
+        );
+        hub.conns.lock().unwrap().remove("workstation");
+        assert_eq!(
+            chat.sent_file(cache.to_str().unwrap().into(), file, None),
+            ChatFileFetch::Failed,
+            "no connection"
+        );
+        hub.shutdown();
     }
 }
