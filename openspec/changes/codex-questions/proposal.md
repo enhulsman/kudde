@@ -2,7 +2,8 @@
 
 ## Summary for the owner
 
-**Yours to decide** (each with my pick; nothing is built until you answer):
+**Answered** (Ezra, 3 December, via the desk: "yes to all"; the three
+picks below stand and the texts are approved):
 
 1. **What the card offers.** My pick: the options, and Codex's own "None of
    the above" with an optional note, answered from the card as a Claude Code
@@ -27,8 +28,8 @@ that question). No hook is needed: Codex writes the question into its own
 log before it waits. Outside Plan mode Codex does not ask such questions, so
 nothing else changes.
 
-**New texts, word for word** (`TEXT PENDING` until approved; everything
-else reuses the question card's approved texts):
+**New texts, word for word** (approved 3 December; everything else reuses
+the question card's approved texts):
 
 | Where | Text |
 |---|---|
@@ -58,7 +59,19 @@ though the phone could answer it as it answers Claude Code.
   show in a second column.
 - Down moves the pointer, Enter submits; Tab on "None of the above" opens a
   note row, and Enter sends the note with it. Esc interrupts the turn.
-- Not tried: several questions in one call, the digit keys.
+- Not tried in that probe: several questions in one call, the digit keys.
+
+## What the second probe showed (report 233; Codex 0.173.0, 3 December)
+
+- A call's questions show one at a time in one dialog, `Question k/n (m
+  unanswered)`, with ←/→ between them. Enter or a digit on a question that
+  is not the last answers it and moves on; Enter on the last sends every
+  answer at once, with no review step.
+- Sent with a question unanswered, Codex first asks "Submit with
+  unanswered questions?" (Proceed, Go back); a skipped question's output is
+  an empty list.
+- Tab clears a note and leaves the pointer on "None of the above". A long
+  description wraps under its column.
 
 ## What changes
 
@@ -75,8 +88,7 @@ though the phone could answer it as it answers Claude Code.
 ## Not in this change
 
 - Codex questions outside Plan mode (Codex does not ask them there).
-- A Skip or stop button (pick 2). Several questions per call until the
-  probe (pick 3).
+- A Skip or stop button (pick 2).
 
 ## Impact
 

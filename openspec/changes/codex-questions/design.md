@@ -40,16 +40,30 @@ Enter, all in one `terminal.keys` call. "None of the above" with a note:
 Down presses to its row, Tab, the note as text, Enter, in one call after
 the same checks; with no note, Enter on the row. After the keys the screen
 is read again, and the rollout's output for the call confirms the answer.
-If the digit keys turn out to select a row (task 1.2), a digit replaces the
-Down presses, as for Claude Code, since it does not depend on the pointer.
+The digit keys (report 233) pick a row and move on to the next question;
+on the last question they were not tried. So on a question that is not
+the last, an option is the digit of its row (with nine options or fewer),
+which does not depend on the pointer; on the last question, and for "None
+of the above", the Down presses as above.
 
-## D4. Several questions (pick 3)
+## D4. Several questions (pick 3, report 233)
 
-The probe saw one question per call. Until a probe shows how Codex steps
-through two or three (`Question 2/3`, whether Enter moves on, whether a
-review step exists), such a call shows its questions with "Open the
-terminal". The probe's result decides whether the existing review-step
-flow ("The phone keeps the answers until Send") applies.
+Codex shows a call's questions one at a time in one dialog, `Question k/n
+(m unanswered)`; Enter or a digit on a question that is not the last
+answers it and moves to the next, and Enter on the last sends every answer
+at once, with no review step. The card follows the dialog: it shows the
+question the screen's `Question k/n` line names, and a tap answers that
+question after D3's checks. On a question that is not the last, the answer
+counts as arrived when the screen then shows `Question k+1/n` (the rollout
+holds no output until the last); on the last, when the rollout holds the
+call's output. The phone keeps no answers of its own, so the Claude Code
+review step ("The phone keeps the answers until Send") does not apply; a
+question answered at the desk is simply not the one the screen names.
+Answering in order, the card never meets Codex's "Submit with unanswered
+questions?" confirmation; when the screen shows it (someone at the desk
+skipped a question), the card shows "Open the terminal". Enter after a
+note on a question that is not the last was not probed: the screen check
+after the keys decides, as for every step.
 
 ## D5. No Skip
 
@@ -64,4 +78,4 @@ Codex card therefore has no Skip button (pick 2).
   The keys are one call computed from a read taken just before; a moved
   pointer sends the wrong row only if the desk moves it in that instant,
   the same window the Claude Code card accepts for digit keys. The digit
-  keys, if they work, close it.
+  keys close it for every question but the last.
