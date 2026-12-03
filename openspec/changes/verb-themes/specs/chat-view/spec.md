@@ -49,15 +49,29 @@ the status.
 - **WHEN** the setting names Plain
 - **THEN** the line reads "Working…" for the whole turn
 
+#### Scenario: Your own words
+- **WHEN** the setting names "Your own" and the person's words are "Collecting rings" and "Going fast"
+- **THEN** the line reads "Collecting rings…", then "Going fast…" after 4 s; with no words of their own it reads "Working…"
+
+#### Scenario: A phrase too long for the width
+- **WHEN** a phrase does not fit beside the sheep on one line (for example a Retro phrase at the largest font)
+- **THEN** the line stays one line and ends in an ellipsis
+
 ## ADDED Requirements
 
 ### Requirement: The working line's words are a phone setting
 The Machines screen's "This phone" card SHALL have a row "Working line"
 whose second line names the chosen theme and its first two words, and
 which opens a dialog titled "Working line" with the note "The words beside
-the sheep while an agent works.", one choice per theme (Herd, Kitchen,
-Workshop, Plain) with its first three words beneath, and "Done". Tapping a
-choice SHALL save it at once. The setting SHALL be kept on the phone, apply
+the sheep while an agent works.", one choice per theme in this order (Herd,
+Kitchen, Workshop, Retro, Plain, Your own) with its first three words
+beneath, and "Done". Tapping a choice SHALL save it at once. While "Your
+own" is chosen, the dialog SHALL show a text box labelled "Your words, one
+per line" with "Up to 100 lines. An empty list shows Working." beneath;
+each change SHALL be saved at once as the person's words: one phrase per
+line, spaces at the ends dropped, blank lines dropped, the first 100 kept
+in order, pasted text included. With no words, "Your own" SHALL use
+"Working". The setting SHALL be kept on the phone, apply
 to every chat on it, and read as Herd when it is missing or holds a value
 the app does not know.
 
@@ -68,6 +82,14 @@ the app does not know.
 #### Scenario: Picking a theme
 - **WHEN** the person opens the row and taps Workshop
 - **THEN** the setting is saved, the row reads "Workshop: Measuring twice, Sawing…", and the next working line uses the Workshop words
+
+#### Scenario: Pasting your own words
+- **WHEN** the person picks "Your own" and pastes 101 phrases with blank lines and spaces around them
+- **THEN** the first 100 phrases are saved in order without the blank lines and spaces, the row reads "Your own: <first>, <second>…", and they stay after the app restarts
+
+#### Scenario: Emptying your own words
+- **WHEN** the person clears the text box
+- **THEN** the row reads "Your own: Working…" and the working line reads "Working…"
 
 #### Scenario: A value the app does not know
 - **WHEN** the stored value is not a known theme

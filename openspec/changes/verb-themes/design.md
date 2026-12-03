@@ -31,6 +31,18 @@ two words. The dialog follows the remove dialog's drawing (render 8), with
 one radio row per theme, its first three words beneath, and "Done". TalkBack
 reads each choice as a radio button with its name and sample.
 
+### D4. Retro and "Your own" (owner, 3 December)
+
+Retro is a built-in list like the others, its words verbatim (proper nouns
+and inner punctuation, so the sentence-case check skips it). "Your own" is
+the enum entry `own`; its words live under a second key,
+`working_line_words`, in the same preferences file, one phrase per line
+after `ownWords` (ends trimmed, blank lines dropped, the first 100). The
+dialog's text box keeps the typed text as typed while open and saves the
+cleaned list on every change. The working line is one line with an
+ellipsis for every theme; the largest-font check now measures real text
+widths (Robolectric's native graphics mode; the legacy mode measured none).
+
 ## Risks
 
 - `feat/theme-pairs` and `feat/key-bar-editor` also add rows or settings

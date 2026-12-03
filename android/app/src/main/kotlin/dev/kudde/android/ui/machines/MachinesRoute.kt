@@ -96,6 +96,7 @@ fun withWorkingLine(actions: MachinesActions, setting: VerbThemeSetting, setOpen
     actions.copy(
         onWorkingLine = { setOpen(true) },
         onPickWorkingLine = setting::set,
+        onWorkingLineWords = setting::setWords,
         onCloseWorkingLine = { setOpen(false) },
     )
 
@@ -121,6 +122,7 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val appearance by app.theme.appearance.collectAsState()
     val keyBar by app.keyBar.bar.collectAsState()
     val verbTheme by app.verbTheme.theme.collectAsState()
+    val ownWords by app.verbTheme.words.collectAsState()
     var workingLineOpen by rememberSaveable { mutableStateOf(false) }
     val clock = rememberWallClock()
     val res = LocalContext.current.resources
@@ -240,10 +242,10 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     // Read from the stored choice, never from the configuration (appearance spec).
     val themeDetail = themeRowDetail(res, darkTheme, lightTheme, appearance)
     val keysDetail = keysRowDetail(res, keyBar)
-    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, themeDetail, keysDetail, verbTheme) {
+    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, themeDetail, keysDetail, verbTheme, ownWords) {
         machinesUi(
             snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow,
-            themeDetail, keysDetail, verbTheme,
+            themeDetail, keysDetail, verbTheme, ownWords,
         )
     }
     val ui = machines.copy(
