@@ -7,7 +7,7 @@
 use kudde_chat::take_back::{
     self, Do, GAP, HINT, InputBox, Outcome, QueueOp, RECORD_WAIT, SETTLE, TakeBack,
 };
-use kudde_chat::{Agent, Parser};
+use kudde_chat::{Agent, Parser, unwrap_sent};
 use std::time::Duration;
 
 // ---- records
@@ -66,12 +66,36 @@ fn a_pop_all_per_message_empties_the_parsers_queue() {
     for l in [
         record("enqueue", Some("first")),
         record("enqueue", Some("second")),
-        record("popAll", Some("first")),
-        record("popAll", Some("second")),
     ] {
         p.feed(&format!("{l}\n"));
     }
+    // Each record takes its own message: one popAll leaves the other queued.
+    p.feed(&format!("{}\n", record("popAll", Some("first"))));
+    assert_eq!(p.queued(), ["second"]);
+    p.feed(&format!("{}\n", record("popAll", Some("second"))));
     assert!(p.queued().is_empty());
+}
+
+#[test]
+fn a_pop_all_names_its_own_entries_only() {
+    let q = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let queue = q(&["first", "second", "third"]);
+    assert_eq!(take_back::popped_entries(&queue, "second"), Some(1..2));
+    assert_eq!(
+        take_back::popped_entries(&queue, "first\nsecond"),
+        Some(0..2)
+    );
+    assert_eq!(take_back::popped_entries(&queue, "other"), None);
+    assert_eq!(take_back::popped_entries(&queue, "first\nthird"), None);
+}
+
+#[test]
+fn a_pop_all_or_remove_of_a_text_not_queued_leaves_the_queue() {
+    let mut p = Parser::new(Agent::Claude);
+    p.feed(&format!("{}\n", record("enqueue", Some("first"))));
+    p.feed(&format!("{}\n", record("remove", Some("other"))));
+    p.feed(&format!("{}\n", record("popAll", Some("other"))));
+    assert_eq!(p.queued(), ["first"]);
 }
 
 // ---- the input box
@@ -115,6 +139,55 @@ fn an_empty_box_and_the_queue_hint() {
     let hint = format!("❯ {HINT}");
     let s = screen_with(&["❯ Run the tests"], BOX_RULE, &[&hint]);
     assert_eq!(take_back::input_box(&s), Some(InputBox::Queued));
+}
+
+#[test]
+fn text_that_only_begins_like_the_hint_is_text() {
+    let typed = format!("❯ {HINT} later");
+    let s = screen_with(&["❯ Run the tests"], BOX_RULE, &[&typed]);
+    assert_eq!(
+        take_back::input_box(&s),
+        Some(InputBox::Text(vec![format!("{HINT} later")]))
+    );
+}
+
+#[test]
+fn the_queued_messages_are_read_above_the_box() {
+    let s = screen_with(
+        &[
+            "❯ Run the tests",
+            "❯ Check the docs and then the",
+            "  changelog",
+            "  Queued · ctrl+enter to send now",
+        ],
+        BOX_RULE,
+        &[&format!("❯ {HINT}")],
+    );
+    assert_eq!(
+        take_back::queue_shown(&s),
+        vec![
+            "Run the tests".to_string(),
+            "Check the docs and then the changelog".to_string()
+        ]
+    );
+    // The conversation above (an answer, a tool line) is not the queue.
+    let s = screen_with(&[], BOX_RULE, &["❯ "]);
+    assert!(take_back::queue_shown(&s).is_empty());
+}
+
+#[test]
+fn a_recalled_prompt_shows_a_history_border() {
+    let s = screen_with(
+        &[],
+        "──────────────────────────── History 2/3 ──",
+        &["❯ Explain the build"],
+    );
+    assert!(take_back::recalled(&s));
+    assert!(!take_back::recalled(&screen_with(
+        &[],
+        BOX_RULE,
+        &["❯ Explain the build"]
+    )));
 }
 
 #[test]
@@ -171,7 +244,17 @@ struct Desk {
     // How this run goes wrong.
     agent_first: bool,
     typed_after_up: Option<String>,
+    /// Typed at the desk after Up on the same line as what Up brought back.
+    typed_same_line: Option<String>,
     paste_shows: Option<String>,
+    /// Log reads that find nothing yet before the records show.
+    hold_reads: usize,
+    /// How many `popAll` records Up writes (all when none).
+    pop_records: Option<usize>,
+    /// Records Up writes before its `popAll` records.
+    before_pop: Vec<String>,
+    /// Screen reads after Up that still show an empty box (a late redraw).
+    blank_after_up: usize,
     no_record: bool,
     split_records: bool,
     up_ignored: bool,
@@ -271,6 +354,11 @@ impl Desk {
         if self.lag > 0 {
             self.stale = Some((self.render(), self.lag));
         }
+        if up && self.blank_after_up > 0 {
+            let mut blank = Desk::default();
+            blank.history.clear();
+            self.stale = Some((blank.render(), self.blank_after_up));
+        }
         for k in keys {
             match k.as_str() {
                 "up" => self.up(),
@@ -301,8 +389,10 @@ impl Desk {
         }
         if !self.queue.is_empty() {
             let popped = std::mem::take(&mut self.queue);
+            self.log.extend(self.before_pop.clone());
             if !self.no_record {
-                for q in &popped {
+                let n = self.pop_records.unwrap_or(popped.len());
+                for q in popped.iter().take(n) {
                     self.log.push(record("popAll", Some(q)));
                 }
             }
@@ -315,7 +405,14 @@ impl Desk {
             self.recalled = true;
         }
         if let Some(t) = &self.typed_after_up {
-            self.input = format!("{}\n{t}", self.input);
+            self.input = if self.input.is_empty() {
+                t.clone()
+            } else {
+                format!("{}\n{t}", self.input)
+            };
+        }
+        if let Some(t) = &self.typed_same_line {
+            self.input.push_str(t);
         }
     }
 
@@ -323,6 +420,10 @@ impl Desk {
         self.events.push("log".into());
         if self.fail_log {
             return Err("Couldn't read the log".into());
+        }
+        if self.hold_reads > 0 {
+            self.hold_reads -= 1;
+            return Ok(String::new());
         }
         let end = if self.split_records {
             (self.read + 1).min(self.log.len())
@@ -359,9 +460,11 @@ impl Desk {
     }
 }
 
-/// Runs the sequence against `desk` with `queued` messages known queued;
-/// the outcome and the time it took on the fake clock.
-fn run(desk: &mut Desk, queued: usize) -> (Outcome, Duration) {
+/// Runs the sequence against `desk` with `queued` the messages the log
+/// holds queued (as the chat reads them); the outcome and the time it took
+/// on the fake clock.
+fn run_with(desk: &mut Desk, queued: &[&str]) -> (Outcome, Duration) {
+    let queued = queued.iter().map(|q| q.to_string()).collect();
     let (mut tb, mut next) = TakeBack::new(queued);
     // Each call takes this long at the desk.
     let call = Duration::from_millis(10);
@@ -392,6 +495,13 @@ fn run(desk: &mut Desk, queued: usize) -> (Outcome, Duration) {
     panic!("the sequence never ended: {:?}", desk.events);
 }
 
+/// As [run_with], the log holding what the desk holds queued.
+fn run(desk: &mut Desk) -> (Outcome, Duration) {
+    let queued: Vec<String> = desk.queue.iter().map(|q| unwrap_sent(q)).collect();
+    let queued: Vec<&str> = queued.iter().map(String::as_str).collect();
+    run_with(desk, &queued)
+}
+
 fn keys(list: &[&[&str]]) -> Vec<String> {
     list.iter().map(|k| k.join(",")).collect()
 }
@@ -401,7 +511,7 @@ fn keys(list: &[&[&str]]) -> Vec<String> {
 #[test]
 fn one_queued_message_comes_back_and_the_desk_box_is_empty() {
     let mut desk = Desk::queued(&["Run the tests"]);
-    let (got, took) = run(&mut desk, 1);
+    let (got, took) = run(&mut desk);
     assert_eq!(got, Outcome::Returned(vec!["Run the tests".into()]));
     assert!(desk.queue.is_empty());
     assert_eq!(desk.input, "");
@@ -413,7 +523,7 @@ fn one_queued_message_comes_back_and_the_desk_box_is_empty() {
 #[test]
 fn three_queued_come_back_in_order_with_one_clearing_call() {
     let mut desk = Desk::queued(&["first", "second", "third"]);
-    let (got, _) = run(&mut desk, 3);
+    let (got, _) = run(&mut desk);
     assert_eq!(
         got,
         Outcome::Returned(vec!["first".into(), "second".into(), "third".into()])
@@ -433,7 +543,7 @@ fn the_agent_was_faster_and_the_older_prompt_up_recalled_is_cleared() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.agent_first = true;
     desk.history = vec!["Explain the build\nand the tests".into()];
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::AlreadyTaken);
     assert_eq!(desk.input, "", "the recalled prompt is cleared");
     assert_eq!(
@@ -449,28 +559,112 @@ fn the_agent_was_faster_and_up_recalled_nothing() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.agent_first = true;
     desk.history.clear();
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::AlreadyTaken);
     assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
 }
 
 #[test]
-fn an_older_prompt_is_never_returned_without_a_pop_all_record() {
-    // Up popped the queue but no record came within the second: the box
-    // is cleared and checked, and its text is not taken for the message.
+fn a_message_up_brought_back_without_its_record_stays_at_the_desk() {
+    // Check 249: Up popped the queue but no record came within the second.
+    // The box holds the message under no History border: it is not an older
+    // prompt, so it is neither cleared (that lost it) nor called taken in.
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.no_record = true;
-    let (got, took) = run(&mut desk, 1);
-    assert_eq!(got, Outcome::AlreadyTaken);
-    assert_eq!(desk.input, "");
+    let (got, took) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.input, "Run the tests", "left at the desk, not lost");
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
     assert!(took >= RECORD_WAIT, "{took:?}");
+}
+
+#[test]
+fn a_pop_all_record_later_than_the_second_leaves_the_message_at_the_desk() {
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.hold_reads = 1000;
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.input, "Run the tests");
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
+}
+
+#[test]
+fn a_box_still_blank_after_a_pop_all_is_unclean_never_returned() {
+    // Check 249: the record came, the redraw did not. Returning the text
+    // without clearing would let the late redraw show it at the desk too.
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.blank_after_up = 1000;
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
+    assert_eq!(desk.input, "Run the tests");
+}
+
+#[test]
+fn a_remove_of_another_text_does_not_end_the_wait_for_the_pop_all() {
+    // Check 249: only a record of a queued text counts for it.
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.before_pop = vec![record("remove", Some("Something else"))];
+    desk.split_records = true;
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Returned(vec!["Run the tests".into()]));
+    assert_eq!(desk.input, "");
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"], &["ctrl+u"]]));
+}
+
+#[test]
+fn a_pop_all_for_only_some_of_the_queue_clears_nothing() {
+    // Check 249: popAll(first) alone does not account for "second", and the
+    // box holds both: not provably only what the records name.
+    let mut desk = Desk::queued(&["first", "second"]);
+    desk.pop_records = Some(1);
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
+    assert_eq!(desk.input, "first\nsecond");
+}
+
+#[test]
+fn a_screen_showing_another_queued_message_presses_nothing() {
+    // Check 249: the log holds "Run the tests"; the desk shows "Check the
+    // docs" queued under the same hint. Up is for the message, not a count.
+    let mut desk = Desk::queued(&["Check the docs"]);
+    let (got, _) = run_with(&mut desk, &["Run the tests"]);
+    assert_eq!(got, Outcome::NotOnScreen);
+    assert!(desk.keys_pressed().is_empty());
+    assert_eq!(desk.queue, ["Check the docs"]);
+}
+
+#[test]
+fn a_screen_showing_more_queued_than_the_log_presses_nothing() {
+    let mut desk = Desk::queued(&["Run the tests", "Check the docs"]);
+    let (got, _) = run_with(&mut desk, &["Run the tests"]);
+    assert_eq!(got, Outcome::NotOnScreen);
+    assert!(desk.keys_pressed().is_empty());
+}
+
+#[test]
+fn a_box_holding_text_that_begins_like_the_hint_presses_nothing() {
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.input = format!("{HINT} later");
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert!(desk.keys_pressed().is_empty());
+    assert_eq!(desk.input, format!("{HINT} later"));
+}
+
+#[test]
+fn a_tagged_message_is_recognised_on_screen() {
+    let mut desk = Desk::queued(&["<hc from=\"t1\">Run the tests</hc>"]);
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Returned(vec!["Run the tests".into()]));
 }
 
 #[test]
 fn nothing_is_pressed_when_the_box_holds_other_text() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.input = "typed at the desk".into();
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::Unclean);
     assert!(desk.keys_pressed().is_empty());
     assert_eq!(desk.queue, ["Run the tests"]);
@@ -480,14 +674,14 @@ fn nothing_is_pressed_when_the_box_holds_other_text() {
 fn nothing_is_pressed_without_the_hint() {
     // The log still said queued, but the desk's box no longer reads the hint.
     let mut desk = Desk::queued(&[]);
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run_with(&mut desk, &["Run the tests"]);
     assert_eq!(got, Outcome::NotOnScreen);
     assert!(desk.keys_pressed().is_empty());
 }
 
 #[test]
 fn nothing_is_pressed_without_a_box_on_screen() {
-    let (mut tb, first) = TakeBack::new(1);
+    let (mut tb, first) = TakeBack::new(vec!["Run the tests".into()]);
     assert_eq!(
         first,
         Do::Screen {
@@ -503,7 +697,7 @@ fn nothing_is_pressed_without_a_box_on_screen() {
 
 #[test]
 fn nothing_is_read_or_pressed_with_nothing_queued() {
-    let (_, first) = TakeBack::new(0);
+    let (_, first) = TakeBack::new(vec![]);
     assert_eq!(first, Do::Done(Outcome::NotQueued));
 }
 
@@ -511,7 +705,7 @@ fn nothing_is_read_or_pressed_with_nothing_queued() {
 fn an_unreadable_screen_before_up_presses_nothing() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.fail_screen = true;
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert!(matches!(got, Outcome::Failed(_)), "{got:?}");
     assert!(desk.keys_pressed().is_empty());
 }
@@ -520,7 +714,7 @@ fn an_unreadable_screen_before_up_presses_nothing() {
 fn an_up_that_may_not_have_arrived_stops() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.fail_up = true;
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::Unclean);
     assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
     assert_eq!(desk.events.last().unwrap(), "keys up");
@@ -530,7 +724,7 @@ fn an_up_that_may_not_have_arrived_stops() {
 fn a_failed_log_read_after_up_stops() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.fail_log = true;
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::Unclean);
     assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
     assert_eq!(desk.events.last().unwrap(), "log");
@@ -539,7 +733,7 @@ fn a_failed_log_read_after_up_stops() {
 #[test]
 fn an_unreadable_screen_after_up_stops() {
     let mut desk = Desk::queued(&["Run the tests"]);
-    let (mut tb, _) = TakeBack::new(1);
+    let (mut tb, _) = TakeBack::new(vec!["Run the tests".into()]);
     let s = desk.screen().unwrap();
     assert_eq!(
         tb.screen(Ok(&s), Duration::ZERO),
@@ -560,21 +754,45 @@ fn an_unreadable_screen_after_up_stops() {
 
 #[test]
 fn text_typed_at_the_desk_meanwhile_is_not_cleared_blindly() {
-    // Only the lines Up brought back are cleared; the box then still holds
-    // text, so the take-back stops with the note and presses nothing more.
+    // Check 249: the box holds more than Up provably brought back, so no
+    // clearing key goes; the owner's note survives exactly as typed.
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.typed_after_up = Some("my own note".into());
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::Unclean);
-    assert_eq!(desk.keys_pressed(), keys(&[&["up"], &["ctrl+u"]]));
-    assert!(!desk.input.is_empty());
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
+    assert_eq!(desk.input, "Run the tests\nmy own note");
+}
+
+#[test]
+fn text_typed_on_the_same_line_is_not_cleared_nor_returned() {
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.typed_same_line = Some(" and the docs".into());
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
+    assert_eq!(desk.input, "Run the tests and the docs");
+}
+
+#[test]
+fn text_in_the_box_with_no_pop_all_and_no_history_border_is_left() {
+    // The agent took the message in, Up recalled nothing, and the owner
+    // typed: no History border, so it is not an older prompt Up recalled.
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.agent_first = true;
+    desk.history.clear();
+    desk.typed_after_up = Some("my own note".into());
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
+    assert_eq!(desk.input, "my own note");
 }
 
 #[test]
 fn a_clearing_call_that_fails_stops() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.fail_clear = true;
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::Unclean);
     assert_eq!(desk.keys_pressed(), keys(&[&["up"], &["ctrl+u"]]));
     assert_eq!(desk.events.last().unwrap(), "keys ctrl+u");
@@ -584,7 +802,7 @@ fn a_clearing_call_that_fails_stops() {
 fn a_box_that_does_not_empty_is_unclean_and_never_cleared_twice() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.ctrl_u_ignored = true;
-    let (got, took) = run(&mut desk, 1);
+    let (got, took) = run(&mut desk);
     assert_eq!(got, Outcome::Unclean);
     assert_eq!(desk.keys_pressed(), keys(&[&["up"], &["ctrl+u"]]));
     // It looked again for a lagging redraw, within bounds.
@@ -595,7 +813,7 @@ fn a_box_that_does_not_empty_is_unclean_and_never_cleared_twice() {
 fn a_lagging_redraw_is_waited_for() {
     let mut desk = Desk::queued(&["Run the tests", "Check the docs"]);
     desk.lag = 2;
-    let (got, _) = run(&mut desk, 2);
+    let (got, _) = run(&mut desk);
     assert_eq!(
         got,
         Outcome::Returned(vec!["Run the tests".into(), "Check the docs".into()])
@@ -611,7 +829,7 @@ fn a_lagging_redraw_is_waited_for() {
 fn records_that_reach_the_log_one_read_apart_are_all_taken() {
     let mut desk = Desk::queued(&["first", "second", "third"]);
     desk.split_records = true;
-    let (got, _) = run(&mut desk, 3);
+    let (got, _) = run(&mut desk);
     assert_eq!(
         got,
         Outcome::Returned(vec!["first".into(), "second".into(), "third".into()])
@@ -623,7 +841,7 @@ fn records_that_reach_the_log_one_read_apart_are_all_taken() {
 fn an_up_that_never_lands_is_unclean_after_waiting() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.up_ignored = true;
-    let (got, took) = run(&mut desk, 1);
+    let (got, took) = run(&mut desk);
     assert_eq!(got, Outcome::Unclean);
     assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
     assert_eq!(desk.queue, ["Run the tests"]);
@@ -635,7 +853,7 @@ fn a_long_paste_shown_as_one_line_is_cleared_by_its_lines() {
     let text = "Run the tests\nthen the linter\nthen report";
     let mut desk = Desk::queued(&[text]);
     desk.paste_shows = Some("[Pasted text #1 +2 lines]".into());
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::Returned(vec![text.into()]));
     assert_eq!(desk.input, "");
     assert_eq!(
@@ -651,7 +869,7 @@ fn a_long_paste_shown_as_one_line_is_cleared_by_its_lines() {
 fn a_wrapped_message_is_cleared_by_the_lines_the_box_shows() {
     let text = "Run the whole test suite and then tell me which ones fail";
     let mut desk = Desk::queued(&[text]);
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::Returned(vec![text.into()]));
     assert_eq!(
         desk.keys_pressed(),
@@ -662,14 +880,14 @@ fn a_wrapped_message_is_cleared_by_the_lines_the_box_shows() {
 #[test]
 fn the_desk_wrapping_is_taken_off_the_returned_text() {
     let mut desk = Desk::queued(&["<hc from=\"t1\">Run the tests</hc>"]);
-    let (got, _) = run(&mut desk, 1);
+    let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::Returned(vec!["Run the tests".into()]));
     assert_eq!(desk.input, "");
 }
 
 #[test]
 fn the_log_is_read_again_until_the_record_comes_within_the_second() {
-    let (mut tb, _) = TakeBack::new(1);
+    let (mut tb, _) = TakeBack::new(vec!["Run the tests".into()]);
     let hint = screen_with(&["❯ Run the tests"], BOX_RULE, &[&format!("❯ {HINT}")]);
     assert_eq!(
         tb.screen(Ok(&hint), Duration::ZERO),

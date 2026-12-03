@@ -47,10 +47,7 @@ fn is_rule(line: &str) -> bool {
 /// None when the screen shows no box of that shape (a dialog, a shell).
 pub fn input_box(screen: &str) -> Option<InputBox> {
     let lines: Vec<&str> = screen.lines().collect();
-    let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_rule(lines[i])).collect();
-    let [.., top, bottom] = rules[..] else {
-        return None;
-    };
+    let (top, bottom) = box_rules(&lines)?;
     let inside = &lines[top + 1..bottom];
     let first = inside.first()?.trim_start();
     let first = first
@@ -60,13 +57,106 @@ pub fn input_box(screen: &str) -> Option<InputBox> {
         .chain(inside[1..].iter().copied())
         .map(|l| l.trim().to_owned())
         .collect();
-    if texts.len() == 1 && texts[0].starts_with(HINT) {
+    // Exactly the hint: text the owner typed that only begins like it is text.
+    if texts.len() == 1 && texts[0] == HINT {
         return Some(InputBox::Queued);
     }
     if texts.iter().all(String::is_empty) {
         return Some(InputBox::Empty);
     }
     Some(InputBox::Text(texts))
+}
+
+/// The rules of the screen's input box: its top and bottom border.
+fn box_rules(lines: &[&str]) -> Option<(usize, usize)> {
+    let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_rule(lines[i])).collect();
+    match rules[..] {
+        [.., top, bottom] => Some((top, bottom)),
+        _ => None,
+    }
+}
+
+/// The line under the queued messages that says how to send them now.
+const QUEUE_LINE: &str = "ctrl+enter to send now";
+
+/// The queued messages the screen shows right above the input box, oldest
+/// first: each after a prompt sign of its own, a wrapped one with its
+/// indented further lines joined by a space. The conversation above them (an
+/// answer, a tool line, the working line) ends the block. Empty when none.
+pub fn queue_shown(screen: &str) -> Vec<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let Some((top, _)) = box_rules(&lines) else {
+        return Vec::new();
+    };
+    // Up from the box: prompt lines, their indented further lines, blank
+    // lines and the queue's own line.
+    let mut from = top;
+    while from > 0 {
+        let l = lines[from - 1];
+        let t = l.trim_start();
+        let part = t.is_empty()
+            || t.contains(QUEUE_LINE)
+            || t.starts_with('❯')
+            || (l.starts_with(' ') && !t.starts_with('⎿'));
+        if !part {
+            break;
+        }
+        from -= 1;
+    }
+    let mut shown: Vec<String> = Vec::new();
+    for l in &lines[from..top] {
+        let t = l.trim();
+        if t.is_empty() || t.contains(QUEUE_LINE) {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix('❯') {
+            shown.push(rest.trim().to_owned());
+        } else if let Some(last) = shown.last_mut() {
+            last.push(' ');
+            last.push_str(t);
+        }
+    }
+    shown
+}
+
+/// White space taken out: a wrap or a line break is not part of the text.
+fn flat(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// A queued message as the screen shows it, without the desk's wrapping
+/// (also an opening tag whose end the screen cut off).
+fn shown_text(s: &str) -> String {
+    let t = unwrap_sent(s);
+    match t
+        .strip_prefix("<hc from=\"")
+        .and_then(|r| r.find("\">").map(|i| &r[i + 2..]))
+    {
+        Some(rest) => rest.trim_end_matches("</hc>").trim().to_owned(),
+        None => t,
+    }
+}
+
+/// The screen shows `queued` (the log's texts, oldest first) and nothing
+/// else queued: one entry per message, in order, each its text or its start
+/// (a long one is cut, a multi-line one shows its first line or a paste
+/// placeholder).
+pub fn shows_queue(screen: &str, queued: &[String]) -> bool {
+    let shown = queue_shown(screen);
+    shown.len() == queued.len()
+        && shown.iter().zip(queued).all(|(s, q)| {
+            let s = flat(&shown_text(s));
+            let s = s.trim_end_matches('…');
+            let q = flat(&unwrap_sent(q));
+            !s.is_empty()
+                && (q.starts_with(s) || (s.starts_with("[Pastedtext#") && q.len() > s.len()))
+        })
+}
+
+/// The box's top border reads "History": Up recalled an older prompt.
+pub fn recalled(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().collect();
+    box_rules(&lines).is_some_and(|(top, _)| lines[top].contains("History"))
 }
 
 /// A `queue-operation` record of Claude Code's log.
@@ -95,6 +185,31 @@ pub fn queue_op(v: &Value) -> Option<QueueOp> {
         "popAll" => Some(QueueOp::PopAll(text.unwrap_or_default())),
         _ => None,
     }
+}
+
+/// The queued entries (texts without the desk's wrapping, oldest first) a
+/// `popAll` record's text `t` accounts for: the first entry that is `t`, else
+/// the oldest entries whose lines `t` joins (one record holding several).
+/// None when it names none: a record never empties a queue it does not name.
+pub fn popped_entries(queue: &[String], t: &str) -> Option<std::ops::Range<usize>> {
+    let t = unwrap_sent(t);
+    if let Some(i) = queue.iter().position(|q| *q == t) {
+        return Some(i..i + 1);
+    }
+    let mut joined = String::new();
+    for (k, q) in queue.iter().enumerate() {
+        if k > 0 {
+            joined.push('\n');
+        }
+        joined.push_str(q);
+        if k > 0 && joined == t {
+            return Some(0..k + 1);
+        }
+        if joined.len() >= t.len() {
+            break;
+        }
+    }
+    None
 }
 
 /// The queue operations among a log's lines, in order.
@@ -138,15 +253,19 @@ pub enum Outcome {
     /// The queued messages from the `popAll` records, oldest first, without
     /// the desk's wrapping; the desk box was read empty.
     Returned(Vec<String>),
-    /// A `remove` record, or no record within [`RECORD_WAIT`]: the agent took
-    /// it in. Whatever Up brought into the box was cleared and read empty.
+    /// No `popAll` record: the agent took it in (a `remove`, or no record
+    /// within [`RECORD_WAIT`] and nothing of it in the box). An older prompt
+    /// Up recalled (under a "History" border) was cleared and read empty.
     AlreadyTaken,
-    /// The box held other text before Up, held text after clearing, or a
-    /// step after Up failed. Nothing more is pressed.
+    /// The box held other text before Up, held more after Up than Up
+    /// provably brought back (or what it brought never showed), held text
+    /// after clearing, or a step after Up failed. Nothing more is pressed;
+    /// whatever the box holds stays at the desk.
     Unclean,
     /// Nothing known queued: nothing read or pressed.
     NotQueued,
-    /// The box does not read [`HINT`] (or there is no box): nothing pressed.
+    /// The box does not read exactly [`HINT`] under the queued messages the
+    /// log holds (or there is no box): nothing pressed.
     NotOnScreen,
     /// The screen could not be read before Up: nothing pressed.
     Failed(String),
@@ -171,25 +290,30 @@ enum Stage {
 /// after Up, an end never presses another key.
 pub struct TakeBack {
     stage: Stage,
-    /// Messages known queued: the `popAll` and `remove` records to wait for.
-    expected: usize,
+    /// The texts the log holds queued (without the desk's wrapping), oldest
+    /// first: what the screen must show before Up.
+    queued: Vec<String>,
+    /// Of those, the ones no record has accounted for yet: each `popAll`,
+    /// `remove` or `dequeue` takes its own.
+    waiting: Vec<String>,
     popped: Vec<String>,
-    removed: usize,
     /// When the stage that waits on the desk began.
     since: Duration,
 }
 
 impl TakeBack {
-    /// A take-back of the `queued` messages the log holds; the first step.
-    pub fn new(queued: usize) -> (Self, Do) {
+    /// A take-back of the `queued` messages the log holds (texts as the
+    /// chat reads them, oldest first); the first step.
+    pub fn new(queued: Vec<String>) -> (Self, Do) {
+        let none = queued.is_empty();
         let mut tb = TakeBack {
             stage: Stage::Check,
-            expected: queued,
+            waiting: queued.clone(),
+            queued,
             popped: Vec::new(),
-            removed: 0,
             since: Duration::ZERO,
         };
-        let first = if queued == 0 {
+        let first = if none {
             tb.done(Outcome::NotQueued)
         } else {
             Do::Screen {
@@ -209,30 +333,47 @@ impl TakeBack {
         let settled = now.saturating_sub(self.since) >= SETTLE;
         let again = Do::Screen { after: GAP };
         match self.stage {
-            Stage::Check => match got.map(input_box) {
+            Stage::Check => match got {
                 Err(e) => self.done(Outcome::Failed(e)),
-                Ok(Some(InputBox::Queued)) => {
-                    self.stage = Stage::Up;
-                    Do::Keys(vec!["up".into()])
-                }
-                Ok(Some(InputBox::Text(_))) => self.done(Outcome::Unclean),
-                Ok(_) => self.done(Outcome::NotOnScreen),
+                Ok(s) => match input_box(s) {
+                    // The message itself, not a count: the queue the log
+                    // holds, under exactly the hint.
+                    Some(InputBox::Queued) if shows_queue(s, &self.queued) => {
+                        self.stage = Stage::Up;
+                        Do::Keys(vec!["up".into()])
+                    }
+                    Some(InputBox::Text(_)) => self.done(Outcome::Unclean),
+                    _ => self.done(Outcome::NotOnScreen),
+                },
             },
-            Stage::Box => match got.map(input_box) {
+            Stage::Box => match got {
                 Err(_) => self.done(Outcome::Unclean),
-                Ok(Some(InputBox::Text(lines))) => {
-                    self.stage = Stage::Clear;
-                    Do::Keys(clear_keys(self.lines_to_clear(&lines)))
-                }
-                // Up recalled nothing, or the redraw lags: looked at again
-                // until it settles, so a late recalled prompt is not left.
-                Ok(Some(InputBox::Empty)) if settled => {
-                    let o = self.outcome();
-                    self.done(o)
-                }
-                // The hint still showing: Up never landed.
-                Ok(_) if settled => self.done(Outcome::Unclean),
-                Ok(_) => again,
+                Ok(s) => match input_box(s) {
+                    Some(InputBox::Text(lines)) => match self.ours(&lines, recalled(s)) {
+                        Some(n) => {
+                            self.stage = Stage::Clear;
+                            Do::Keys(clear_keys(n))
+                        }
+                        // Not provably only what Up brought back: a redraw
+                        // may lag, else it stays at the desk untouched.
+                        None if settled => self.done(Outcome::Unclean),
+                        None => again,
+                    },
+                    // Up recalled nothing, or the redraw lags: looked at
+                    // again until it settles, so a late prompt is not left.
+                    // With `popAll` the box must show the text first: one
+                    // returned unseen could still appear at the desk.
+                    Some(InputBox::Empty) if settled => {
+                        if self.popped.is_empty() {
+                            self.done(Outcome::AlreadyTaken)
+                        } else {
+                            self.done(Outcome::Unclean)
+                        }
+                    }
+                    // The hint still showing: Up never landed.
+                    _ if settled => self.done(Outcome::Unclean),
+                    _ => again,
+                },
             },
             Stage::Confirm => match got.map(input_box) {
                 Err(_) => self.done(Outcome::Unclean),
@@ -279,16 +420,32 @@ impl TakeBack {
         let Ok(text) = got else {
             return self.done(Outcome::Unclean);
         };
-        for op in queue_ops(text) {
-            match op {
-                QueueOp::PopAll(t) => self.popped.push(t),
-                QueueOp::Remove(_) => self.removed += 1,
-                // Queued after the check: Up takes it along.
-                QueueOp::Enqueue(_) => self.expected += 1,
-                QueueOp::Dequeue => self.removed += 1,
+        // Each record accounts for its own message, as the parser reads them.
+        fn take(waiting: &mut Vec<String>, t: &str) {
+            let t = unwrap_sent(t);
+            if let Some(i) = waiting.iter().position(|w| *w == t) {
+                waiting.remove(i);
             }
         }
-        let all = self.popped.len() + self.removed >= self.expected;
+        for op in queue_ops(text) {
+            match op {
+                QueueOp::PopAll(t) => {
+                    if let Some(r) = popped_entries(&self.waiting, &t) {
+                        self.waiting.drain(r);
+                    }
+                    self.popped.push(t);
+                }
+                QueueOp::Remove(t) => take(&mut self.waiting, &t),
+                // Queued after the check: Up takes it along.
+                QueueOp::Enqueue(t) => self.waiting.push(unwrap_sent(&t.unwrap_or_default())),
+                QueueOp::Dequeue => {
+                    if !self.waiting.is_empty() {
+                        self.waiting.remove(0);
+                    }
+                }
+            }
+        }
+        let all = self.waiting.is_empty();
         if all || now.saturating_sub(self.since) >= RECORD_WAIT {
             self.stage = Stage::Box;
             self.since = now;
@@ -299,31 +456,44 @@ impl TakeBack {
         Do::Log { after: GAP }
     }
 
-    /// How many lines to clear (design D2). With `popAll`: the lines the box
-    /// shows when they are that text (a long line wraps), else the text's
-    /// own lines, so text typed at the desk meanwhile is not cleared blindly.
-    /// Without: every line the box shows (an older prompt Up recalled).
-    fn lines_to_clear(&self, shown: &[String]) -> usize {
+    /// How many lines to clear when the box provably holds only what Up
+    /// brought back (design D1, D2; check 249); none otherwise, and then no
+    /// key goes. With `popAll`: the box shows exactly those texts in order
+    /// (white space aside: a long line wraps), or a paste placeholder for
+    /// one; a further line or a word typed after them is not Up's. Without:
+    /// only an older prompt Up recalled, under a "History" border.
+    fn ours(&self, shown: &[String], recalled: bool) -> Option<usize> {
         if self.popped.is_empty() {
-            return shown.len();
+            return recalled.then_some(shown.len());
         }
-        let flat = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-        let shown_flat = flat(&shown.concat());
-        let raw = flat(&self.popped.concat());
-        let own = flat(
-            &self
-                .popped
-                .iter()
-                .map(|t| unwrap_sent(t))
-                .collect::<String>(),
-        );
-        if shown_flat == raw || shown_flat == own {
-            return shown.len();
+        if recalled {
+            return None;
         }
-        self.popped
+        let shown_flat = flat(&shown.join("\n"));
+        let mut rest = shown_flat.as_str();
+        for t in &self.popped {
+            let (raw, own) = (flat(t), flat(&unwrap_sent(t)));
+            if let Some(r) = rest.strip_prefix(raw.as_str()).filter(|_| !raw.is_empty()) {
+                rest = r;
+            } else if let Some(r) = rest.strip_prefix(own.as_str()).filter(|_| !own.is_empty()) {
+                rest = r;
+            } else if rest.starts_with("[Pastedtext#") && rest.contains(']') {
+                rest = &rest[rest.find(']')? + 1..];
+            } else {
+                return None;
+            }
+        }
+        if !rest.is_empty() {
+            return None;
+        }
+        // A placeholder stands for more lines than it shows: extra presses on
+        // a box holding only Up's text, or none, change nothing else.
+        let own_lines: usize = self
+            .popped
             .iter()
             .map(|t| t.split('\n').count().max(1))
-            .sum()
+            .sum();
+        Some(shown.len().max(own_lines))
     }
 
     fn outcome(&self) -> Outcome {

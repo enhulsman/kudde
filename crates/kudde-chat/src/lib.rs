@@ -631,8 +631,14 @@ impl Parser {
                             self.queue.remove(i);
                         }
                     }
-                    // One record per message, all at once: the queue is gone.
-                    Some(QueueOp::PopAll(_)) => self.queue.clear(),
+                    // Up writes one `popAll` per message: each takes its own
+                    // text (or the oldest ones it joins), never the rest.
+                    Some(QueueOp::PopAll(t)) => {
+                        if let Some(r) = take_back::popped_entries(self.queue.make_contiguous(), &t)
+                        {
+                            self.queue.drain(r);
+                        }
+                    }
                     None => {}
                 }
                 return;

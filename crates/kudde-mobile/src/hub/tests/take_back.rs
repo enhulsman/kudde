@@ -49,6 +49,11 @@ fn screen(queued: &[&str], inside: &[&str]) -> String {
     s.join("\n") + "\n"
 }
 
+/// The box after Up recalled an older prompt: its top border says so.
+fn recalled_screen(inside: &[&str]) -> String {
+    screen(&[], inside).replacen(RULE, "──────────────────────────── History 1/1 ──", 1)
+}
+
 fn hint(queued: &[&str]) -> String {
     screen(queued, &[&format!("❯ {HINT}")])
 }
@@ -87,12 +92,25 @@ fn tail(at: u64, lines: &[String]) -> String {
 
 /// `terminal.get` (Claude Code, `status`) and the lookup naming `session`.
 async fn serves_check(core: &mut Core, status: &str, session: &str) {
+    serves_check_full(core, status, session, PID, START).await;
+}
+
+/// As [serves_check] (working, [SESSION]) for the process `pid` started at
+/// `start`: a resumed session is a new process with the same session.
+async fn serves_process(core: &mut Core, pid: i64, start: u64) {
+    serves_check_full(core, "working", SESSION, pid, start).await;
+}
+
+async fn serves_check_full(core: &mut Core, status: &str, session: &str, pid: i64, start: u64) {
     let req = core.expect("terminal.get").await;
     assert_eq!(req["params"]["terminal"], ADDR);
-    core.reply(&req, terminal(status, "claude")).await;
+    let mut t = terminal(status, "claude");
+    t["foreground"]["pid"] = json!(pid);
+    core.reply(&req, t).await;
     let req = core.expect("machine.exec").await;
-    assert_eq!(req["params"]["argv"][4], PID.to_string(), "{req}");
-    core.reply(&req, exec_out(&probe(session))).await;
+    assert_eq!(req["params"]["argv"][4], pid.to_string(), "{req}");
+    let out = probe(session).replace(&format!("{START}"), &start.to_string());
+    core.reply(&req, exec_out(&out)).await;
 }
 
 /// A read of the log from `at`, answered with `lines`; the log's new end.
@@ -167,10 +185,12 @@ async fn one_queued_message_comes_back_after_up_and_a_checked_empty_box() {
     serves_check(&mut core, "working", SESSION).await;
     let end = serves_log(&mut core, end, &[]).await;
     serves_screen(&mut core, &hint(&["Run the tests"])).await;
+    serves_check(&mut core, "working", SESSION).await;
     let up = takes_keys(&mut core, &["up"]).await;
     core.reply(&up, json!({"turn": 3})).await;
     serves_log(&mut core, end, &[op("popAll", "Run the tests")]).await;
     serves_screen(&mut core, &screen(&[], &["❯ Run the tests"])).await;
+    serves_check(&mut core, "working", SESSION).await;
     let clear = takes_keys(&mut core, &["ctrl+u"]).await;
     core.reply(&clear, json!({"turn": 3})).await;
     serves_screen(&mut core, &empty()).await;
@@ -198,6 +218,7 @@ async fn three_queued_come_back_in_order() {
     serves_check(&mut core, "working", SESSION).await;
     let end = serves_log(&mut core, end, &[]).await;
     serves_screen(&mut core, &hint(&["first", "second", "third"])).await;
+    serves_check(&mut core, "working", SESSION).await;
     let up = takes_keys(&mut core, &["up"]).await;
     core.reply(&up, json!({"turn": 3})).await;
     let pops = [
@@ -207,6 +228,7 @@ async fn three_queued_come_back_in_order() {
     ];
     serves_log(&mut core, end, &pops).await;
     serves_screen(&mut core, &screen(&[], &["❯ first", "  second", "  third"])).await;
+    serves_check(&mut core, "working", SESSION).await;
     let clear = takes_keys(
         &mut core,
         &["ctrl+u", "backspace", "ctrl+u", "backspace", "ctrl+u"],
@@ -232,11 +254,14 @@ async fn the_agent_was_faster_and_the_recalled_prompt_is_cleared() {
     serves_check(&mut core, "working", SESSION).await;
     let end = serves_log(&mut core, end, &[]).await;
     serves_screen(&mut core, &hint(&["Run the tests"])).await;
+    serves_check(&mut core, "working", SESSION).await;
     let up = takes_keys(&mut core, &["up"]).await;
     core.reply(&up, json!({"turn": 3})).await;
     serves_log(&mut core, end, &[removed("Run the tests")]).await;
-    // Up found no queue and recalled an older prompt into the desk box.
-    serves_screen(&mut core, &screen(&[], &["❯ Explain the build"])).await;
+    // Up found no queue and recalled an older prompt into the desk box: its
+    // top border reads "History k/n" (as probed).
+    serves_screen(&mut core, &recalled_screen(&["❯ Explain the build"])).await;
+    serves_check(&mut core, "working", SESSION).await;
     let clear = takes_keys(&mut core, &["ctrl+u"]).await;
     core.reply(&clear, json!({"turn": 3})).await;
     serves_screen(&mut core, &empty()).await;
@@ -267,14 +292,109 @@ async fn another_session_in_front_presses_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_message_the_log_shows_taken_in_is_not_queued() {
+async fn the_agent_taking_it_in_before_the_check_shows_the_note() {
+    // Check 249: the bubble still read Queued, the fresh read finds the
+    // agent's `remove`. Nothing is pressed, and the approved note shows, as
+    // for the same record seen just after Up.
     let mut r = rig("tb-taken");
     let queued = [op("enqueue", "Run the tests")];
     let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
     let got = spawn_take_back(&chat);
     serves_check(&mut core, "working", SESSION).await;
     serves_log(&mut core, end, &[removed("Run the tests")]).await;
+    assert_eq!(got.await.unwrap(), ChatTakeBack::AlreadyTaken);
+    nothing_more(&mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_queued_presses_nothing() {
+    let mut r = rig("tb-none");
+    let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &[]).await;
+    let got = spawn_take_back(&chat);
+    serves_check(&mut core, "working", SESSION).await;
+    serves_log(&mut core, end, &[]).await;
     assert_eq!(got.await.unwrap(), refused(ChatTakeBackRefusal::NotQueued));
+    nothing_more(&mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_queued_message_on_screen_presses_nothing() {
+    // Check 249: the log holds "Run the tests"; the desk shows another
+    // message queued under the same hint.
+    let mut r = rig("tb-other-queued");
+    let queued = [op("enqueue", "Run the tests")];
+    let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
+    let got = spawn_take_back(&chat);
+    serves_check(&mut core, "working", SESSION).await;
+    serves_log(&mut core, end, &[]).await;
+    serves_screen(&mut core, &hint(&["Check the docs"])).await;
+    assert_eq!(
+        got.await.unwrap(),
+        refused(ChatTakeBackRefusal::NotOnScreen)
+    );
+    nothing_more(&mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_box_holding_text_like_the_hint_presses_nothing() {
+    let mut r = rig("tb-like-hint");
+    let queued = [op("enqueue", "Run the tests")];
+    let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
+    let got = spawn_take_back(&chat);
+    serves_check(&mut core, "working", SESSION).await;
+    serves_log(&mut core, end, &[]).await;
+    let typed = format!("❯ {HINT} later");
+    serves_screen(&mut core, &screen(&["Run the tests"], &[&typed])).await;
+    assert_eq!(got.await.unwrap(), ChatTakeBack::Unclean);
+    nothing_more(&mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_process_before_up_presses_nothing() {
+    // Check 249: the session resumed under another process between the
+    // check and Up. The keys go only to the process checked.
+    let mut r = rig("tb-new-pid-up");
+    let queued = [op("enqueue", "Run the tests")];
+    let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
+    let got = spawn_take_back(&chat);
+    serves_check(&mut core, "working", SESSION).await;
+    serves_log(&mut core, end, &[]).await;
+    serves_screen(&mut core, &hint(&["Run the tests"])).await;
+    serves_process(&mut core, PID + 1, START + 7).await;
+    assert_eq!(got.await.unwrap(), refused(ChatTakeBackRefusal::Changed));
+    nothing_more(&mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restarted_process_with_the_same_pid_before_up_presses_nothing() {
+    let mut r = rig("tb-new-start-up");
+    let queued = [op("enqueue", "Run the tests")];
+    let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
+    let got = spawn_take_back(&chat);
+    serves_check(&mut core, "working", SESSION).await;
+    serves_log(&mut core, end, &[]).await;
+    serves_screen(&mut core, &hint(&["Run the tests"])).await;
+    serves_process(&mut core, PID, START + 7).await;
+    assert_eq!(got.await.unwrap(), refused(ChatTakeBackRefusal::Changed));
+    nothing_more(&mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_process_before_clearing_stops_without_clearing() {
+    let mut r = rig("tb-new-pid-clear");
+    let queued = [op("enqueue", "Run the tests")];
+    let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
+    let got = spawn_take_back(&chat);
+    serves_check(&mut core, "working", SESSION).await;
+    let end = serves_log(&mut core, end, &[]).await;
+    serves_screen(&mut core, &hint(&["Run the tests"])).await;
+    serves_check(&mut core, "working", SESSION).await;
+    let up = takes_keys(&mut core, &["up"]).await;
+    core.reply(&up, json!({"turn": 3})).await;
+    serves_log(&mut core, end, &[op("popAll", "Run the tests")]).await;
+    serves_screen(&mut core, &screen(&[], &["❯ Run the tests"])).await;
+    serves_process(&mut core, PID + 1, START + 7).await;
+    assert_eq!(got.await.unwrap(), ChatTakeBack::Unclean);
     nothing_more(&mut core).await;
 }
 
@@ -320,6 +440,7 @@ async fn an_up_with_no_reply_stops_without_clearing() {
     serves_check(&mut core, "working", SESSION).await;
     serves_log(&mut core, end, &[]).await;
     serves_screen(&mut core, &hint(&["Run the tests"])).await;
+    serves_check(&mut core, "working", SESSION).await;
     let _unanswered = takes_keys(&mut core, &["up"]).await;
     assert_eq!(got.await.unwrap(), ChatTakeBack::Unclean);
     nothing_more(&mut core).await;
@@ -334,10 +455,12 @@ async fn a_box_still_holding_text_after_clearing_is_unclean() {
     serves_check(&mut core, "working", SESSION).await;
     let end = serves_log(&mut core, end, &[]).await;
     serves_screen(&mut core, &hint(&["Run the tests"])).await;
+    serves_check(&mut core, "working", SESSION).await;
     let up = takes_keys(&mut core, &["up"]).await;
     core.reply(&up, json!({"turn": 3})).await;
     serves_log(&mut core, end, &[op("popAll", "Run the tests")]).await;
     serves_screen(&mut core, &screen(&[], &["❯ Run the tests"])).await;
+    serves_check(&mut core, "working", SESSION).await;
     let clear = takes_keys(&mut core, &["ctrl+u"]).await;
     core.reply(&clear, json!({"turn": 3})).await;
     // Every look afterwards still shows text; no key goes again.

@@ -36,6 +36,21 @@ the desk meanwhile), only the lines the phone knows are not cleared
 blindly: the phone clears what Up brought back, step 5 finds text left,
 and it stops with the note. No guess.
 
+Check 249 (3 December) tightened D1 and D2 without new texts: step 1 also
+checks the screen shows the very messages the log holds queued, under
+exactly the hint, and every key call goes only after a check that the
+process (pid and start) and session are still the ones checked first.
+Step 4 clears only what the box provably holds from Up: exactly the
+`popAll` texts, or, without `popAll`, an older prompt under a "History"
+border. Anything else (a word or line typed at the desk, text Up brought
+back whose record came late, a box that never showed the popped text) is
+left untouched and ends with the second note. Each `popAll` or `remove`
+record accounts for its own message. When the fresh read before Up finds
+the agent took the message in, the first note shows and nothing is
+pressed. On the phone, no Enter and no send goes during a take-back, no
+Enter goes afterwards for a message a take-back left at the desk, and
+equal texts are matched once per queue entry.
+
 ### D3. The look
 
 A queued Claude Code bubble is drawn dimmed. The newest queued bubble has
