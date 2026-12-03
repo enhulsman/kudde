@@ -489,10 +489,10 @@ impl ChatCore {
     }
 
     /// The question the agent shown waits on, by its log (chat-questions
-    /// design D1, first witness); Claude Code only.
+    /// design D1, first witness; for Codex its open `request_user_input`
+    /// call, codex-questions D1).
     pub fn question(&self) -> Option<question::Asked> {
-        let o = self.log.as_ref().filter(|o| o.agent == Agent::Claude)?;
-        o.parser.question().cloned()
+        self.log.as_ref()?.parser.question().cloned()
     }
 
     /// The question call with this id in the log held.
