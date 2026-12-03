@@ -13,7 +13,7 @@
 
 ## 3. Implement and verify
 
-- [ ] 3.1 Rust parser, screen reader, key plan, hub checks; UniFFI.
+- [ ] 3.1 Rust parser, screen reader, key plan, hub checks; UniFFI. Parser, screen reader and key plan done (2bbb172); the rollout tail must pass the call and its output header first (design D1 build note).
 - [ ] 3.2 Android card changes.
 - [ ] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
 - [ ] 3.4 Phone check with a throwaway Codex in Plan mode.

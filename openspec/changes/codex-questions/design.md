@@ -19,6 +19,15 @@ an option with no label, a missing `id`) is unreadable and gives the card's
 "Open the terminal" form. Unknown fields are ignored. A call that has an
 output is answered; the card does not show for it.
 
+Build note (3 December): the rollout tail drops every `function_call` and
+`function_call_output` record twice over, in the desk-side awk (`hidden()`,
+`crates/kudde-chat/src/tail.rs`) and in `parse_chunk`, to save bytes, so as
+built the chat never sees the call. The tail must pass a `function_call`
+whose header (first 200 bytes) names `"name":"request_user_input"` (both
+probe rollouts hold it there, after `type`, `status` and `id`), and each
+`function_call_output` as a short header with its `call_id` only (as
+`custom_tool_call` already is), never its output text.
+
 ## D2. The screen must show the call
 
 The dialog is read from its last `Question k/n` line down, never from the
