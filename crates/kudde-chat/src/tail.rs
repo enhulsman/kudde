@@ -55,17 +55,22 @@ if [ "$n" -le 0 ]; then echo "from $o"; echo "next $o"; exit 0; fi
 HC_TAIL_F=$f; export HC_TAIL_F
 tail -c +$((o + 1)) "$f" | head -c "$n" | LC_ALL=C awk -v start="$o" -v skip="$skip" -v total="$n" -v size="$s" -v nl="$nl" -v max="$max" -v omax=8000000 '
 # Recognize only the canonical key order at byte zero, within 400 bytes.
-# Any deviation costs bytes instead of losing a potentially relevant record.
+# Any deviation costs bytes instead of losing a potentially relevant record,
+# except for calls and their outputs: once the envelope names one, anything
+# but the exact shapes below is dropped here, never sent (it may hold the
+# text of an output or the arguments of another call).
 # 0 keep, 1 drop, 2 token count, 3 call output reduced to its call_id.
 function codex(h,   p) {
   if (!match(h, /^\{"timestamp":"[^"\\]*","ordinal":(0|[1-9][0-9]*),"type":/)) return 0
   p=substr(h,RLENGTH+1)
   if (p ~ /^"(world_state|token_usage_record)","payload":\{/) return 1
   if (p ~ /^"response_item","payload":\{"type":"(message|reasoning|additional_tools|configuration_update)"[,}]/) return 1
-  # A question call (codex-questions D1) crosses whole; any other named call is dropped.
-  if (p ~ /^"response_item","payload":\{"type":"function_call",("status":"[^"\\]*",)?("id":"[^"\\]*",)?"name":"request_user_input"[,}]/) return 0
-  if (p ~ /^"response_item","payload":\{"type":"function_call",("status":"[^"\\]*",)?("id":"[^"\\]*",)?"name":"[^"\\]*"[,}]/) return 1
-  if (p ~ /^"response_item","payload":\{"type":"function_call_output",("id":"[^"\\]*",)?"call_id":"[^"\\]*"[,}]/) return 3
+  # A question call (codex-questions D1) crosses whole; every other call is dropped.
+  if (p ~ /^"response_item","payload":\{"type":"function_call"[,}]/)
+    return p ~ /^"response_item","payload":\{"type":"function_call",("status":"[^"\\]*",)?("id":"[^"\\]*",)?"name":"request_user_input","arguments":"/ ? 0 : 1
+  # An output crosses as its call_id only, or not at all.
+  if (p ~ /^"response_item","payload":\{"type":"function_call_output"[,}]/)
+    return p ~ /^"response_item","payload":\{"type":"function_call_output",("id":"[^"\\]*",)?"call_id":"[^"\\]*"[,}]/ ? 3 : 1
   if (p ~ /^"event_msg","payload":\{"type":"token_count"[,}]/) return 2
   return 0
 }
@@ -161,10 +166,21 @@ END {
     done = (at + whole < size) || (at + whole == size && nl)
     if (done && cut) used += whole
     else if (done && whole > max) {
-      if (codex(hd) == 3) print at " " outhead(hd)
-      else if (!hidden(hd)) print "skip " at " " whole
-      if (from < 0) from = at
-      used += whole
+      # Classified by its own first bytes: only a few may have fallen inside this read.
+      cmd = "tail -c +" (at + 1) " \"$HC_TAIL_F\" | head -c 400"
+      head = ""; cmd | getline head; close(cmd)
+      go = 1
+      if (codex(head) == 3) {
+        p = at " " outhead(head)
+        # Within the output budget, or read again from here next time.
+        if (outb + length(p) + 1 > omax) go = 0
+        else print p
+      }
+      else if (!hidden(head)) print "skip " at " " whole
+      if (go) {
+        if (from < 0) from = at
+        used += whole
+      }
     }
   }
   if (from < 0) from = start + used
@@ -230,12 +246,16 @@ pub fn parse_chunk(out: &str) -> Option<Chunk> {
                         if p["type"] == "function_call"
                             && p["name"] == crate::codex_question::TOOL => {}
                     "response_item" if p["type"] == "function_call_output" => {
+                        // The call it answers, as a string, or nothing.
+                        let Some(id) = p["call_id"].as_str() else {
+                            continue;
+                        };
                         header = Some(
                             serde_json::json!({
                                 "type": "response_item",
                                 "payload": {
                                     "type": "function_call_output",
-                                    "call_id": p["call_id"]
+                                    "call_id": id
                                 }
                             })
                             .to_string(),

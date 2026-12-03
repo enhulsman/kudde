@@ -9,10 +9,22 @@ fn row(kind: &str, payload: &str) -> String {
 }
 
 fn wire(name: &str, text: &str) -> String {
+    wire_range(name, text, 0, None)
+}
+
+/// The script reading `text` from offset `o`, up to `e` when given.
+fn wire_range(name: &str, text: &str, o: u64, e: Option<u64>) -> String {
     let path = std::env::temp_dir().join(format!("tail-wire-{}-{name}.jsonl", std::process::id()));
     std::fs::write(&path, text).unwrap();
     let out = Command::new("sh")
-        .args(["-c", tail::SCRIPT, "sh", path.to_str().unwrap(), "0"])
+        .args([
+            "-c",
+            tail::SCRIPT,
+            "sh",
+            path.to_str().unwrap(),
+            &o.to_string(),
+            &e.map(|e| e.to_string()).unwrap_or_default(),
+        ])
         .output()
         .unwrap();
     assert!(
@@ -40,6 +52,8 @@ fn wire_drops_only_known_prefixes_and_keeps_last_count() {
         "message",
         "reasoning",
         "additional_tools",
+        "function_call",
+        "function_call_output",
         "configuration_update",
     ] {
         dropped.push(row("response_item", &format!("{{\"type\":\"{kind}\"}}")));
@@ -281,5 +295,76 @@ fn parse_chunk_reduces_noncanonical_outputs_and_keeps_question_calls() {
         lines[1],
         serde_json::json!({"type": "response_item",
             "payload": {"type": "function_call_output", "call_id": "c1"}})
+    );
+}
+
+// ---- 241 H1: on the desk, a call or an output in any other layout fails closed.
+
+#[test]
+fn wire_never_carries_output_text_or_other_arguments_in_any_layout() {
+    let long_id = format!("fco_{}", "9".repeat(400));
+    let long_fc = format!("fc_{}", "9".repeat(400));
+    let cases = [
+        // The output before its call_id.
+        "{\"type\":\"function_call_output\",\"output\":\"MARK1\",\"call_id\":\"c1\"}".to_owned(),
+        // A space after a colon.
+        "{\"type\":\"function_call_output\",\"id\":\"fco_1\",\"call_id\": \"c1\",\"output\":\"MARK2\"}".to_owned(),
+        // The call_id past the header window.
+        format!("{{\"type\":\"function_call_output\",\"id\":\"{long_id}\",\"call_id\":\"c1\",\"output\":\"MARK3\"}}"),
+        // A non-string call_id.
+        "{\"type\":\"function_call_output\",\"call_id\":{\"k\":\"MARK4\"},\"output\":\"MARK4\"}".to_owned(),
+        // An ordinary call with its arguments before its name.
+        "{\"type\":\"function_call\",\"arguments\":\"MARK5\",\"name\":\"exec_command\",\"call_id\":\"c2\"}".to_owned(),
+        // An ordinary call whose name lies past the header window.
+        format!("{{\"type\":\"function_call\",\"status\":\"completed\",\"id\":\"{long_fc}\",\"name\":\"exec_command\",\"arguments\":\"MARK6\"}}"),
+        // A space after a colon in an ordinary call.
+        "{\"type\":\"function_call\",\"status\":\"completed\",\"id\":\"fc_1\",\"name\": \"exec_command\",\"arguments\":\"MARK7\"}".to_owned(),
+        // A question call in another layout is dropped too: the desk keeps one exact shape.
+        "{\"type\":\"function_call\",\"arguments\":\"MARK8\",\"name\":\"request_user_input\",\"call_id\":\"c3\"}".to_owned(),
+    ];
+    let text: String = cases.iter().map(|p| row("response_item", p)).collect();
+    let out = wire("closed", &text);
+    for k in 1..=8 {
+        assert!(
+            !out.contains(&format!("MARK{k}")),
+            "MARK{k} crossed the wire:\n{out}"
+        );
+    }
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert!(chunk.text.is_empty(), "{}", chunk.text);
+    assert_eq!(chunk.next, text.len() as u64);
+}
+
+#[test]
+fn parse_chunk_drops_an_output_whose_call_id_is_not_a_string() {
+    let done = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":{\"k\":\"MARK\"},\"output\":\"MARK\"}}";
+    let out = format!("size 100\n0 {done}\nfrom 0\nnext 100\n");
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert!(!chunk.text.contains("MARK"), "{}", chunk.text);
+}
+
+// ---- 241 M4: an oversized output after complete records keeps its call_id.
+
+#[test]
+fn wire_oversized_output_after_other_records_still_closes_its_call() {
+    let ask = real_call(24, "request_user_input", ASK_ID, ASK_ARGS);
+    let done = real_output(27, ASK_ID, &"x".repeat(tail::READ_MAX as usize));
+    let text = ask.clone() + &done;
+    // Only the output's first 100 bytes fall inside this read.
+    let out = wire_range("big-later", &text, 0, Some(ask.len() as u64 + 100));
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.next, text.len() as u64, "{out}");
+    assert!(
+        chunk.skipped.is_none(),
+        "a reduced output needs no barrier: {out}"
+    );
+    assert_eq!(chunk.offsets, vec![0, ask.len() as u64]);
+    assert!(!chunk.text.contains("xxxx"));
+    let mut parser = Parser::new(Agent::Codex);
+    parser.feed_lines(&chunk.text, &chunk.offsets);
+    assert!(
+        parser
+            .question()
+            .is_none_or(|a| a.state == kudde_chat::question::State::Answered)
     );
 }
