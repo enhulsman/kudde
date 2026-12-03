@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -87,7 +88,11 @@ internal fun SentItem(row: ChatRow, files: SentFileStates, images: ChatImageSour
         val looks = row.files.map { it to lookOf(it, row.display, files.of(it)) }
         val thumbs = looks.filter { it.second == Look.Thumb }.map { it.first }
         if (thumbs.isNotEmpty()) {
-            Thumbs(thumbs.map { ChatImage(sentKey(it), mediaTypeOf(it)) }, images, end = false) { key ->
+            Thumbs(
+                thumbs.map { ChatImage(sentKey(it), mediaTypeOf(it)) }, images, end = false,
+                // No picture to show: the file draws as a row with its Save, a tap tries again.
+                onMissing = { key -> sentFileOf(listOf(row), key)?.let { if (files.of(it) == SentState.Idle) files.set(it, SentState.Unshown) } },
+            ) { key ->
                 sentFileOf(listOf(row), key)?.let { actions.open(row, it) }
             }
         }
@@ -150,7 +155,11 @@ private fun PlayMark() {
     }
 }
 
-/** Markdown, other files, and anything attached: name and size, why it cannot be had, Save beside it. */
+/**
+ * Markdown, other files, and anything attached: name and size, why it cannot
+ * be had, Save beside it; a file known gone from the machine has no Save (it
+ * could only repeat the row's text).
+ */
 @Composable
 private fun SentFileRow(f: ChatSentFile, state: SentState, onOpen: () -> Unit, onSave: () -> Unit) {
     val c = KuddeTheme.colors
@@ -169,7 +178,7 @@ private fun SentFileRow(f: ChatSentFile, state: SentState, onOpen: () -> Unit, o
             if (why != null) BasicText(why, style = KuddeType.secondary.copy(color = c.dimText))
             if (state is SentState.Fetching) Pieces(state, Modifier.padding(top = 6.dp).clip(RoundedCornerShape(2.dp)))
         }
-        if (f.delivered) SaveButton(f.name, onSave, Modifier.padding(end = 6.dp))
+        if (f.delivered && state !is SentState.Gone) SaveButton(f.name, onSave, Modifier.padding(end = 6.dp))
     }
 }
 
@@ -245,10 +254,17 @@ internal fun SentNoticeBar(notice: SentNotice, onSave: (ChatSentFile) -> Unit, o
     }
 }
 
+/** Takes every touch over a full-screen view, so none reaches the chat behind it. */
+internal fun Modifier.takesTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) awaitPointerEvent()
+    }
+}
+
 /**
  * A video full screen: Android's own player with play, pause and a seek bar
  * (design 5), from the cached file; Save at the top. A video Android cannot
- * play says so instead.
+ * play says so instead. The chat behind it takes no touch.
  */
 @Composable
 internal fun SentPlayer(
@@ -258,7 +274,7 @@ internal fun SentPlayer(
     onClose: () -> Unit,
     failed: MutableState<Boolean> = remember(path) { mutableStateOf(false) },
 ) {
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().takesTouches().background(Color.Black)) {
         if (failed.value) {
             BasicText(
                 stringResource(R.string.sent_cannot_play),
@@ -291,13 +307,13 @@ internal fun SentPlayer(
     }
 }
 
-/** Save at the top start, close at the top end: the viewer's and the player's bar. */
+/** Close at the top start, Save at the top end, as the image viewer and the Markdown view have them. */
 @Composable
 internal fun OverBlack(name: String, onSave: () -> Unit, onClose: () -> Unit) {
     Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        SaveButton(name, onSave, onDark = true)
-        Spacer(Modifier.weight(1f))
         CloseButton(onClose)
+        Spacer(Modifier.weight(1f))
+        SaveButton(name, onSave, onDark = true)
     }
 }
 
@@ -306,7 +322,7 @@ internal fun OverBlack(name: String, onSave: () -> Unit, onClose: () -> Unit) {
 internal fun SentMarkdownView(name: String, text: String, onSave: () -> Unit, onBack: () -> Unit) {
     val c = KuddeTheme.colors
     val back = stringResource(R.string.back)
-    Column(Modifier.fillMaxSize().background(c.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().takesTouches().background(c.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(
             Modifier.fillMaxWidth().height(KuddeLayout.topBarHeight).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,

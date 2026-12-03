@@ -89,10 +89,14 @@ impl SentFile {
         }
     }
 
-    /// One entry of `toolUseResult.attachments`; none without a path.
+    /// One entry of `toolUseResult.attachments`; none without a path. A
+    /// path Claude Code did not validate (`pathValidated: false`) was not
+    /// delivered.
     pub(crate) fn from_attachment(a: &Value) -> Option<Self> {
-        let path = a["path"].as_str()?;
-        let refused = a.get("upload_error").is_some() || a.get("upload_error_code").is_some();
+        let path = a["path"].as_str().filter(|p| !p.is_empty())?;
+        let refused = a.get("upload_error").is_some()
+            || a.get("upload_error_code").is_some()
+            || a["pathValidated"] == false;
         Some(SentFile {
             path: path.to_owned(),
             name: name_of(path),
@@ -109,6 +113,35 @@ impl SentFile {
                 .map(str::to_owned),
         })
     }
+}
+
+/// A call's path as Claude Code reads it: a relative one is resolved in
+/// the session's working folder `cwd` (when known), as the result lists it.
+pub(crate) fn resolve(cwd: &str, path: &str) -> String {
+    if path.starts_with('/') || cwd.is_empty() {
+        path.to_owned()
+    } else {
+        normal(&format!("{}/{path}", cwd.trim_end_matches('/')))
+    }
+}
+
+/// `path` with `.` and empty parts dropped and `..` applied, by its text
+/// alone (no link is looked at); a relative path is left as it is.
+pub(crate) fn normal(path: &str) -> String {
+    if !path.starts_with('/') {
+        return path.to_owned();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for p in path.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    format!("/{}", parts.join("/"))
 }
 
 fn name_of(path: &str) -> String {
@@ -144,24 +177,45 @@ pub fn by_extension(path: &str) -> Option<&'static str> {
     })
 }
 
-/// `sh -c RANGE_SCRIPT sh <path> <offset> <len> [<want>]`: the file's size
-/// on a line, then its bytes `[offset, offset+len)`; only the size when it is
-/// over [`MAX`] or differs from `want`. `missing` when the file is gone
-/// (only "No such file" proves that); any other failure exits unsuccessfully.
+/// `sh -c RANGE_SCRIPT sh <path> <offset> <len> [<want>]`: a line with the
+/// file's size and version, then its bytes `[offset, offset+len)`, then a
+/// newline and the size and version again, read after the bytes. Only the
+/// first line when the size is over [`MAX`] or differs from `want`, or
+/// `len` is 0. `missing` when the file is gone (only "No such file" proves
+/// that); `link` when the path is a symbolic link, which is never
+/// followed; any other failure exits unsuccessfully.
+///
+/// The file is opened once and its size, version and bytes are all read
+/// from that open file. The version is its device and inode with its
+/// modification and change times to the nanosecond: a rename puts another
+/// inode at the path, a write in place moves the change time. A relative
+/// path is read as `./<path>`, so a name like `-` is a file, not stdin.
 pub const RANGE_SCRIPT: &str = r#"f=$1; off=$2; len=$3; want=$4
-if s=$(LC_ALL=C stat -L -c %s -- "$f" 2>&1); then
-  [ -f "$f" ] && [ -r "$f" ] || exit 1
+case $f in /*) ;; *) f=./$f ;; esac
+if t=$(LC_ALL=C stat -c %F -- "$f" 2>&1); then
+  case $t in
+    "symbolic link") printf 'link\n'; exit 0 ;;
+    "regular file"|"regular empty file") ;;
+    *) exit 1 ;;
+  esac
 else
-  case "$s" in
+  case "$t" in
     *": No such file or directory") printf 'missing\n'; exit 0 ;;
     *) exit 1 ;;
   esac
 fi
-printf '%s\n' "$s"
+exec 3<"$f" || exit 1
+v() { LC_ALL=C stat -L -c '%s %d:%i %y %z' /dev/fd/3; }
+h=$(v) || exit 1
+i=$(LC_ALL=C stat -c '%d:%i' -- "$f") || exit 1
+case $h in *" $i "*) ;; *) printf 'link\n'; exit 0 ;; esac
+printf '%s\n' "$h"
+s=${h%% *}
 [ "$s" -le 31457280 ] || exit 0
 [ -z "$want" ] || [ "$s" = "$want" ] || exit 0
 [ "$len" -gt 0 ] || exit 0
-tail -c +$((off + 1)) -- "$f" | head -c "$len"
+tail -c +$((off + 1)) <&3 | head -c "$len"
+printf '\n%s\n' "$(v)"
 "#;
 
 /// The argv for one [`RANGE_SCRIPT`] run.
@@ -182,9 +236,16 @@ pub fn range_argv(path: &str, off: u64, len: u64, want: Option<u64>) -> Vec<Stri
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     Missing,
-    /// The file's size now, and the bytes sent (none when refused).
+    /// The path is a symbolic link: not followed, nothing sent.
+    Link,
+    /// The file's version after the bytes is not the one before them: it
+    /// changed while it was read.
+    Moved,
+    /// The file's size and version now, and the bytes sent (none when
+    /// refused). Every piece of one fetch must carry the same version.
     Size {
         size: u64,
+        version: String,
         bytes: Vec<u8>,
     },
 }
@@ -193,12 +254,31 @@ pub enum Reply {
 pub fn range_reply(out: &[u8]) -> Option<Reply> {
     let nl = out.iter().position(|&b| b == b'\n')?;
     let head = std::str::from_utf8(&out[..nl]).ok()?;
-    if head == "missing" && nl + 1 == out.len() {
-        return Some(Reply::Missing);
+    let rest = &out[nl + 1..];
+    match head {
+        "missing" if rest.is_empty() => return Some(Reply::Missing),
+        "link" if rest.is_empty() => return Some(Reply::Link),
+        _ => {}
     }
-    let size = head.trim().parse().ok()?;
+    let (size, version) = head.split_once(' ')?;
+    let size = size.parse().ok()?;
+    if version.is_empty() {
+        return None;
+    }
+    let bytes = if rest.is_empty() {
+        Vec::new()
+    } else {
+        // `<bytes>\n<size> <version>\n`: the last line is read after the bytes.
+        let body = rest.strip_suffix(b"\n")?;
+        let sep = body.iter().rposition(|&b| b == b'\n')?;
+        if &body[sep + 1..] != head.as_bytes() {
+            return Some(Reply::Moved);
+        }
+        body[..sep].to_vec()
+    };
     Some(Reply::Size {
         size,
-        bytes: out[nl + 1..].to_vec(),
+        version: version.to_owned(),
+        bytes,
     })
 }

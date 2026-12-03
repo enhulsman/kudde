@@ -139,22 +139,25 @@ internal fun rememberLoad(source: ChatImageSource, key: String, force: Boolean =
     return if (key.startsWith("copy:")) source.cached(key)?.let { Load.Loaded(it) } ?: state.value else state.value
 }
 
-/** A row of thumbnails; a tap opens one full screen. */
+/** A row of thumbnails; a tap opens one full screen. [onMissing] hears of a thumbnail that could not be had. */
 @Composable
-fun Thumbs(images: List<ChatImage>, source: ChatImageSource, end: Boolean, onOpen: (String) -> Unit) {
+fun Thumbs(images: List<ChatImage>, source: ChatImageSource, end: Boolean, onMissing: (String) -> Unit = {}, onOpen: (String) -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp, if (end) Alignment.End else Alignment.Start),
     ) {
-        for (im in images) key(im.key) { Thumb(im.key, source, onOpen) }
+        for (im in images) key(im.key) { Thumb(im.key, source, onMissing, onOpen) }
     }
 }
 
 @Composable
-private fun Thumb(key: String, source: ChatImageSource, onOpen: (String) -> Unit) {
+private fun Thumb(key: String, source: ChatImageSource, onMissing: (String) -> Unit, onOpen: (String) -> Unit) {
     val c = KuddeTheme.colors
     val shape = RoundedCornerShape(12.dp)
-    when (val load = rememberLoad(source, key)) {
+    val load = rememberLoad(source, key)
+    val missing by rememberUpdatedState(onMissing)
+    LaunchedEffect(key, load == Load.Missing) { if (load == Load.Missing) missing(key) }
+    when (load) {
         is Load.Loaded -> Image(
             load.image, contentDescription = "Image",
             contentScale = ContentScale.Crop,
@@ -178,7 +181,7 @@ fun ImageViewer(
     keys: List<String>,
     source: ChatImageSource,
     onShow: (String) -> Unit,
-    /** Drawn at the top start for the image shown: a sent image's Save. */
+    /** Drawn at the top end for the image shown: a sent image's Save. */
     top: @Composable (String) -> Unit = {},
     onClose: () -> Unit,
 ) {
@@ -231,14 +234,15 @@ fun ImageViewer(
             Load.Loading -> BasicText("Loading…", style = KuddeType.body.copy(color = Color.White))
             Load.Missing -> BasicText("Image not available", style = KuddeType.body.copy(color = Color.White))
         }
+        // Close at the start, Save at the end: as the player and the Markdown view.
         Box(
-            Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)
+            Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)
                 .size(44.dp).clip(CircleShape).background(Color(0x66000000)).clickable(onClick = onClose),
             contentAlignment = Alignment.Center,
         ) {
             BasicText("✕", style = KuddeType.terminalTitle.copy(color = Color.White))
         }
-        Box(Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) { top(key) }
+        Box(Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp)) { top(key) }
     }
 }
 

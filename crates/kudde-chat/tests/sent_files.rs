@@ -421,3 +421,132 @@ fn a_read_from_the_result_alone_shows_nothing() {
     )]);
     assert!(shown(&p).is_empty(), "{:?}", p.items());
 }
+
+// ---- Fix round 245: the result must name the call's files.
+
+/// [`send`] with the record's working folder, as Claude Code writes it.
+fn send_in(cwd: &str, id: &str, files: &[&str], caption: &str) -> String {
+    let mut v: Value = serde_json::from_str(&send(id, files, caption, Some("render"))).unwrap();
+    v["cwd"] = json!(cwd);
+    line(v)
+}
+
+#[test]
+fn a_result_path_the_call_did_not_name_is_not_delivered() {
+    let other = "/srv/work/api/secrets.png";
+    let p = parse(&[
+        send("toolu_1", &[PNG, MP4], "Before and after", Some("render")),
+        sent(
+            "toolu_1",
+            "2 files delivered to user.",
+            Some(
+                json!({"caption":"Before and after","display":"render","attachments":[
+                attachment(PNG, 10, "image/png", "u-1"),
+                attachment(other, 20, "image/png", "u-2")]}),
+            ),
+        ),
+    ]);
+    let (_, _, files, _) = the_item(&p);
+    let got: Vec<_> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.delivered))
+        .collect();
+    assert_eq!(got, [(PNG, true), (other, false)]);
+}
+
+#[test]
+fn a_path_claude_code_did_not_validate_is_not_delivered() {
+    let p = parse(&[
+        send("toolu_1", &[PNG], "Shot", Some("render")),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Shot","display":"render","attachments":[
+                {"path": PNG, "size": 10u64, "isImage": true, "media_type": "image/png",
+                 "pathValidated": false, "file_uuid": "u-1"}]})),
+        ),
+    ]);
+    assert!(!the_item(&p).2[0].delivered);
+}
+
+#[test]
+fn a_relative_call_path_matches_the_result_resolved_in_the_working_folder() {
+    // Claude Code resolves a relative path against the session's folder.
+    let p = parse(&[
+        send_in(
+            "/srv/work/website",
+            "toolu_1",
+            &["shots/before.png", "./dist/site.zip", "../api/notes.md"],
+            "Build",
+        ),
+        sent(
+            "toolu_1",
+            "3 files delivered to user.",
+            Some(json!({"caption":"Build","display":"render","attachments":[
+                attachment("/srv/work/website/shots/before.png", 10, "image/png", "u-1"),
+                attachment("/srv/work/website/dist/site.zip", 20, "application/zip", "u-2"),
+                attachment("/srv/work/api/notes.md", 30, "text/markdown", "u-3")]})),
+        ),
+    ]);
+    let (_, _, files, _) = the_item(&p);
+    assert!(files.iter().all(|f| f.delivered), "{files:?}");
+    assert_eq!(files[0].path, "/srv/work/website/shots/before.png");
+}
+
+#[test]
+fn a_relative_call_path_without_a_result_list_is_fetched_from_the_working_folder() {
+    let p = parse(&[
+        send_in(
+            "/srv/work/website",
+            "toolu_1",
+            &["shots/before.png"],
+            "Shot",
+        ),
+        sent("toolu_1", "1 file delivered to user.", None),
+    ]);
+    let (_, _, files, _) = the_item(&p);
+    assert_eq!(files[0].path, "/srv/work/website/shots/before.png");
+    assert_eq!(files[0].name, "before.png");
+}
+
+#[test]
+fn a_path_sent_twice_is_matched_twice_but_not_three_times() {
+    let p = parse(&[
+        send("toolu_1", &[PNG, PNG], "Twice", Some("render")),
+        sent(
+            "toolu_1",
+            "3 files delivered to user.",
+            Some(json!({"caption":"Twice","display":"render","attachments":[
+                attachment(PNG, 10, "image/png", "u-1"),
+                attachment(PNG, 10, "image/png", "u-2"),
+                attachment(PNG, 10, "image/png", "u-3")]})),
+        ),
+    ]);
+    let got: Vec<_> = the_item(&p).2.iter().map(|f| f.delivered).collect();
+    assert_eq!(got, [true, true, false]);
+}
+
+#[test]
+fn an_empty_path_is_no_file() {
+    // In the result: as an entry without a path, the call's paths stand.
+    let p = parse(&[
+        send("toolu_1", &[PNG], "Shot", Some("render")),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Shot","display":"render","attachments":[
+                attachment("", 10, "image/png", "u-1")]})),
+        ),
+    ]);
+    let (_, _, files, _) = the_item(&p);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, PNG);
+    assert_eq!(files[0].size, None);
+    // In the call: left out.
+    let p = parse(&[
+        send("toolu_1", &["", PNG], "Shot", Some("render")),
+        sent("toolu_1", "1 file delivered to user.", None),
+    ]);
+    let paths: Vec<_> = the_item(&p).2.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, [PNG]);
+}
