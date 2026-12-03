@@ -476,16 +476,15 @@ fn a_relative_call_path_matches_the_result_resolved_in_the_working_folder() {
         send_in(
             "/srv/work/website",
             "toolu_1",
-            &["shots/before.png", "./dist/site.zip", "../api/notes.md"],
+            &["shots/before.png", "./dist/site.zip"],
             "Build",
         ),
         sent(
             "toolu_1",
-            "3 files delivered to user.",
+            "2 files delivered to user.",
             Some(json!({"caption":"Build","display":"render","attachments":[
                 attachment("/srv/work/website/shots/before.png", 10, "image/png", "u-1"),
-                attachment("/srv/work/website/dist/site.zip", 20, "application/zip", "u-2"),
-                attachment("/srv/work/api/notes.md", 30, "text/markdown", "u-3")]})),
+                attachment("/srv/work/website/dist/site.zip", 20, "application/zip", "u-2")]})),
         ),
     ]);
     let (_, _, files, _) = the_item(&p);
@@ -549,4 +548,204 @@ fn an_empty_path_is_no_file() {
     ]);
     let paths: Vec<_> = the_item(&p).2.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, [PNG]);
+}
+
+// ---- Fix round 247: `..`, the call's own folder, refusals, one result.
+
+/// The paths and their delivery, in order.
+fn delivery(p: &Parser) -> Vec<(String, bool)> {
+    the_item(p)
+        .2
+        .iter()
+        .map(|f| (f.path.clone(), f.delivered))
+        .collect()
+}
+
+#[test]
+fn a_path_with_dot_dot_is_not_delivered() {
+    // The folder before `..` may be a link the machine follows first, so
+    // `..` is never removed as text: such a path is never fetched.
+    let linked = "/srv/work/website/link/../shots/before.png";
+    let p = parse(&[
+        send("toolu_1", &[linked], "Shot", Some("render")),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Shot","display":"render","attachments":[
+                attachment(PNG, 10, "image/png", "u-1")]})),
+        ),
+    ]);
+    assert_eq!(delivery(&p), [(PNG.to_owned(), false)]);
+    // Listed as the call wrote it.
+    let p = parse(&[
+        send("toolu_1", &[linked], "Shot", Some("render")),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Shot","display":"render","attachments":[
+                attachment(linked, 10, "image/png", "u-1")]})),
+        ),
+    ]);
+    assert_eq!(delivery(&p), [(linked.to_owned(), false)]);
+    // Without a list, the call's own path.
+    let p = parse(&[
+        send("toolu_1", &[linked], "Shot", Some("render")),
+        sent("toolu_1", "1 file delivered to user.", None),
+    ]);
+    assert!(delivery(&p).iter().all(|(_, d)| !d), "{:?}", delivery(&p));
+    // Relative, in the call's folder.
+    let p = parse(&[
+        send_in(
+            "/srv/work/website",
+            "toolu_1",
+            &["../api/notes.md"],
+            "Notes",
+        ),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Notes","display":"render","attachments":[
+                attachment("/srv/work/api/notes.md", 30, "text/markdown", "u-1")]})),
+        ),
+    ]);
+    assert_eq!(delivery(&p), [("/srv/work/api/notes.md".to_owned(), false)]);
+    let p = parse(&[
+        send_in(
+            "/srv/work/website",
+            "toolu_1",
+            &["../api/notes.md"],
+            "Notes",
+        ),
+        sent("toolu_1", "1 file delivered to user.", None),
+    ]);
+    assert!(delivery(&p).iter().all(|(_, d)| !d), "{:?}", delivery(&p));
+}
+
+#[test]
+fn a_relative_call_path_needs_the_calls_own_working_folder() {
+    // An earlier record's folder is not the call's.
+    let earlier = {
+        let mut v: Value = serde_json::from_str(&bash("toolu_0", "ls")).unwrap();
+        v["cwd"] = json!("/srv/work/website");
+        line(v)
+    };
+    let listed = || {
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Shot","display":"render","attachments":[
+                attachment("/srv/work/website/shots/before.png", 10, "image/png", "u-1")]})),
+        )
+    };
+    let p = parse(&[
+        earlier.clone(),
+        send("toolu_1", &["shots/before.png"], "Shot", Some("render")),
+        listed(),
+    ]);
+    assert!(delivery(&p).iter().all(|(_, d)| !d), "{:?}", delivery(&p));
+    let p = parse(&[
+        earlier,
+        send("toolu_1", &["shots/before.png"], "Shot", Some("render")),
+        sent("toolu_1", "1 file delivered to user.", None),
+    ]);
+    assert!(delivery(&p).iter().all(|(_, d)| !d), "{:?}", delivery(&p));
+    // No folder anywhere: not the desk command's own folder either.
+    let p = parse(&[
+        send("toolu_1", &["shots/before.png"], "Shot", Some("render")),
+        sent("toolu_1", "1 file delivered to user.", None),
+    ]);
+    assert!(delivery(&p).iter().all(|(_, d)| !d), "{:?}", delivery(&p));
+    let p = parse(&[
+        send("toolu_1", &["shots/before.png"], "Shot", Some("render")),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Shot","display":"render","attachments":[
+                attachment("shots/before.png", 10, "image/png", "u-1")]})),
+        ),
+    ]);
+    assert!(delivery(&p).iter().all(|(_, d)| !d), "{:?}", delivery(&p));
+    // A folder that is not absolute is no folder.
+    for cwd in ["", "srv/work/website"] {
+        let p = parse(&[
+            send_in(cwd, "toolu_1", &["shots/before.png"], "Shot"),
+            sent("toolu_1", "1 file delivered to user.", None),
+        ]);
+        assert!(delivery(&p).iter().all(|(_, d)| !d), "{cwd:?}");
+    }
+}
+
+#[test]
+fn a_refusal_holds_when_a_sibling_entry_is_unreadable() {
+    let refused = json!({"path": PNG, "size": 10u64, "isImage": true,
+        "media_type": "image/png", "pathValidated": false, "file_uuid": "u-1"});
+    for sibling in [json!({"size": 3u64}), json!({"path": "", "size": 3u64})] {
+        let p = parse(&[
+            send("toolu_1", &[PNG, MP4], "Two", Some("render")),
+            sent(
+                "toolu_1",
+                "2 files delivered to user.",
+                Some(json!({"caption":"Two","display":"render",
+                    "attachments":[refused.clone(), sibling.clone()]})),
+            ),
+        ]);
+        let got = delivery(&p);
+        assert!(
+            got.iter().all(|(path, d)| path != PNG || !d),
+            "{sibling}: {got:?}"
+        );
+    }
+    // A refusal by upload error, without a path to tell which file.
+    let p = parse(&[
+        send("toolu_1", &[PNG], "Shot", Some("render")),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Shot","display":"render","attachments":[
+                {"size": 10u64, "upload_error": "too large"}]})),
+        ),
+    ]);
+    assert!(delivery(&p).iter().all(|(_, d)| !d), "{:?}", delivery(&p));
+}
+
+#[test]
+fn a_second_result_for_a_finished_call_changes_nothing() {
+    let other = "/srv/work/api/secrets.png";
+    let first = sent(
+        "toolu_1",
+        "2 files delivered to user.",
+        Some(json!({"caption":"Shot","display":"render","attachments":[
+            attachment(PNG, 10, "image/png", "u-1"),
+            attachment(other, 20, "image/png", "u-2")]})),
+    );
+    let once = parse(&[
+        send("toolu_1", &[PNG], "Shot", Some("render")),
+        first.clone(),
+    ]);
+    assert_eq!(
+        delivery(&once),
+        [(PNG.to_owned(), true), (other.to_owned(), false)]
+    );
+    for again in [
+        // The earlier list's undelivered path, listed alone.
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Other","display":"attach","attachments":[
+                attachment(other, 20, "image/png", "u-3")]})),
+        ),
+        // A failure after the fact.
+        line(
+            json!({"type":"user","sessionId":"s","message":{"role":"user",
+            "content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,
+                "content":"Error"}]},"toolUseResult":"Error"}),
+        ),
+    ] {
+        let twice = parse(&[
+            send("toolu_1", &[PNG], "Shot", Some("render")),
+            first.clone(),
+            again.clone(),
+        ]);
+        assert_eq!(twice.items(), once.items(), "{again}");
+    }
 }
