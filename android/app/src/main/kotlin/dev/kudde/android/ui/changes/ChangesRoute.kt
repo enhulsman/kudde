@@ -119,4 +119,4 @@ fun ChangesRoute(changes: ChangesInterface?, agent: String, space: String, onClo
 }
 
 /** Changes as the title bar menu's item (changes-view; spaces spec, decision 11): shown and spoken as its word. */
-fun changesMenuItem(onClick: () -> Unit) = TitleBarMenuItem(CHANGES, LineIcon.Changes, onClick)
+fun changesMenuItem(onClick: () -> Unit) = TitleBarMenuItem(CHANGES, LineIcon.Changes, onClick = onClick)

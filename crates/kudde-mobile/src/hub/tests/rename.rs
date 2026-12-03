@@ -234,6 +234,9 @@ async fn a_pane_is_renamed_and_named_by_it_on_the_phone() {
     assert_eq!(held(&s).spaces[0].tabs[1].name, "2");
     assert_eq!(held(&s).spaces[1].own_name, "");
     assert_eq!(held(&s).spaces[0].own_name, "website");
+    // D4: the ids are the document's own, so all can be renamed.
+    assert!(held(&s).spaces.iter().all(|sp| sp.renamable));
+    assert!(held(&s).spaces[0].tabs.iter().all(|t| t.renamable));
     let name = |s: &HubSnapshot, a: &str| {
         s.agents
             .iter()

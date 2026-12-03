@@ -14,6 +14,9 @@ pub struct DeskSpaceView {
     /// The name the space was given; "" when it is called after its folder.
     #[uniffi(default = "")]
     pub own_name: String,
+    /// A rename can find this space: offer Rename only when true.
+    #[uniffi(default = false)]
+    pub renamable: bool,
 }
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DeskTabView {
@@ -23,6 +26,9 @@ pub struct DeskTabView {
     /// The name the tab was given; "" when it is called by its number.
     #[uniffi(default = "")]
     pub own_name: String,
+    /// A rename can find this tab: offer Rename only when true.
+    #[uniffi(default = false)]
+    pub renamable: bool,
 }
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DeskCellView {
@@ -31,7 +37,8 @@ pub struct DeskCellView {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    /// The pane's id, for a rename; None: it cannot be renamed.
+    /// The pane's id, for a rename; None: it cannot be renamed (no id, or one
+    /// another pane holds too).
     #[uniffi(default = None)]
     pub pane_id: Option<String>,
     /// The pane's name at the desk, cleaned as names are; None when it has
@@ -89,6 +96,7 @@ fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
                 id: s.id,
                 name: s.name,
                 own_name: s.own_name,
+                renamable: s.renamable,
                 unreadable_tabs: s.unreadable_tabs,
                 tabs: s
                     .tabs
@@ -97,6 +105,7 @@ fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
                         id: t.id,
                         name: t.name,
                         own_name: t.own_name,
+                        renamable: t.renamable,
                         cells: t
                             .cells
                             .into_iter()

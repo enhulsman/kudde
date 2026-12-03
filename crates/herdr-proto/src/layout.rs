@@ -109,6 +109,9 @@ pub struct DeskSpace {
     pub name: String,
     /// The name as the document holds it; "" when it has none of its own.
     pub own_name: String,
+    /// The id is the document's own and no other space holds it, so a rename
+    /// can find it (rename-from-phone D4).
+    pub renamable: bool,
     pub unreadable_tabs: u32,
     pub tabs: Vec<DeskTab>,
 }
@@ -118,6 +121,9 @@ pub struct DeskTab {
     pub name: String,
     /// The name as the document holds it; "" when it has none of its own.
     pub own_name: String,
+    /// The id is the document's own and no other tab holds it, so a rename
+    /// can find it (rename-from-phone D4).
+    pub renamable: bool,
     pub cells: Vec<DeskCell>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -127,7 +133,8 @@ pub struct DeskCell {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    /// The pane's node `id`, when it is a non-empty string.
+    /// The pane's node `id`, when it is a non-empty string no other pane
+    /// holds (a rename can find it).
     pub id: Option<String>,
     /// The pane's `title` (its name at the desk), when it is a string.
     pub title: Option<String>,
@@ -186,6 +193,7 @@ fn desk_at(doc: &Value) -> Result<(Desk, Places), DeskNote> {
     };
     let mut out = Desk { spaces: vec![] };
     let mut places = Places::new();
+    let held = HeldIds::count(list);
     let (mut space_ids, mut tab_ids, mut terminals) =
         (HashSet::new(), HashSet::new(), TerminalSet::default());
     for (i, s) in list.iter().enumerate() {
@@ -197,8 +205,10 @@ fn desk_at(doc: &Value) -> Result<(Desk, Places), DeskNote> {
             name: text(s, "name").into(),
             folder: text(s, "folder").into(),
         };
+        let unique = unique_id(id, i + 1, &mut space_ids);
         let mut space = DeskSpace {
-            id: unique_id(id, i + 1, &mut space_ids),
+            renamable: unique == id && once(&held.spaces, id),
+            id: unique,
             name: crate::start::space_title(&space, Some("~")),
             own_name: space.name.clone(),
             unreadable_tabs: 0,
@@ -222,9 +232,18 @@ fn desk_at(doc: &Value) -> Result<(Desk, Places), DeskNote> {
                             cell.pane = DeskPane::Vacant;
                         }
                     }
+                    for cell in &mut cells {
+                        // A pane id held twice names no pane a rename can find.
+                        if cell.id.as_deref().is_some_and(|id| !once(&held.panes, id)) {
+                            cell.id = None;
+                        }
+                    }
                     let name = text(t, "name");
+                    let own = text(t, "id");
+                    let unique = unique_id(own, j + 1, &mut tab_ids);
                     space.tabs.push(DeskTab {
-                        id: unique_id(text(t, "id"), j + 1, &mut tab_ids),
+                        renamable: unique == own && once(&held.tabs, own),
+                        id: unique,
                         name: if name.trim().is_empty() {
                             (j + 1).to_string()
                         } else {
@@ -242,6 +261,52 @@ fn desk_at(doc: &Value) -> Result<(Desk, Places), DeskNote> {
         places.push((i, tab_places));
     }
     Ok((out, places))
+}
+/// How many times the document holds each space, tab and pane id, as a rename
+/// finds them ([`set_name`]): a rename finds only an id held once
+/// (rename-from-phone D4).
+struct HeldIds {
+    spaces: HashMap<String, usize>,
+    tabs: HashMap<String, usize>,
+    panes: HashMap<String, usize>,
+}
+impl HeldIds {
+    fn count(spaces: &[Value]) -> Self {
+        fn walk(node: &Value, depth: usize, panes: &mut HashMap<String, usize>) {
+            if depth > MAX_DEPTH || !node.is_object() {
+                return;
+            }
+            if node["content"].is_object()
+                && let Some(id) = node["id"].as_str()
+            {
+                *panes.entry(id.to_owned()).or_default() += 1;
+            }
+            for child in node["children"].as_array().into_iter().flatten() {
+                walk(child, depth + 1, panes);
+            }
+        }
+        let mut held = Self {
+            spaces: HashMap::new(),
+            tabs: HashMap::new(),
+            panes: HashMap::new(),
+        };
+        for s in spaces {
+            if let Some(id) = s["id"].as_str() {
+                *held.spaces.entry(id.to_owned()).or_default() += 1;
+            }
+            for t in s["tabs"].as_array().into_iter().flatten() {
+                if let Some(id) = t["id"].as_str() {
+                    *held.tabs.entry(id.to_owned()).or_default() += 1;
+                }
+                walk(&t["root"], 0, &mut held.panes);
+            }
+        }
+        held
+    }
+}
+/// `id` is not empty and held exactly once.
+fn once(ids: &HashMap<String, usize>, id: &str) -> bool {
+    !id.is_empty() && ids.get(id) == Some(&1)
 }
 /// A name as given, or "" when it is only whitespace (read as none).
 fn given(name: &str) -> String {

@@ -318,3 +318,71 @@ fn a_terminal_in_two_panes_takes_its_first_panes_title() {
     assert_eq!(titles.get("t7"), None);
     assert_eq!(titles.get("t8").map(String::as_str), Some("first"));
 }
+
+// ---- offered only where it can work (D4) ----
+
+/// Every space and tab the reading marks renamable is one `set_name` finds,
+/// and every one it does not is one `set_name` refuses; a pane carries its
+/// id only when `set_name` finds it by that id.
+fn renamable_matches_set_name(d: &Value) {
+    let read = desk(d).unwrap();
+    for s in &read.spaces {
+        let found = set_name(d, &space(&s.id), "x").is_some();
+        assert_eq!(s.renamable, found, "space {}", s.id);
+        for t in &s.tabs {
+            let found = set_name(d, &tab(&t.id), "x").is_some();
+            assert_eq!(t.renamable, found, "tab {}", t.id);
+            for c in &t.cells {
+                if let Some(id) = &c.id {
+                    assert!(set_name(d, &pane(id), "x").is_some(), "pane {id}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn only_ids_of_the_documents_own_are_renamable() {
+    // A clean document: every space, tab and pane can be renamed.
+    let d = doc();
+    let read = desk(&d).unwrap();
+    assert!(read.spaces.iter().all(|s| s.renamable));
+    assert!(
+        read.spaces
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .all(|t| t.renamable)
+    );
+    assert_eq!(read.spaces[0].tabs[0].cells[0].id.as_deref(), Some("p-1"));
+    renamable_matches_set_name(&d);
+
+    // Ids held twice, made up by the reading, or missing: not offered.
+    let block = |id: &str, t: &str| json!({"id": id, "type": "block", "content": {"terminal": t}});
+    let d = json!({"spaces": [
+        {"id": "sp-x", "name": "a", "tabs": [
+            {"id": "tb-x", "name": "one", "root": block("p-x", "t1")},
+            {"id": "tb-x", "name": "two", "root": block("p-x", "t2")},
+            {"name": "no id", "root": block("p-y", "t3")},
+            {"id": "tb-ok", "root": block("p-z", "t4")}
+        ]},
+        {"id": "sp-x", "name": "b", "tabs": []},
+        {"id": "sp-ok", "tabs": []}
+    ]});
+    let read = desk(&d).unwrap();
+    let flags: Vec<_> = read.spaces.iter().map(|s| s.renamable).collect();
+    assert_eq!(flags, [false, false, true]);
+    let tabs = &read.spaces[0].tabs;
+    let flags: Vec<_> = tabs.iter().map(|t| t.renamable).collect();
+    assert_eq!(flags, [false, false, false, true]);
+    let ids: Vec<_> = tabs.iter().map(|t| t.cells[0].id.as_deref()).collect();
+    assert_eq!(ids, [None, None, Some("p-y"), Some("p-z")]);
+    renamable_matches_set_name(&d);
+
+    // A tab whose own id looks like one the reading makes up.
+    let d = json!({"spaces": [{"id": "s", "tabs": [
+        {"id": "a", "root": block("p1", "t1")},
+        {"id": "a", "root": block("p2", "t2")},
+        {"id": "a#2", "root": block("p3", "t3")}
+    ]}]});
+    renamable_matches_set_name(&d);
+}

@@ -190,6 +190,8 @@ fun ChatRoute(
     map: TitleMap? = null,
     onMap: (() -> Unit)? = null,
     hint: dev.kudde.android.ui.hint.TitleBarHintSetting? = null,
+    paneRename: dev.kudde.android.ui.rename.RenameAsk? = null,
+    rename: dev.kudde.android.ui.rename.RenameDialogState = remember { dev.kudde.android.ui.rename.RenameDialogState() },
     onTerminal: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -311,6 +313,8 @@ fun ChatRoute(
         map = map,
         onMap = onMap,
         hint = hint,
+        paneRename = paneRename,
+        rename = rename,
         onAnswer = { choice ->
             // The card has started the step (QuestionCard.start) for the call and step it was
             // tapped on, never the latest poll's (5.4 review); the hub checks and sends it.

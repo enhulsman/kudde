@@ -70,6 +70,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.kudde.android.R
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.onLongClick
+import dev.kudde.android.ui.rename.RenameAsk
+import dev.kudde.android.ui.rename.RenameDialog
+import dev.kudde.android.ui.rename.RenameDialogState
+import dev.kudde.android.ui.rename.RenameKind
+import dev.kudde.android.ui.rename.RenameMenu
 import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.agents.AgentRow
 import dev.kudde.android.ui.agents.NeedsYouCard
@@ -106,120 +113,136 @@ fun TabOverviewScreen(
     onTab: (tabId: String) -> Unit,
     onOpen: (AgentKey) -> Unit,
     modifier: Modifier = Modifier,
+    /** The rename dialog a long press on a tab opens (rename-from-phone). */
+    rename: RenameDialogState = remember { RenameDialogState() },
 ) {
     val c = KuddeTheme.colors
     BackHandler(onBack = onBack)
-    Column(modifier.fillMaxSize().background(c.chrome).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        ChangesTitle(ui.spaceName, ui.machine, onBack)
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .padding(start = KuddeSpacing.s16, end = KuddeSpacing.s16, top = KuddeSpacing.s8, bottom = KuddeSpacing.s12),
-            horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s8),
-        ) {
-            for (tab in ui.tabs) TabChip(tab, tab.id == ui.shown) { onTab(tab.id) }
-        }
-        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            val width = maxWidth - 32.dp
-            val height = minOf(width * TILES_ASPECT, maxHeight - KuddeSpacing.s4 - KuddeSpacing.s16)
-            if (tilesFit(ui.cells, width.value, height.value)) {
-                Box(Modifier.padding(start = KuddeSpacing.s16, top = KuddeSpacing.s4).size(width, height)) {
-                    val gap = 8.dp
-                    for ((index, tile) in ui.tiles.withIndex()) {
-                        val motion = LocalAgentMotion.current
-                        val entry = remember { Animatable(if (motion?.host?.running == true) 0f else 1f) }
-                        LaunchedEffect(motion?.host?.running) {
-                            if (motion?.host?.running == true && motion.host.motion.name == "pushOverview" && motion.host.durationScale != 0f) {
-                                delay(AgentMotion.tileDelay(index))
-                                entry.animateTo(1f, AgentMotion.springs.getValue("fastSpatial"))
-                            } else if (motion?.host?.running == true && motion.host.motion.name == "popOverview" && motion.host.durationScale != 0f) {
-                                entry.animateTo(0f, AgentMotion.springs.getValue("fastEffects"))
-                            } else entry.snapTo(1f)
-                        }
-                        val place = Modifier
-                            .graphicsLayer {
-                                val t = if (tile is OverviewTile.Terminal && tile.key == motion?.overviewKey) 1f else entry.value
-                                val exiting = motion?.host?.running == true && motion.host.motion.name == "popOverview"
-                                alpha = if (exiting) t.coerceIn(0f, 1f) else minOf(1f, AgentMotion.tileOpacityRate * t).coerceAtLeast(0f)
-                                scaleX = if (exiting) AgentMotion.tileExitScale + (1 - AgentMotion.tileExitScale) * t
-                                    else AgentMotion.tileScale + (1 - AgentMotion.tileScale) * t
-                                scaleY = scaleX
+    Box(modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(c.chrome).windowInsetsPadding(WindowInsets.safeDrawing)) {
+            ChangesTitle(ui.spaceName, ui.machine, onBack)
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(start = KuddeSpacing.s16, end = KuddeSpacing.s16, top = KuddeSpacing.s8, bottom = KuddeSpacing.s12),
+                horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s8),
+            ) {
+                for (tab in ui.tabs) TabChip(tab, tab.id == ui.shown, rename::open) { onTab(tab.id) }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                val width = maxWidth - 32.dp
+                val height = minOf(width * TILES_ASPECT, maxHeight - KuddeSpacing.s4 - KuddeSpacing.s16)
+                if (tilesFit(ui.cells, width.value, height.value)) {
+                    Box(Modifier.padding(start = KuddeSpacing.s16, top = KuddeSpacing.s4).size(width, height)) {
+                        val gap = 8.dp
+                        for ((index, tile) in ui.tiles.withIndex()) {
+                            val motion = LocalAgentMotion.current
+                            val entry = remember { Animatable(if (motion?.host?.running == true) 0f else 1f) }
+                            LaunchedEffect(motion?.host?.running) {
+                                if (motion?.host?.running == true && motion.host.motion.name == "pushOverview" && motion.host.durationScale != 0f) {
+                                    delay(AgentMotion.tileDelay(index))
+                                    entry.animateTo(1f, AgentMotion.springs.getValue("fastSpatial"))
+                                } else if (motion?.host?.running == true && motion.host.motion.name == "popOverview" && motion.host.durationScale != 0f) {
+                                    entry.animateTo(0f, AgentMotion.springs.getValue("fastEffects"))
+                                } else entry.snapTo(1f)
                             }
-                            .onGloballyPositioned { coordinates ->
-                                if (tile is OverviewTile.Terminal && tile.key == motion?.overviewKey) {
-                                    motion?.host?.overviewTile = coordinates.boundsInRoot()
+                            val place = Modifier
+                                .graphicsLayer {
+                                    val t = if (tile is OverviewTile.Terminal && tile.key == motion?.overviewKey) 1f else entry.value
+                                    val exiting = motion?.host?.running == true && motion.host.motion.name == "popOverview"
+                                    alpha = if (exiting) t.coerceIn(0f, 1f) else minOf(1f, AgentMotion.tileOpacityRate * t).coerceAtLeast(0f)
+                                    scaleX = if (exiting) AgentMotion.tileExitScale + (1 - AgentMotion.tileExitScale) * t
+                                        else AgentMotion.tileScale + (1 - AgentMotion.tileScale) * t
+                                    scaleY = scaleX
                                 }
-                            }
-                            .offset(width * tile.x + gap / 2, height * tile.y + gap / 2)
-                            .size(width * tile.w - gap, height * tile.h - gap)
-                        when (tile) {
-                            is OverviewTile.Terminal -> TerminalTile(tile, spin, place) { onOpen(tile.key) }
-                            is OverviewTile.DeskOnly -> DeskOnlyTile(place)
-                        }
-                    }
-                }
-            } else {
-                Column(Modifier.fillMaxSize()) {
-                    // `.omap`: the tab's map, larger, on the canvas colour.
-                    Box(
-                        Modifier
-                            .padding(start = KuddeSpacing.s16, end = KuddeSpacing.s16, top = KuddeSpacing.s4, bottom = KuddeSpacing.s8)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(KuddeRadius.button))
-                            .background(c.canvas)
-                            .border(KuddeBorder.thin, c.border, RoundedCornerShape(KuddeRadius.button))
-                            .padding(KuddeSpacing.s12),
-                    ) {
-                        TabMap(ui.map, width = width - 26.dp, height = 72.dp)
-                    }
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                        for (entry in ui.rows) {
-                            item(key = entry.key) {
-                                when (entry) {
-                                    is SpacesItem.Agent -> {
-                                        val open = { onOpen(entry.row.key) }
-                                        if (entry.row.attention == AgentAttention.NEEDS_YOU || entry.row.attention == AgentAttention.ERROR) {
-                                            NeedsYouCard(entry.row, clock, open)
-                                        } else {
-                                            AgentRow(entry.row, clock, spin, open)
-                                        }
+                                .onGloballyPositioned { coordinates ->
+                                    if (tile is OverviewTile.Terminal && tile.key == motion?.overviewKey) {
+                                        motion?.host?.overviewTile = coordinates.boundsInRoot()
                                     }
-                                    is SpacesItem.Other -> OtherRow(entry.row) { onOpen(entry.row.key) }
-                                    else -> Unit
                                 }
+                                .offset(width * tile.x + gap / 2, height * tile.y + gap / 2)
+                                .size(width * tile.w - gap, height * tile.h - gap)
+                            when (tile) {
+                                is OverviewTile.Terminal -> TerminalTile(tile, spin, place) { onOpen(tile.key) }
+                                is OverviewTile.DeskOnly -> DeskOnlyTile(place)
                             }
                         }
-                        item(key = "end") { Spacer(Modifier.height(KuddeSpacing.s24)) }
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        // `.omap`: the tab's map, larger, on the canvas colour.
+                        Box(
+                            Modifier
+                                .padding(start = KuddeSpacing.s16, end = KuddeSpacing.s16, top = KuddeSpacing.s4, bottom = KuddeSpacing.s8)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(KuddeRadius.button))
+                                .background(c.canvas)
+                                .border(KuddeBorder.thin, c.border, RoundedCornerShape(KuddeRadius.button))
+                                .padding(KuddeSpacing.s12),
+                        ) {
+                            TabMap(ui.map, width = width - 26.dp, height = 72.dp)
+                        }
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                            for (entry in ui.rows) {
+                                item(key = entry.key) {
+                                    when (entry) {
+                                        is SpacesItem.Agent -> {
+                                            val open = { onOpen(entry.row.key) }
+                                            if (entry.row.attention == AgentAttention.NEEDS_YOU || entry.row.attention == AgentAttention.ERROR) {
+                                                NeedsYouCard(entry.row, clock, open)
+                                            } else {
+                                                AgentRow(entry.row, clock, spin, open)
+                                            }
+                                        }
+                                        is SpacesItem.Other -> OtherRow(entry.row) { onOpen(entry.row.key) }
+                                        else -> Unit
+                                    }
+                                }
+                            }
+                            item(key = "end") { Spacer(Modifier.height(KuddeSpacing.s24)) }
+                        }
                     }
                 }
             }
         }
+        RenameDialog(rename)
     }
 }
 
-/** `.otab`: the tab's map and name in a 48 dp chip; the shown one on the selected colour with the ring's border. */
+/**
+ * `.otab`: the tab's map and name in a 48 dp chip; the shown one on the selected colour with the ring's border.
+ * A long press offers Rename where the tab can be renamed ([onRename]).
+ */
 @Composable
-private fun TabChip(tab: OverviewTab, chosen: Boolean, onClick: () -> Unit) {
+private fun TabChip(tab: OverviewTab, chosen: Boolean, onRename: (RenameAsk) -> Unit, onClick: () -> Unit) {
     val c = KuddeTheme.colors
     val shape = RoundedCornerShape(KuddeRadius.button)
-    Row(
-        Modifier
-            .heightIn(min = 48.dp)
-            .clip(shape)
-            .background(if (chosen) c.selected else c.chrome)
-            .border(KuddeBorder.thin, if (chosen) c.ring else c.input, shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics {
-                contentDescription = tab.spoken
-                role = Role.Button
-                selected = chosen
-                onClick { onClick(); true }
-            }
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s10),
-    ) {
-        TabMap(tab.cells)
-        BasicText(tab.name, style = KuddeType.settingRow.copy(color = if (chosen) c.fg else c.muted), maxLines = 1)
+    val menu = remember { mutableStateOf(false) }
+    val ask = tab.rename
+    val longPress: (() -> Unit)? = ask?.let { { menu.value = true } }
+    // The menu beside the chip, not in it: a child of the chip's row would take its gap while it shows.
+    Box {
+        Row(
+            Modifier
+                .heightIn(min = 48.dp)
+                .clip(shape)
+                .background(if (chosen) c.selected else c.chrome)
+                .border(KuddeBorder.thin, if (chosen) c.ring else c.input, shape)
+                .combinedClickable(role = Role.Button, onLongClick = longPress, onClick = onClick)
+                .clearAndSetSemantics {
+                    contentDescription = tab.spoken
+                    role = Role.Button
+                    selected = chosen
+                    onClick { onClick(); true }
+                    if (longPress != null) onLongClick { longPress(); true }
+                }
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s10),
+        ) {
+            TabMap(tab.cells)
+            BasicText(tab.name, style = KuddeType.settingRow.copy(color = if (chosen) c.fg else c.muted), maxLines = 1)
+        }
+        if (ask != null) RenameMenu(menu, RenameKind.Tab) { onRename(ask) }
     }
 }
 

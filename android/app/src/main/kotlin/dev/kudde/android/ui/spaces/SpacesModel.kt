@@ -6,6 +6,8 @@ import dev.kudde.android.ui.agents.AgentsEmpty
 import dev.kudde.android.ui.agents.AgentsUi
 import dev.kudde.android.ui.agents.NoticeUi
 import dev.kudde.android.ui.agents.OtherRowUi
+import dev.kudde.android.ui.rename.spaceRename
+import dev.kudde.android.ui.rename.tabRename
 import uniffi.kudde_mobile.AgentAttention
 import uniffi.kudde_mobile.DeskNoteView
 import uniffi.kudde_mobile.DeskPaneView
@@ -41,6 +43,8 @@ sealed interface SpacesItem {
         val counts: SpaceCounts,
         val unreadableText: String?,
         val spokenText: String,
+        /** A long press offers Rename for it; null: not offered (D4). */
+        val rename: dev.kudde.android.ui.rename.RenameAsk? = null,
     ) : SpacesItem {
         val attention: AgentAttention? get() = counts.attention
     }
@@ -52,6 +56,8 @@ sealed interface SpacesItem {
         val machine: String = "",
         val spaceId: String = "",
         val cells: List<MapCell> = emptyList(),
+        /** A long press offers Rename for it; null: not offered (D4). */
+        val rename: dev.kudde.android.ui.rename.RenameAsk? = null,
     ) : SpacesItem
     data class Agent(override val key: String, val row: AgentRowUi) : SpacesItem
     data class Other(override val key: String, val row: OtherRowUi) : SpacesItem
@@ -108,13 +114,15 @@ fun spacesUi(snapshot: HubSnapshot, agents: AgentsUi, texts: SpacesTexts): Space
                     listKey("space", machine.name, space.id), space.name, state,
                     space.unreadableTabs.takeIf { it > 0u }?.let(texts.unreadableTabs),
                     texts.spaceSpeech(space.name, state),
+                    spaceRename(snapshot, machine.name, space),
                 ))
                 for (tab in space.tabs) {
                     val keys = addresses(machine.name, tab)
                     val terminalCount = keys.count { it in rows || it in others }
                     add(SpacesItem.TabLine(listKey("tab", machine.name, tab.id), tab,
                         texts.tabSpeech(tab.name, terminalCount, counts(keys).needsYou),
-                        machine.name, space.id, mapCells(tab, { rows[AgentKey(machine.name, it)]?.attention })))
+                        machine.name, space.id, mapCells(tab, { rows[AgentKey(machine.name, it)]?.attention }),
+                        tabRename(snapshot, machine.name, tab)))
                     keys.forEach(::addRow)
                 }
             }

@@ -3,6 +3,7 @@ package dev.kudde.android.ui.spaces
 import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.agents.AgentsUi
 import dev.kudde.android.ui.agents.ProgramIcon
+import dev.kudde.android.ui.rename.tabRename
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -39,7 +40,14 @@ fun tilesFit(cells: List<DeskCellView>, widthDp: Float, heightDp: Float): Boolea
     }
 
 /** One of the space's tabs to choose from: its map and name, spoken as a tab line is. */
-data class OverviewTab(val id: String, val name: String, val cells: List<MapCell>, val spoken: String)
+data class OverviewTab(
+    val id: String,
+    val name: String,
+    val cells: List<MapCell>,
+    val spoken: String,
+    /** A long press offers Rename for it; null: not offered (D4). */
+    val rename: dev.kudde.android.ui.rename.RenameAsk? = null,
+)
 
 /** A pane of the shown tab, placed as fractions of the tab. */
 sealed interface OverviewTile {
@@ -107,7 +115,7 @@ fun tabOverviewUi(
     val tabs = space.tabs.map { t ->
         val listed = t.cells.mapNotNull { (it.pane as? DeskPaneView.Terminal)?.address }.map(::key).filter { it in rows || it in others }
         val needsYou = listed.count { rows[it]?.attention.let { a -> a == AgentAttention.NEEDS_YOU || a == AgentAttention.ERROR } }
-        OverviewTab(t.id, t.name, mapCells(t, ::attention), texts.tabSpeech(t.name, listed.size, needsYou))
+        OverviewTab(t.id, t.name, mapCells(t, ::attention), texts.tabSpeech(t.name, listed.size, needsYou), tabRename(snapshot, machine, t))
     }
     val tiles = tab.cells.map { cell ->
         val address = (cell.pane as? DeskPaneView.Terminal)?.address

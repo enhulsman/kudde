@@ -89,6 +89,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kudde.android.ui.changes.changesMenuItem
+import dev.kudde.android.ui.rename.RenameAsk
+import dev.kudde.android.ui.rename.RenameDialog
+import dev.kudde.android.ui.rename.RenameDialogState
+import dev.kudde.android.ui.rename.RenameKind
+import dev.kudde.android.ui.rename.renameMenuItem
 import dev.kudde.android.ui.terminal.TitleBarMenuState
 import dev.kudde.android.ui.terminal.TitleMap
 import dev.kudde.android.ui.terminal.ViewSwitchIcon
@@ -164,6 +169,10 @@ fun ChatScreen(
     readAloud: ReadAloudControls? = null,
     /** A tap in the message box (read-aloud stops). */
     onBoxTap: () -> Unit = {},
+    /** The pane the terminal sits in, renamable from the title bar's menu; null: no Rename. */
+    paneRename: RenameAsk? = null,
+    /** The rename dialog that Rename opens. */
+    rename: RenameDialogState = remember { RenameDialogState() },
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
@@ -179,7 +188,11 @@ fun ChatScreen(
                 map = map, onMap = onMap,
                 gauge = gauge?.let { p -> @Composable { Gauge(p, state) } },
                 switch = { ViewSwitchIcon(toChat = false, onTerminal) },
-                menu = listOfNotNull(onChanges?.let(::changesMenuItem), readAloud?.let { readAloudMenuItem(it.on, it.onToggle) }),
+                menu = listOfNotNull(
+                    onChanges?.let(::changesMenuItem),
+                    readAloud?.let { readAloudMenuItem(it.on, it.onToggle) },
+                    paneRename?.let { ask -> renameMenuItem(RenameKind.Pane) { rename.open(ask) } },
+                ),
                 menuState = menuState,
             )
             if (state.gaugeOpen && poll != null) gaugeDetail(poll.gaugeUsed, poll.gaugeWindow)?.let { Strip(it) }
@@ -272,6 +285,7 @@ fun ChatScreen(
                 modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 84.dp),
             )
         }
+        RenameDialog(rename)
     }
 }
 

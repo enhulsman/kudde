@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.platform.LocalContext
 import dev.kudde.android.ui.agent.AgentPorts
 import dev.kudde.android.ui.agent.HubPorts
+import dev.kudde.android.ui.agent.renameDialogState
 import dev.kudde.android.KuddeApp
 import dev.kudde.android.ui.components.rememberWallClock
 import dev.kudde.android.ui.flows.MachineFlows
@@ -96,6 +97,7 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
     // The Spaces view's place is held here, above the terminal that replaces the list,
     // so Back from a terminal shows it where it was (design D6).
     val spacesState = rememberLazyListState()
+    val rename = remember(ports) { renameDialogState(ports) }
     // The tab overview opened from a tab line; Back from it returns to Spaces, and a
     // terminal opened from it returns to it.
     var overview by remember { mutableStateOf<OverviewAt?>(null) }
@@ -117,6 +119,7 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
                     onHomeView = homeView::choose,
                     new = newUi,
                     newActions = newActions,
+                    rename = rename,
                 )
             }
             else -> {
