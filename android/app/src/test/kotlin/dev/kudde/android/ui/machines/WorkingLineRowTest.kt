@@ -23,6 +23,8 @@ import dev.kudde.android.testing.semanticsNodes
 import dev.kudde.android.testing.texts
 import dev.kudde.android.ui.chat.VerbTheme
 import dev.kudde.android.ui.chat.VerbThemeSetting
+import dev.kudde.android.ui.chat.VERB_MS
+import dev.kudde.android.ui.chat.workingVerb
 import dev.kudde.android.ui.theme.KuddeTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -162,6 +164,12 @@ class WorkingLineRowTest {
         val pasted = (expected + "discard me").joinToString("\r\n \r\n") { "  $it  " }
         replaceWords(pasted)
         assertEquals(expected.joinToString("\n"), prefs.getString("working_line_words", null))
+        // Check 237 L4: what the paste saved, a fresh setting reads and rotates.
+        val fresh = VerbThemeSetting.open(kudde)
+        assertEquals(expected, fresh.words.value)
+        assertEquals("Collecting rings", workingVerb(0, fresh.theme.value, fresh.words.value))
+        assertEquals("Going fast", workingVerb(VERB_MS, fresh.theme.value, fresh.words.value))
+        assertEquals("phrase 100!", workingVerb(99 * VERB_MS, fresh.theme.value, fresh.words.value))
         clickText("Done")
         assertTrue(semanticsNodes().any { "Your own: Collecting rings, Going fast…" in it.texts() })
 
@@ -173,6 +181,32 @@ class WorkingLineRowTest {
         assertTrue(prefs.getString("working_line_words", "").isNullOrEmpty())
         clickText("Done")
         assertTrue(semanticsNodes().any { "Your own: Working…" in it.texts() })
+    }
+
+    @Test
+    fun theTypedTextStaysAsTypedWhileTheDialogIsOpen() {
+        // Check 237 L3, design D4: switching to another choice and back
+        // before Done keeps the text box as typed.
+        val kudde = app as KuddeApp
+        val flows = MachineFlows(kudde.hubHost)
+        val c = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        hosts += c
+        c.get().setContent { KuddeTheme { MachinesRoute(kudde, flows, onBack = null) } }
+        idle()
+        clickText("Working line")
+        clickText("Your own")
+        val typed = "  First  \n\nSecond"
+        replaceWords(typed)
+        clickText("Plain")
+        assertTrue(semanticsNodes().none { it.config.getOrNull(SemanticsActions.SetText) != null })
+        clickText("Your own")
+        assertEquals(typed, semanticsNodes().single {
+            it.config.getOrNull(SemanticsActions.SetText) != null
+        }.config.getOrNull(SemanticsProperties.EditableText)?.text)
+        assertEquals(listOf("First", "Second"), VerbThemeSetting.open(kudde).words.value)
+        clickText("Done")
+        kudde.getSharedPreferences(VerbThemeSetting.FILE, android.content.Context.MODE_PRIVATE).edit()
+            .remove(VerbThemeSetting.KEY).remove(VerbThemeSetting.WORDS_KEY).commit()
     }
 
     private fun clickText(text: String) {
