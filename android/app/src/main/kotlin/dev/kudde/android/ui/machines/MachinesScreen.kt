@@ -23,14 +23,21 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -98,6 +105,8 @@ data class MachinesActions(
     val onWorkingLine: () -> Unit = {},
     /** A theme tapped in that dialog: saved at once. */
     val onPickWorkingLine: (VerbTheme) -> Unit = {},
+    /** The "Your own" text box changed: saved at once. */
+    val onWorkingLineWords: (String) -> Unit = {},
     /** The dialog's Done, or a tap on the scrim. */
     val onCloseWorkingLine: () -> Unit = {},
     /** The card's "Remove machine", by machine name: opens the confirm. */
@@ -147,7 +156,7 @@ fun MachinesScreen(ui: MachinesUi, actions: MachinesActions, modifier: Modifier 
         if (ui.workingLineOpen) {
             // System Back closes the dialog in place, as the Remove dialog does (check 225 M3).
             BackHandler(onBack = actions.onCloseWorkingLine)
-            WorkingLineDialog(ui.workingLine, actions)
+            WorkingLineDialog(ui.workingLine, ui.workingLineWords, actions)
         }
     }
 }
@@ -435,12 +444,13 @@ private fun CardRow(
  * behind follows); Done or the scrim closes the dialog.
  */
 @Composable
-private fun WorkingLineDialog(chosen: VerbTheme, actions: MachinesActions) {
+private fun WorkingLineDialog(chosen: VerbTheme, words: List<String>, actions: MachinesActions) {
     ModalDialog(WorkingLineTexts.DIALOG_TITLE, onDismiss = actions.onCloseWorkingLine) {
         DialogText(WorkingLineTexts.DIALOG_NOTE)
         Column(Modifier.selectableGroup()) {
-            for (theme in VerbTheme.entries) ThemeChoice(theme, theme == chosen) { actions.onPickWorkingLine(theme) }
+            for (theme in VerbTheme.entries) ThemeChoice(theme, words, theme == chosen) { actions.onPickWorkingLine(theme) }
         }
+        if (chosen == VerbTheme.Own) OwnWordsBox(words, actions.onWorkingLineWords)
         DialogButtons {
             DialogButton(WorkingLineTexts.DONE, actions.onCloseWorkingLine, solid = true)
         }
@@ -449,7 +459,7 @@ private fun WorkingLineDialog(chosen: VerbTheme, actions: MachinesActions) {
 
 /** A radio row: the theme's name over its sample, the chosen one on the selected background. */
 @Composable
-private fun ThemeChoice(theme: VerbTheme, selected: Boolean, onClick: () -> Unit) {
+private fun ThemeChoice(theme: VerbTheme, own: List<String>, selected: Boolean, onClick: () -> Unit) {
     val c = KuddeTheme.colors
     val shape = RoundedCornerShape(KuddeRadius.row)
     Row(
@@ -470,7 +480,45 @@ private fun ThemeChoice(theme: VerbTheme, selected: Boolean, onClick: () -> Unit
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s2)) {
             BasicText(verbThemeName(theme), style = KuddeType.rowName.copy(color = c.fg))
-            BasicText(verbThemeSample(theme), style = rowDetail.copy(color = c.dimText))
+            BasicText(verbThemeSample(theme, own), style = rowDetail.copy(color = c.dimText))
         }
+    }
+}
+
+/**
+ * "Your own" words: a text box, one phrase per line, pasting many at once
+ * included. It keeps what is typed as typed while the dialog is open; each
+ * change saves [ownWords] of it at once.
+ */
+@Composable
+private fun OwnWordsBox(words: List<String>, onWords: (String) -> Unit) {
+    val c = KuddeTheme.colors
+    var text by remember { mutableStateOf(words.joinToString("\n")) }
+    val shape = RoundedCornerShape(KuddeRadius.field)
+    val style = KuddeType.rowName.copy(color = c.fg)
+    Column(verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s4)) {
+        BasicTextField(
+            value = text,
+            onValueChange = {
+                text = it
+                onWords(it)
+            },
+            textStyle = style,
+            cursorBrush = SolidColor(c.fg),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 96.dp, max = 160.dp)
+                .clip(shape)
+                .background(c.hover)
+                .border(KuddeBorder.thin, c.border, shape)
+                .semantics { contentDescription = WorkingLineTexts.OWN_LABEL },
+            decorationBox = { inner ->
+                Box(Modifier.padding(horizontal = KuddeSpacing.s12, vertical = KuddeSpacing.s8)) {
+                    if (text.isEmpty()) BasicText(WorkingLineTexts.OWN_LABEL, style = style.copy(color = c.dimText))
+                    inner()
+                }
+            },
+        )
+        BasicText(WorkingLineTexts.OWN_NOTE, style = rowDetail.copy(color = c.dimText))
     }
 }

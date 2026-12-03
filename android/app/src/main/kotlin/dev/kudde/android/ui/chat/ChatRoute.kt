@@ -184,6 +184,7 @@ fun ChatRoute(
     val clock = rememberUptimeTicker(waiting, everyMs = 250)
     val now = remember(clock) { { clock.value } }
     val verbTheme by app.verbTheme.theme.collectAsState()
+    val ownWords by app.verbTheme.words.collectAsState()
     BackHandler(enabled = state.viewer != null || state.sheet != null || state.card.preview != null) {
         when {
             state.viewer != null -> state.viewer = null
@@ -239,6 +240,7 @@ fun ChatRoute(
         },
         animate = animate,
         verbTheme = verbTheme,
+        ownWords = ownWords,
         onChanges = onChanges,
         map = map,
         onMap = onMap,

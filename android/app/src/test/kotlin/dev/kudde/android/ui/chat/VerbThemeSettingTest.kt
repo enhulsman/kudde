@@ -46,10 +46,7 @@ class VerbThemeSettingTest {
             VerbThemeSetting(prefs()).set(t)
             prefs().getString(VerbThemeSetting.KEY, null)
         }
-        assertEquals(
-            mapOf(VerbTheme.Herd to "herd", VerbTheme.Kitchen to "kitchen", VerbTheme.Workshop to "workshop", VerbTheme.Plain to "plain"),
-            stored,
-        )
+        assertEquals(listOf("herd", "kitchen", "workshop", "retro", "plain", "own"), stored.values.toList())
     }
 
     @Test

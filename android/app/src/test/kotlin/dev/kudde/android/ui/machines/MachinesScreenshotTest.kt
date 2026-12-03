@@ -195,6 +195,12 @@ class MachinesScreenshotTest {
     @Test fun workingLinePaper() =
         capture("machines-working-line-paper", dark = false, render7, verbTheme = VerbTheme.Kitchen, workingLineOpen = true)
 
+    @Test fun workingLineOwnGraphite() =
+        capture("machines-working-line-own-graphite", dark = true, render7, verbTheme = VerbTheme.fromStored("own"), workingLineOpen = true)
+
+    @Test fun workingLineOwnPaper() =
+        capture("machines-working-line-own-paper", dark = false, render7, verbTheme = VerbTheme.fromStored("own"), workingLineOpen = true)
+
     private fun capture(
         name: String,
         dark: Boolean,

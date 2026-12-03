@@ -94,6 +94,7 @@ fun withWorkingLine(actions: MachinesActions, setting: VerbThemeSetting, setOpen
     actions.copy(
         onWorkingLine = { setOpen(true) },
         onPickWorkingLine = setting::set,
+        onWorkingLineWords = setting::setWords,
         onCloseWorkingLine = { setOpen(false) },
     )
 
@@ -115,6 +116,7 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val contrast by app.contrast.contrast.collectAsState()
     val stayConnected by app.stayConnected.on.collectAsState()
     val verbTheme by app.verbTheme.theme.collectAsState()
+    val ownWords by app.verbTheme.words.collectAsState()
     var workingLineOpen by rememberSaveable { mutableStateOf(false) }
     val clock = rememberWallClock()
     val res = LocalContext.current.resources
@@ -231,8 +233,8 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val tick by remember(clock) { derivedStateOf { machinesTick(snapshot, clock.value, currentAlerts) } }
     // Read without subscribing: the route follows [tick], not every clock change.
     val stayRow = StayConnectedRow.of(stayConnected, permitted && statusShown)
-    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, verbTheme) {
-        machinesUi(snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow, verbTheme)
+    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, verbTheme, ownWords) {
+        machinesUi(snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow, verbTheme, ownWords)
     }
     val ui = machines.copy(
         transfer = transferResult?.let { transferNotice(it, res) },

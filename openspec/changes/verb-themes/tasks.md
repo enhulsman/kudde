@@ -14,3 +14,10 @@
 
 - [x] 3.1 `VerbThemes.kt`, `VerbThemeSetting`, the chat route and the Machines row and dialog.
 - [x] 3.2 Disk guard, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
+
+## 4. Retro and "Your own" (owner, 3 December)
+
+- [x] 4.1 Tests first: Retro's 45 phrases in order and its rotation; the stored names (retro, own) and the dialog order; "Your own" words from the stored key in the chat, "Working" when empty; the text box: label, note, pasting 101 lines with blanks and spaces, the row after Done, the saved words after reopening, clearing; one line with an ellipsis for every theme; screenshots of the dialog with "Your own" chosen in both themes. Red run: 7 of 28 failed before implementing.
+- [x] 4.2 `VerbThemes.kt` (Retro, Own, `ownWords`), `VerbThemeSetting` (`words`, `setWords`), the chat route and screen, the Machines model, route and dialog text box.
+- [x] 4.3 The largest-font check and the ellipsis check measure real text (native graphics mode).
+- [x] 4.4 Disk guard, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.

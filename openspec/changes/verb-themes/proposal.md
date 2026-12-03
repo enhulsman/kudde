@@ -55,7 +55,9 @@ change is one edit.
 | Dialog note | The words beside the sheep while an agent works. |
 | Each choice | `<theme name>`, with its first three words beneath (Plain: "Working") |
 | Dialog button | Done (closes the dialog; a choice takes effect when tapped) |
-| Theme names | Herd, Kitchen, Workshop, Plain |
+| Theme names | Herd, Kitchen, Workshop, Retro, Plain, Your own (the dialog's order) |
+| "Your own" text box label | Your words, one per line |
+| Under the box | Up to 100 lines. An empty list shows Working. |
 
 Herd (today's 14, unchanged): Herding, Rounding up, Ruminating, Grazing,
 Mustering, Wrangling, Shepherding, Corralling, Trotting along, Chewing the
@@ -72,10 +74,29 @@ the tools, Sweeping up.
 
 Plain (1): Working.
 
+Retro (45, the owner's own words, verbatim, added 3 December): Collecting
+rings, Going fast, Spin dashing, Defeating Dr. Eggman, Entering the Green
+Hill Zone, Bouncing off springs, Running through Chemical Plant Zone,
+Turning Super Sonic, Chasing Chaos Emeralds, Rolling into a ball, Breaking
+item boxes, Outrunning the screen, Wall jumping, Ground pounding, Throwing
+fireballs, Riding Yoshi, Sliding down flagpoles, Hitting the ? block, Eating
+power pellets, Chasing ghosts, Clearing the maze, Dodging Blinky, Munching
+dots, Catching 'em all, Entering tall grass, Evolving, Visiting the Poke
+Center, Checking the Pokedex, Using a Master Ball, Learning a new move,
+Training at the gym, Opening a chest, Playing the ocarina, Rolling into
+Hyrule Field, Smashing pots, Finding a hidden room, Equipping the Master
+Sword, Cooking dubious food, Gliding from a tower, Solving a shrine,
+Clearing lines, Waiting for an I-piece, Building a T-spin, Stacking
+tetrominoes, Going for a Tetris. Six of them end in an ellipsis at the
+largest font size (Entering the Green Hill Zone, Running through Chemical
+Plant Zone, Chasing Chaos Emeralds, Visiting the Poke Center, Rolling into
+Hyrule Field, Equipping the Master Sword).
+
+Your own (added 3 December): the person's words, one per line, up to 100;
+"Working" while there are none. Kept on this phone only.
+
 ## Not in this change
 
-- Your own words typed in. A text field brings length, emoji and empty-entry
-  rules; a later change can add it.
 - The desk's own spinner words (Claude Code's setting) read from the desk.
 - Other animations per theme.
 - The desktop chat's working line.

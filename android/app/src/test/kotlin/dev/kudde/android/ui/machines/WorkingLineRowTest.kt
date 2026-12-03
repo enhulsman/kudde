@@ -9,9 +9,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import dev.kudde.android.KuddeApp
 import dev.kudde.android.testing.KuddeTestRunner
+import dev.kudde.android.testing.descriptions
+import dev.kudde.android.ui.flows.MachineFlows
 import dev.kudde.android.testing.click
 import dev.kudde.android.testing.role
 import dev.kudde.android.testing.semanticsNodes
@@ -95,8 +100,12 @@ class WorkingLineRowTest {
             "Herd" to "Herding, Rounding up, Ruminating",
             "Kitchen" to "Simmering, Stirring, Kneading",
             "Workshop" to "Measuring twice, Sawing, Planing",
+            "Retro" to "Collecting rings, Going fast, Spin dashing",
             "Plain" to "Working",
+            "Your own" to "Working",
         )
+        assertEquals(samples.keys.toList(), nodes.filter { it.role() == Role.RadioButton }.map { it.texts().first() })
+        assertTrue(nodes.none { it.config.getOrNull(SemanticsActions.SetText) != null })
         for ((name, sample) in samples) {
             val choice = nodes.firstOrNull { it.texts() == listOf(name, sample) }
             assertNotNull("$name with its sample, read as one radio button", choice)
@@ -130,6 +139,51 @@ class WorkingLineRowTest {
         assertFalse(open)
         assertTrue(semanticsNodes().any { it.texts().contains("Workshop: Measuring twice, Sawing…") })
         assertTrue(semanticsNodes().none { "The words beside the sheep while an agent works." in it.texts() })
+    }
+
+    @Test
+    fun editingYourOwnWordsUpdatesTheRowAndSavesTheFirstHundredNonBlankLines() {
+        val kudde = app as KuddeApp
+        val flows = MachineFlows(kudde.hubHost)
+        val c = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        hosts += c
+        c.get().setContent { KuddeTheme { MachinesRoute(kudde, flows, onBack = null) } }
+        idle()
+
+        clickText("Working line")
+        clickText("Your own")
+        val field = semanticsNodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+        assertTrue("Your words, one per line" in field.descriptions())
+        assertTrue(semanticsNodes().any { "Up to 100 lines. An empty list shows Working." in it.texts() })
+        val prefs = kudde.getSharedPreferences(VerbThemeSetting.FILE, android.content.Context.MODE_PRIVATE)
+        assertEquals("own", prefs.getString("working_line", null))
+
+        val expected = listOf("Collecting rings", "Going fast") + (3..100).map { "phrase $it!" }
+        val pasted = (expected + "discard me").joinToString("\r\n \r\n") { "  $it  " }
+        replaceWords(pasted)
+        assertEquals(expected.joinToString("\n"), prefs.getString("working_line_words", null))
+        clickText("Done")
+        assertTrue(semanticsNodes().any { "Your own: Collecting rings, Going fast…" in it.texts() })
+
+        clickText("Working line")
+        assertEquals(expected.joinToString("\n"), semanticsNodes().single {
+            it.config.getOrNull(SemanticsActions.SetText) != null
+        }.config.getOrNull(SemanticsProperties.EditableText)?.text)
+        replaceWords("  \n\t")
+        assertTrue(prefs.getString("working_line_words", "").isNullOrEmpty())
+        clickText("Done")
+        assertTrue(semanticsNodes().any { "Your own: Working…" in it.texts() })
+    }
+
+    private fun clickText(text: String) {
+        assertTrue(semanticsNodes().first { it.texts().firstOrNull() == text }.click())
+        idle()
+    }
+
+    private fun replaceWords(text: String) {
+        val field = semanticsNodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+        assertTrue(field.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString(text)) == true)
+        idle()
     }
 
     @Test

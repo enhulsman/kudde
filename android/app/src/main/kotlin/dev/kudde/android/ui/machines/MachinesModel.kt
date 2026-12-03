@@ -110,6 +110,8 @@ data class MachinesUi(
     val stayConnectedDetail: String = "",
     /** The "Working line" setting's theme, chosen in its dialog. */
     val workingLine: VerbTheme = VerbTheme.Default,
+    /** The "Your own" words, shown in the dialog's text box while that choice is on. */
+    val workingLineWords: List<String> = emptyList(),
     /** Its row's second line: "Herd: Herding, Rounding up…". */
     val workingLineDetail: String = verbThemeDetail(VerbTheme.Default),
     /** Whether the "Working line" dialog is open (MachinesRoute keeps it). */
@@ -130,6 +132,7 @@ fun machinesUi(
     alerts: PhoneAlerts? = null,
     stayConnected: StayConnectedRow = StayConnectedRow.Off,
     verbTheme: VerbTheme = VerbTheme.Default,
+    ownWords: List<String> = emptyList(),
 ): MachinesUi =
     MachinesUi(
         machines = snapshot.machines.map { m ->
@@ -148,7 +151,8 @@ fun machinesUi(
             Contrast.Aa -> null
         },
         workingLine = verbTheme,
-        workingLineDetail = verbThemeDetail(verbTheme),
+        workingLineWords = ownWords,
+        workingLineDetail = verbThemeDetail(verbTheme, ownWords),
         stayConnectedOn = stayConnected != StayConnectedRow.Off,
         stayConnectedDetail = res.getString(
             when (stayConnected) {

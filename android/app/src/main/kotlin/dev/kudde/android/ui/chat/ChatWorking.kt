@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.kudde.android.ui.components.rememberLoop
@@ -39,10 +40,10 @@ fun shimmers(calls: List<ChatCall>, busy: Boolean): Boolean = busy && calls.any 
 const val VERB_MS = 4_000L
 
 /** [theme]'s word [elapsedMs] into the line: the next one every [VERB_MS], round again after the last. */
-fun workingVerb(elapsedMs: Long, theme: VerbTheme = VerbTheme.Default): String {
-    val words = verbWords(theme)
-    return words[((elapsedMs / VERB_MS) % words.size).toInt()]
-}
+fun workingVerb(elapsedMs: Long, theme: VerbTheme = VerbTheme.Default, own: List<String> = emptyList()): String =
+    verbAt(elapsedMs, verbWords(theme, own))
+
+private fun verbAt(elapsedMs: Long, words: List<String>): String = words[((elapsedMs / VERB_MS) % words.size).toInt()]
 
 /**
  * Sheep hopping a fence, and the verb of the moment, counted from when the
@@ -52,14 +53,21 @@ fun workingVerb(elapsedMs: Long, theme: VerbTheme = VerbTheme.Default): String {
  * the line first showed: a change applies from the next line.
  */
 @Composable
-fun WorkingLine(now: () -> Long, animate: Boolean, modifier: Modifier = Modifier, theme: VerbTheme = VerbTheme.Default) {
+fun WorkingLine(
+    now: () -> Long,
+    animate: Boolean,
+    modifier: Modifier = Modifier,
+    theme: VerbTheme = VerbTheme.Default,
+    own: List<String> = emptyList(),
+) {
     val c = KuddeTheme.colors
     val start = remember { now() }
-    val words = remember { theme }
-    val verb by remember { derivedStateOf { workingVerb(now() - start, words) } }
+    val words = remember { verbWords(theme, own) }
+    val verb by remember { derivedStateOf { verbAt(now() - start, words) } }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         HerdHop(c.fg, c.dimText, animate)
-        BasicText("$verb…", style = KuddeType.secondary.copy(color = c.dimText))
+        // One line: a phrase too long for the width ends in an ellipsis.
+        BasicText("$verb…", style = KuddeType.secondary.copy(color = c.dimText), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
