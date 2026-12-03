@@ -42,7 +42,9 @@ object WorkingLineTexts {
 const val OWN_MAX = 100
 
 /** Typed or pasted text as "Your own" words: one per line, ends trimmed, blank lines dropped, the first [OWN_MAX] kept in order. */
-fun ownWords(text: String): List<String> = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(OWN_MAX)
+fun ownWords(text: String): List<String> =
+    // Lazily: a long paste is read only up to its 100th phrase (check 237 M2).
+    text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(OWN_MAX).toList()
 
 /** What the herd is up to, one at a time: Herd's words, today's list. */
 val WORKING_VERBS = listOf(

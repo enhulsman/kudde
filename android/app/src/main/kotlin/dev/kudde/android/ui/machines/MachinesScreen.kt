@@ -46,6 +46,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kudde.android.R
@@ -220,7 +221,8 @@ private fun MachinesList(ui: MachinesUi, actions: MachinesActions) {
                 trailing = { Toggle(ui.stayConnectedOn) },
                 onClick = actions.onStayConnected,
             )
-            CardRow(WorkingLineTexts.ROW, ui.workingLineDetail, onClick = actions.onWorkingLine)
+            // A pasted phrase can be thousands of characters long (check 237 M1).
+            CardRow(WorkingLineTexts.ROW, ui.workingLineDetail, detailMaxLines = 2, onClick = actions.onWorkingLine)
             // Shown even with no machines (the spec makes export unconditional), but dim and inert until one exists.
             CardRow(
                 stringResource(R.string.machines_export),
@@ -406,6 +408,8 @@ private fun CardRow(
     toggled: Boolean? = null,
     /** At the row's end: a button or a toggle. */
     trailing: (@Composable () -> Unit)? = null,
+    /** The detail's lines at most, the rest cut with an ellipsis. */
+    detailMaxLines: Int = Int.MAX_VALUE,
     onClick: (() -> Unit)? = null,
 ) {
     val c = KuddeTheme.colors
@@ -430,7 +434,9 @@ private fun CardRow(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s2)) {
                 BasicText(label, style = KuddeType.settingRow.copy(color = if (enabled) c.fg else c.dimText))
-                detail?.let { BasicText(it, style = rowDetail.copy(color = c.dimText)) }
+                detail?.let {
+                    BasicText(it, style = rowDetail.copy(color = c.dimText), overflow = TextOverflow.Ellipsis, maxLines = detailMaxLines)
+                }
             }
             trailing?.invoke()
             if (chevron ?: (onClick != null)) ChevronIcon(Chevron.Right, 14.dp, c.fg)
@@ -445,12 +451,20 @@ private fun CardRow(
  */
 @Composable
 private fun WorkingLineDialog(chosen: VerbTheme, words: List<String>, actions: MachinesActions) {
+    // The text box's text as typed, kept while the dialog is open, also
+    // across a switch to another choice and back (check 237 L3).
+    var draft by remember { mutableStateOf(words.joinToString("\n")) }
     ModalDialog(WorkingLineTexts.DIALOG_TITLE, onDismiss = actions.onCloseWorkingLine) {
         DialogText(WorkingLineTexts.DIALOG_NOTE)
         Column(Modifier.selectableGroup()) {
             for (theme in VerbTheme.entries) ThemeChoice(theme, words, theme == chosen) { actions.onPickWorkingLine(theme) }
         }
-        if (chosen == VerbTheme.Own) OwnWordsBox(words, actions.onWorkingLineWords)
+        if (chosen == VerbTheme.Own) {
+            OwnWordsBox(draft) {
+                draft = it
+                actions.onWorkingLineWords(it)
+            }
+        }
         DialogButtons {
             DialogButton(WorkingLineTexts.DONE, actions.onCloseWorkingLine, solid = true)
         }
@@ -480,29 +494,25 @@ private fun ThemeChoice(theme: VerbTheme, own: List<String>, selected: Boolean, 
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s2)) {
             BasicText(verbThemeName(theme), style = KuddeType.rowName.copy(color = c.fg))
-            BasicText(verbThemeSample(theme, own), style = rowDetail.copy(color = c.dimText))
+            BasicText(verbThemeSample(theme, own), style = rowDetail.copy(color = c.dimText), overflow = TextOverflow.Ellipsis, maxLines = 2)
         }
     }
 }
 
 /**
  * "Your own" words: a text box, one phrase per line, pasting many at once
- * included. It keeps what is typed as typed while the dialog is open; each
- * change saves [ownWords] of it at once.
+ * included. The dialog keeps [text] as typed while it is open; each change
+ * saves [ownWords] of it at once.
  */
 @Composable
-private fun OwnWordsBox(words: List<String>, onWords: (String) -> Unit) {
+private fun OwnWordsBox(text: String, onWords: (String) -> Unit) {
     val c = KuddeTheme.colors
-    var text by remember { mutableStateOf(words.joinToString("\n")) }
     val shape = RoundedCornerShape(KuddeRadius.field)
     val style = KuddeType.rowName.copy(color = c.fg)
     Column(verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s4)) {
         BasicTextField(
             value = text,
-            onValueChange = {
-                text = it
-                onWords(it)
-            },
+            onValueChange = onWords,
             textStyle = style,
             cursorBrush = SolidColor(c.fg),
             modifier = Modifier
