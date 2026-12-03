@@ -2,7 +2,7 @@
 
 - [x] 1.1 Owner answers the three picks (Claude Code only, all at once, before the draft). (3 December: picks 1 and 3 stand; no menu, a dimmed bubble with a cancel button; only if near-instant; the phone cleans an older prompt Up recalled.)
 - [x] 1.2 Desk timing on a throwaway Claude Code 2.1.335 (3 December): one message 0.14 s (5 runs), two 0.20 s (2 runs), older prompt cleared and checked 0.07 s (3 runs), agent faster seen after 0.04 to 0.06 s (2 runs).
-- [ ] 1.3 Owner approves the revised look and the texts.
+- [x] 1.3 Owner approves the revised look and the texts. (3 December: approved as written; the phone check's five measured take-backs stay the gate.)
 
 ## 2. Tests first, from the scenarios
 
