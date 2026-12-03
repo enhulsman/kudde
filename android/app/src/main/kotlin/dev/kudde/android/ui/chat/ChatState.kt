@@ -10,6 +10,7 @@ import uniffi.kudde_mobile.ChatCall
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
+import uniffi.kudde_mobile.ChatTakeBack
 
 /** An image open full screen: the row it belongs to (its swipe set) and the image. */
 data class Viewer(val row: String, val image: String)
@@ -195,6 +196,33 @@ class ChatState {
 
     fun drop(id: Long) {
         pending = pending.filterNot { it.id == id }
+    }
+
+    /** A take-back is on its way to the desk: the cancel button does nothing meanwhile. */
+    var takingBack by mutableStateOf(false)
+
+    /** The cancel button: false while a take-back already runs. */
+    fun takeBackStarted(): Boolean {
+        if (takingBack) return false
+        takingBack = true
+        return true
+    }
+
+    /** What the desk answered a take-back (take-back-queued D1, D3). */
+    fun tookBack(result: ChatTakeBack) {
+        takingBack = false
+        when (result) {
+            // Back in the box, oldest first, one per line, before anything typed meanwhile; their bubbles go.
+            is ChatTakeBack.Returned -> {
+                pending = pending.filterNot { it.queued || it.queuedIn(result.messages) }
+                draft = (result.messages + draft).filter { it.isNotBlank() }.joinToString("\n")
+                refusal = null
+            }
+            // The bubble turns into the conversation as usual; nothing comes into the box.
+            ChatTakeBack.AlreadyTaken -> refusal = Refusal(ALREADY_TAKEN, terminal = false)
+            ChatTakeBack.Unclean -> refusal = Refusal(NOT_CLEAN, terminal = false)
+            is ChatTakeBack.Refused -> takeBackRefusal(result.refusal)?.let { refusal = it }
+        }
     }
 }
 

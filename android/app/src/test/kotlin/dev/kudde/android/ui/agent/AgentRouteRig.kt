@@ -48,6 +48,7 @@ import uniffi.kudde_mobile.ChatAnswer
 import uniffi.kudde_mobile.ChatChoice
 import uniffi.kudde_mobile.ChatFileFetch
 import uniffi.kudde_mobile.ChatInterface
+import uniffi.kudde_mobile.ChatTakeBack
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRow
 import uniffi.kudde_mobile.ChatSent
@@ -382,6 +383,13 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
         switchedOpenings += opening
         beforeSwitchReturns()
         switchAnswer
+    }
+    /** What the next take-back answers, and the threads each one ran on. */
+    @Volatile var takeBackAnswer: ChatTakeBack = ChatTakeBack.Unclean
+    val takeBacks = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+    override fun takeBack(): ChatTakeBack = io.call {
+        takeBacks += Thread.currentThread()
+        takeBackAnswer
     }
     fun answer(row: ChatRow) {
         publish(current.copy(rows = current.rows + row))

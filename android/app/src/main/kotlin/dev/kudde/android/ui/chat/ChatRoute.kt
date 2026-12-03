@@ -42,6 +42,8 @@ import kotlinx.coroutines.withContext
 import uniffi.kudde_mobile.ChatInterface
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
+import uniffi.kudde_mobile.ChatTakeBack
+import uniffi.kudde_mobile.ChatTakeBackRefusal
 import uniffi.kudde_mobile.ChatUpload
 
 // The chat view over the live terminal (issue 17). The terminal route keeps
@@ -305,6 +307,24 @@ fun ChatRoute(
                     } finally {
                         state.loadingOlder = false
                         state.olderLoads++
+                    }
+                }
+            }
+        },
+        onTakeBack = {
+            // One at a time; the hub call blocks and reads the log: off the main thread, under the poll's lock.
+            if (state.takeBackStarted()) {
+                val chat = visit.chat
+                app.chatScope.launch {
+                    try {
+                        val back = if (chat == null) {
+                            ChatTakeBack.Refused(ChatTakeBackRefusal.Failed("Not connected"))
+                        } else {
+                            visit.lock.withLock { withContext(Dispatchers.IO) { chat.takeBack() } }
+                        }
+                        state.tookBack(back)
+                    } finally {
+                        state.takingBack = false
                     }
                 }
             }
