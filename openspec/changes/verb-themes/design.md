@@ -51,3 +51,10 @@ widths (Robolectric's native graphics mode; the legacy mode measured none).
 - Word quality: every word must read with a trailing ellipsis and fit one
   line at the largest font. The existing verb-quality test covers every
   theme.
+
+Known limits (check 239, recorded 3 December): an edit that keeps a very
+long paste's length (one character replaced) still compares the whole text
+in the text box; and if Android recreates the screen while the dialog is
+open (a rotation, say), the dialog stays open but the text box shows the
+saved words, so spaces and blank lines typed around them are gone. What is
+saved is unaffected either way.
