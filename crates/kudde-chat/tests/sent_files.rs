@@ -1,0 +1,423 @@
+//! Files the agent sends with Claude Code's SendUserFile (sent-files spec,
+//! "Files the agent sends show in the chat"). The records are shaped as the
+//! probed logs (design, "What the log holds"); names and paths are invented.
+
+use kudde_chat::sent::{Display, Kind, SentFile};
+use kudde_chat::{Agent, Health, Item, Parser};
+use serde_json::{Value, json};
+
+fn line(v: Value) -> String {
+    v.to_string()
+}
+
+fn said(id: &str, text: &str) -> String {
+    line(json!({"type":"assistant","sessionId":"s","message":{
+        "id": format!("m-{id}"), "role":"assistant",
+        "content":[{"type":"text","text":text}]}}))
+}
+
+fn bash(id: &str, cmd: &str) -> String {
+    line(json!({"type":"assistant","sessionId":"s","message":{
+        "id": format!("m-{id}"), "role":"assistant",
+        "content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":cmd}}]}}))
+}
+
+fn bash_result(id: &str, out: &str) -> String {
+    line(
+        json!({"type":"user","sessionId":"s","message":{"role":"user",
+        "content":[{"type":"tool_result","tool_use_id":id,"content":out}]}}),
+    )
+}
+
+/// The assistant record's call; `display` left out when `None` (older logs).
+fn send(id: &str, files: &[&str], caption: &str, display: Option<&str>) -> String {
+    let mut input = json!({"files": files, "caption": caption, "status": "normal"});
+    if let Some(d) = display {
+        input["display"] = json!(d);
+    }
+    line(json!({"type":"assistant","sessionId":"s","message":{
+        "id": format!("m-{id}"), "role":"assistant",
+        "content":[{"type":"tool_use","id":id,"name":"SendUserFile","input":input}]}}))
+}
+
+/// The user record with the result and its sibling `toolUseResult`
+/// (`None`: a record without one).
+fn sent(id: &str, text: &str, result: Option<Value>) -> String {
+    let mut v = json!({"type":"user","sessionId":"s","message":{"role":"user",
+        "content":[{"type":"tool_result","tool_use_id":id,
+            "content":[{"type":"text","text":text}]}]}});
+    if let Some(r) = result {
+        v["toolUseResult"] = r;
+    }
+    line(v)
+}
+
+fn attachment(path: &str, size: u64, media_type: &str, uuid: &str) -> Value {
+    json!({"path": path, "size": size, "isImage": media_type.starts_with("image/"),
+        "media_type": media_type, "pathValidated": true, "file_uuid": uuid})
+}
+
+fn parse(lines: &[String]) -> Parser {
+    let mut p = Parser::new(Agent::Claude);
+    for l in lines {
+        p.feed(&format!("{l}\n"));
+    }
+    p
+}
+
+/// The rows the view shows, as short strings.
+fn shown(p: &Parser) -> Vec<String> {
+    p.items()
+        .iter()
+        .filter(|i| i.is_shown())
+        .map(|i| match i {
+            Item::Assistant { text } => format!("said {text}"),
+            Item::Tools { calls } => format!(
+                "tools {}",
+                calls
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            Item::SentFiles { caption, files, .. } => format!("files {caption} {}", files.len()),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+fn the_item(p: &Parser) -> (&str, Display, &[SentFile], bool) {
+    let found: Vec<_> = p
+        .items()
+        .iter()
+        .filter_map(|i| match i {
+            Item::SentFiles {
+                caption,
+                display,
+                files,
+                done,
+            } => Some((caption.as_str(), *display, files.as_slice(), *done)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "one item per call: {:?}", p.items());
+    found[0]
+}
+
+const PNG: &str = "/srv/work/website/shots/before.png";
+const MP4: &str = "/tmp/clip.mp4";
+
+#[test]
+fn a_screenshot_and_a_clip_show_as_one_item_where_the_call_happened() {
+    let lines = vec![
+        said("a", "Recording the change now."),
+        send("toolu_1", &[PNG, MP4], "Before and after", Some("render")),
+        sent(
+            "toolu_1",
+            "2 files delivered to user.",
+            Some(
+                json!({"caption":"Before and after","display":"render","attachments":[
+                    attachment(PNG, 48_213, "image/png", "6f1c2a40-0000-4000-8000-000000000001"),
+                    attachment(MP4, 4_812_345, "video/mp4", "6f1c2a40-0000-4000-8000-000000000002"),
+                ]}),
+            ),
+        ),
+        said("b", "Done."),
+    ];
+    let p = parse(&lines);
+    assert_eq!(
+        shown(&p),
+        [
+            "said Recording the change now.",
+            "files Before and after 2",
+            "said Done."
+        ]
+    );
+    let (caption, display, files, done) = the_item(&p);
+    assert_eq!(caption, "Before and after");
+    assert_eq!(display, Display::Render);
+    assert!(done);
+    assert_eq!(
+        files,
+        [
+            SentFile {
+                path: PNG.into(),
+                name: "before.png".into(),
+                size: Some(48_213),
+                media_type: Some("image/png".into()),
+                delivered: true,
+                file_id: Some("6f1c2a40-0000-4000-8000-000000000001".into()),
+            },
+            SentFile {
+                path: MP4.into(),
+                name: "clip.mp4".into(),
+                size: Some(4_812_345),
+                media_type: Some("video/mp4".into()),
+                delivered: true,
+                file_id: Some("6f1c2a40-0000-4000-8000-000000000002".into()),
+            },
+        ]
+    );
+    assert_eq!(files[0].kind(), Kind::Image);
+    assert_eq!(files[1].kind(), Kind::Video);
+    assert_eq!(p.health(), Health::Ok);
+}
+
+#[test]
+fn the_item_is_never_a_tool_row() {
+    let lines = vec![
+        send("toolu_1", &[PNG], "", Some("render")),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"","display":"render","attachments":[
+                attachment(PNG, 10, "image/png", "u-1")]})),
+        ),
+    ];
+    let p = parse(&lines);
+    assert!(
+        !p.items().iter().any(|i| matches!(i, Item::Tools { .. })),
+        "{:?}",
+        p.items()
+    );
+    assert_eq!(shown(&p), ["files  1"]);
+}
+
+#[test]
+fn the_item_keeps_attach_and_a_missing_display() {
+    let attach = parse(&[
+        send("toolu_1", &[PNG], "As files", Some("attach")),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(
+                json!({"caption":"As files","display":"attach","attachments":[
+                attachment(PNG, 10, "image/png", "u-1")]}),
+            ),
+        ),
+    ]);
+    assert_eq!(the_item(&attach).1, Display::Attach);
+    // An older Claude Code writes no display in the call or the result.
+    let older = parse(&[
+        send("toolu_1", &[PNG], "Older", None),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Older","attachments":[
+                attachment(PNG, 10, "image/png", "u-1")]})),
+        ),
+    ]);
+    assert_eq!(the_item(&older).1, Display::Missing);
+}
+
+#[test]
+fn a_file_over_the_limit_is_not_delivered_and_has_no_id() {
+    let zip = "/srv/work/website/dist/site.zip";
+    let p = parse(&[
+        send("toolu_1", &[PNG, zip], "Build output", Some("attach")),
+        sent(
+            "toolu_1",
+            "1 file delivered to user. 1 file could not be sent.",
+            Some(
+                json!({"caption":"Build output","display":"attach","attachments":[
+                    attachment(PNG, 10, "image/png", "u-1"),
+                    {"path": zip, "size": 58_000_000u64, "isImage": false,
+                     "media_type": "application/zip", "pathValidated": true,
+                     "upload_error": "File exceeds the 30 MiB limit",
+                     "upload_error_code": "file_too_large"},
+                ]}),
+            ),
+        ),
+    ]);
+    let (_, _, files, _) = the_item(&p);
+    assert!(files[0].delivered);
+    assert_eq!(
+        files[1],
+        SentFile {
+            path: zip.into(),
+            name: "site.zip".into(),
+            size: Some(58_000_000),
+            media_type: Some("application/zip".into()),
+            delivered: false,
+            file_id: None,
+        }
+    );
+    assert_eq!(files[1].kind(), Kind::Other);
+}
+
+#[test]
+fn a_missing_media_type_comes_from_the_extension() {
+    let apk = "/srv/work/api/build/app-release.apk";
+    let notes = "/srv/work/docs/notes.md";
+    let blob = "/tmp/blob.bin";
+    let p = parse(&[
+        send("toolu_1", &[apk, notes, blob], "", Some("attach")),
+        sent(
+            "toolu_1",
+            "3 files delivered to user.",
+            Some(json!({"caption":"","display":"attach","attachments":[
+                {"path": apk, "size": 2_048u64, "isImage": false,
+                 "pathValidated": true, "file_uuid": "u-1"},
+                {"path": notes, "size": 300u64, "isImage": false,
+                 "pathValidated": true, "file_uuid": "u-2"},
+                {"path": blob, "size": 1u64, "isImage": false,
+                 "pathValidated": true, "file_uuid": "u-3"},
+            ]})),
+        ),
+    ]);
+    let (_, _, files, _) = the_item(&p);
+    assert_eq!(
+        files[0].media_type.as_deref(),
+        Some("application/vnd.android.package-archive")
+    );
+    assert_eq!(files[1].media_type.as_deref(), Some("text/markdown"));
+    assert_eq!(files[1].kind(), Kind::Markdown);
+    assert_eq!(files[2].media_type, None);
+    assert_eq!(files[2].kind(), Kind::Other);
+}
+
+#[test]
+fn a_result_without_its_structured_part_falls_back_to_the_call() {
+    let notes = "/srv/work/docs/notes.md";
+    let p = parse(&[
+        send(
+            "toolu_1",
+            &[PNG, MP4, notes],
+            "Three things",
+            Some("render"),
+        ),
+        sent("toolu_1", "3 files delivered to user.", None),
+    ]);
+    let (caption, display, files, done) = the_item(&p);
+    assert_eq!(caption, "Three things");
+    assert_eq!(display, Display::Render);
+    assert!(done);
+    let got: Vec<_> = files
+        .iter()
+        .map(|f| {
+            (
+                f.name.as_str(),
+                f.size,
+                f.media_type.as_deref(),
+                f.delivered,
+                f.file_id.clone(),
+                f.kind(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "before.png",
+                None,
+                Some("image/png"),
+                true,
+                None,
+                Kind::Image
+            ),
+            ("clip.mp4", None, Some("video/mp4"), true, None, Kind::Video),
+            (
+                "notes.md",
+                None,
+                Some("text/markdown"),
+                true,
+                None,
+                Kind::Markdown
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_malformed_structured_part_falls_back_to_the_call() {
+    for bad in [
+        json!("Error: something the harness wrote"),
+        json!({"caption":"x","attachments":"not a list"}),
+        json!({"caption":"x","attachments":[{"size": 3}]}),
+    ] {
+        let p = parse(&[
+            send("toolu_1", &[PNG], "Shot", Some("render")),
+            sent("toolu_1", "1 file delivered to user.", Some(bad.clone())),
+        ]);
+        let (caption, _, files, done) = the_item(&p);
+        assert!(done, "{bad}");
+        assert_eq!(caption, "Shot", "{bad}");
+        assert_eq!(files.len(), 1, "{bad}");
+        assert_eq!(files[0].path, PNG, "{bad}");
+        assert_eq!(files[0].size, None, "{bad}");
+        assert_eq!(files[0].media_type.as_deref(), Some("image/png"), "{bad}");
+    }
+}
+
+#[test]
+fn a_failed_call_delivered_nothing() {
+    let p = parse(&[
+        send("toolu_1", &[PNG], "Shot", Some("render")),
+        line(
+            json!({"type":"user","sessionId":"s","message":{"role":"user",
+            "content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":true,
+                "content":"File does not exist."}]},
+            "toolUseResult":"Error: File does not exist."}),
+        ),
+    ]);
+    let (_, _, files, done) = the_item(&p);
+    assert!(done);
+    assert!(files.iter().all(|f| !f.delivered), "{files:?}");
+    assert!(shown(&p).iter().all(|r| !r.starts_with("tools")));
+}
+
+#[test]
+fn a_call_without_a_result_shows_nothing_yet() {
+    let p = parse(&[
+        said("a", "Sending it."),
+        send("toolu_1", &[PNG], "Shot", Some("render")),
+    ]);
+    assert_eq!(shown(&p), ["said Sending it."]);
+    assert!(!p.items().iter().any(|i| matches!(i, Item::Tools { .. })));
+}
+
+#[test]
+fn the_item_splits_the_tool_calls_around_it_and_records_both_lines() {
+    let lines = vec![
+        bash("toolu_a", "ls"),
+        bash_result("toolu_a", "ok"),
+        send("toolu_1", &[PNG], "Shot", Some("render")),
+        bash("toolu_b", "pwd"),
+        sent(
+            "toolu_1",
+            "1 file delivered to user.",
+            Some(json!({"caption":"Shot","display":"render","attachments":[
+                attachment(PNG, 10, "image/png", "u-1")]})),
+        ),
+        bash_result("toolu_b", "ok"),
+    ];
+    let p = parse(&lines);
+    assert_eq!(shown(&p), ["tools Bash", "files Shot 1", "tools Bash"]);
+    let mut at = Vec::new();
+    let mut pos = 0u64;
+    for l in &lines {
+        at.push(pos);
+        pos += l.len() as u64 + 1;
+    }
+    let i = p
+        .items()
+        .iter()
+        .position(|i| matches!(i, Item::SentFiles { .. }))
+        .unwrap();
+    assert_eq!(p.sources()[i], vec![at[2], at[4]]);
+    assert_eq!(p.first_keys()[i], (at[2], 0));
+}
+
+#[test]
+fn a_read_from_the_result_alone_shows_nothing() {
+    // A read that starts after the call (the tail's window) sees a result
+    // with no call to place it at.
+    let p = parse(&[sent(
+        "toolu_1",
+        "1 file delivered to user.",
+        Some(json!({"caption":"Shot","display":"render","attachments":[
+            attachment(PNG, 10, "image/png", "u-1")]})),
+    )]);
+    assert!(shown(&p).is_empty(), "{:?}", p.items());
+}
