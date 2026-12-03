@@ -996,6 +996,14 @@ impl Parser {
         }
         self.recognised += 1;
         let p = &v["payload"];
+        // A record the chat cannot see may be a newer question or the
+        // answer: no question stays open past it (codex-questions D1).
+        if kind == "kudde_skipped" || kind == "kudde_dropped" {
+            self.asks.retain(|a| a.state != question::State::Pending);
+        }
+        if kind == "kudde_dropped" {
+            return;
+        }
         if kind == "kudde_skipped" {
             let views: Vec<_> = self
                 .codex_calls

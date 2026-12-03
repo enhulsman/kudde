@@ -33,7 +33,19 @@ start from the poll's lookup), the rollout must be read through to its
 last complete record without a failed read, and call `id` must be the open
 call; a newer call asking the same words is not this card's.
 
-Build note (3 December): the rollout tail drops every `function_call` and
+Fix round (3 December, check 243): the call or output type counts once its
+closing quote is read, whatever follows it (a space before `,` or `}`
+included). A call or output dropped in another layout leaves a `drop` line
+at its offset, and a record too large to read its `skip` line; past either,
+no earlier question stays open. The card needs a concrete process start
+from the lookup. Before the keys, a reread whose cursor lies past the
+file's end fails, and a read that moves no further counts as the end only
+when the script reports a last record still being written (`partial`,
+judged from the byte at the size taken, not the file's current last byte).
+A failed header read of an oversized record leaves the cursor at it.
+
+Build note (3 December; its 200-byte header is superseded by the 400-byte
+window above): the rollout tail drops every `function_call` and
 `function_call_output` record twice over, in the desk-side awk (`hidden()`,
 `crates/kudde-chat/src/tail.rs`) and in `parse_chunk`, to save bytes, so as
 built the chat never sees the call. The tail must pass a `function_call`
@@ -102,6 +114,12 @@ Codex card therefore has no Skip button (pick 2).
 
 - Codex changes the tool's shape or screen. The parser fails closed to
   "Open the terminal"; the screen check refuses a changed dialog.
+- Known limit (check 243): the desk matches the question shape as a
+  prefix. A record that repeats `name` or `arguments` after the allowed
+  question fields (duplicate keys, which JSON allows but no Codex writes)
+  crosses whole, later arguments included.
+- Known limit (check 241): a record whose envelope deviates from the
+  canonical key order crosses whole for Rust's structural pass.
 - The pointer moves between the read and the keys (someone at the desk).
   The keys are one call computed from a read taken just before; a moved
   pointer sends the wrong row only if the desk moves it in that instant,

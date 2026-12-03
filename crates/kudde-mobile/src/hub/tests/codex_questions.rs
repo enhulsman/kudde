@@ -654,3 +654,161 @@ async fn a_note_whose_send_reply_lags() {
         .await;
     assert_eq!(got.await.unwrap(), ChatAnswer::Done);
 }
+
+// ---- 243 H2: a held question is not answerable past a record the desk
+// dropped, a rollout shorter than the cursor, or a read that stopped
+// without a partial last record.
+
+/// The real tail script's output for `content` read from `start`.
+fn real_tail(name: &str, content: &str, start: u64) -> String {
+    let path = std::env::temp_dir().join(format!("cq-tail-{}-{name}.jsonl", std::process::id()));
+    std::fs::write(&path, content).unwrap();
+    let out = std::process::Command::new("sh")
+        .args([
+            "-c",
+            kudde_chat::tail::SCRIPT,
+            "sh",
+            path.to_str().unwrap(),
+            &start.to_string(),
+            "",
+        ])
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A rollout record in the canonical envelope.
+fn rollout_row(payload: &str) -> String {
+    format!(
+        "{{\"timestamp\":\"2026-12-03T10:00:00.000Z\",\"ordinal\":9,\"type\":\"response_item\",\"payload\":{payload}}}\n"
+    )
+}
+
+/// A held call_1, then a tap whose reread is answered with `out`: no screen
+/// read and no keys follow.
+async fn tap_refused_after(name: &str, out: impl FnOnce(u64) -> String) -> ChatAnswer {
+    let mut r = rig(name);
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout_out(&out(end)).await;
+    core.codex_quiet().await;
+    got.await.unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_when_a_newer_question_in_another_layout_was_dropped() {
+    let a = format!("{}\n", call_line("call_1", COLOUR));
+    let b = rollout_row(&format!(
+        "{{\"type\":\"function_call\",\"arguments\":{},\"name\":\"request_user_input\",\"call_id\":\"call_2\"}}",
+        serde_json::to_string(COLOUR).unwrap()
+    ));
+    let got = tap_refused_after("cq-dropped-b", |end| {
+        assert_eq!(end, a.len() as u64);
+        real_tail("dropped-b", &(a.clone() + &b), end)
+    })
+    .await;
+    assert_eq!(got, ChatAnswer::Changed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_when_a_newer_question_was_too_large_to_read() {
+    let a = format!("{}\n", call_line("call_1", COLOUR));
+    let big = format!(
+        "{{\"questions\":[],\"pad\":\"{}\"}}",
+        "x".repeat(kudde_chat::tail::READ_MAX as usize)
+    );
+    let b = rollout_row(&format!(
+        "{{\"type\":\"function_call\",\"name\":\"request_user_input\",\"arguments\":{},\"call_id\":\"call_2\"}}",
+        serde_json::to_string(&big).unwrap()
+    ));
+    let got = tap_refused_after("cq-oversized-b", |end| {
+        real_tail("oversized-b", &(a.clone() + &b), end)
+    })
+    .await;
+    assert_eq!(got, ChatAnswer::Changed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_when_the_rollout_is_shorter_than_the_cursor() {
+    // Replaced at the same path: a newer complete question, fewer bytes.
+    let b = format!("{}\n", call_line("c2", COLOUR));
+    let got = tap_refused_after("cq-shorter", |end| {
+        assert!((b.len() as u64) < end);
+        real_tail("shorter", &b, end)
+    })
+    .await;
+    assert!(matches!(got, ChatAnswer::Failed { .. }), "{got:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_when_a_read_stops_without_a_partial_last_record() {
+    // The append race: the size covers a complete record the read left
+    // unread, and nothing says the last record is still being written.
+    let got = tap_refused_after("cq-no-progress", |end| {
+        format!("size {}\nfrom {end}\nnext {end}\n", end + 40)
+    })
+    .await;
+    assert!(matches!(got, ChatAnswer::Failed { .. }), "{got:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partial_last_record_still_lets_the_tap_through() {
+    let mut r = rig("cq-partial");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let a = format!("{}\n", call_line("call_1", COLOUR));
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout_out(&real_tail("partial", &(a + "{\"timestamp\":\"2026"), end))
+        .await;
+    core.serves_codex_screen(ONE).await;
+    let keys = core.takes_codex_keys(&["down", "enter"]).await;
+    core.reply(&keys, json!({"turn": 3})).await;
+    core.serves_rollout(end, &[output_line("call_1", "{}")])
+        .await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Done);
+}
+
+// ---- 243 H3: the card is answerable only for a concrete process start,
+// through the poll's own lookup.
+
+#[tokio::test(start_paused = true)]
+async fn a_lookup_without_a_process_start_gives_no_answerable_card() {
+    for (name, start) in [("cq-start", Some(START)), ("cq-no-start", None)] {
+        let mut r = rig(name);
+        r.add_trusted(WS, WS_KEY);
+        r.hub.resume();
+        let mut core = r.core().await;
+        core.connect("0.1.15", vec![agent(ADDR, "blocked", 1)])
+            .await;
+        r.until_state(WS, connected).await;
+        let chat = Arc::new(Chat::new(r.hub.clone(), WS.into(), ADDR.into()));
+        let c = chat.clone();
+        let polled = tokio::spawn(async move { c.poll_for_test().await });
+        let req = core.expect("terminal.get").await;
+        core.reply(&req, terminal("blocked", Some("question")))
+            .await;
+        let req = core.expect("machine.exec").await;
+        assert_eq!(req["params"]["argv"][4], PID.to_string(), "{req}");
+        let procstart = start
+            .map(|s| format!("procstart {s}\n"))
+            .unwrap_or_default();
+        core.reply(
+            &req,
+            exec_out(&format!("name codex\n{procstart}fd 100 {ROLLOUT}\n")),
+        )
+        .await;
+        core.serves_rollout(0, &[call_line("call_1", COLOUR)]).await;
+        core.serves_codex_screen(ONE).await;
+        let q = polled.await.unwrap().question.expect("a card");
+        assert!(q.codex, "{name}");
+        assert_eq!(q.readable, start.is_some(), "{name}");
+        if start.is_none() {
+            let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+            core.codex_quiet().await;
+            assert_eq!(got.await.unwrap(), ChatAnswer::Changed, "{name}");
+        }
+    }
+}
