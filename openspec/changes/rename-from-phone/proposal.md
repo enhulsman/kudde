@@ -1,89 +1,105 @@
-# Rename an agent from the phone (#44)
+# Rename panes, tabs and spaces from the phone (#44)
 
 ## Summary for the owner
 
-**Yours to decide** (each with my pick; nothing is built until you answer):
+**Answered 3 December:** panes and tabs come first, spaces with them;
+"Rename" in Kudde means this rename, as on the desk. The way (route a,
+probed 3 December): Kudde changes only the name in the desk layout
+document the core keeps, writing only when the document is still the
+version it read, and reading it again and retrying when the desk wrote
+in between. The agent-title rename (`/rename`) is parked behind this,
+with its approved texts kept below.
 
-1. **Scope: agent titles now, pane, tab and space names later.** My pick:
-   this change renames an agent's title only, and the issue is split. The
-   reason: an agent's title can be changed today by the agent itself, but
-   pane, tab and space names belong to the Herdr app on the desk, and
-   neither herdr-core nor the app offers the phone a way to change them
-   (probed 2 December, below). The other ways: write the Herdr app's own
-   layout document from the phone (it works through herdr-core, but it ties
-   Kudde to the app's private format, and whether an open app picks up the
-   change is unproven), or wait for a rename call in the app or the core and
-   do both together.
-2. **How a rename is done.** My pick: Kudde sends the agent's own rename
-   command, `/rename <new title>`, into its session, as if typed. Claude Code
-   and Codex both have it ("rename the current thread" in Codex). The new
-   title then shows wherever the agent's title shows, on the desk too, and
-   in the agent's own resume list. The other way: a name kept by Kudde only
-   (a label on the terminal), which the desk would not show.
-3. **Where it sits.** My pick: "Rename" in the terminal screen's title-bar
-   menu (the one that holds "Changes"), opening a small dialog with the
-   current title filled in. Not offered for a terminal the desk gave a
-   fixed name (`hc run --name`), since that name wins over the title in the
-   list and the rename would seem to do nothing.
+**Mine, for your read:**
 
-**What changes for you:** in an agent's terminal or chat, the title-bar menu
-gains "Rename". Type a new title, tap Rename, and the agent's title changes
-on the phone and on the desk within a moment, the same as typing
-`/rename` yourself. Pane, tab and space names stay as the desk sets them.
+1. **Where Rename sits.** A pane: "Rename" in the terminal screen's and
+   the chat's title-bar menu (the one that holds "Changes"), for a terminal
+   that sits in a pane. A tab: a long press on its tab line in the Spaces
+   view, or on its tab in the tab overview, offers "Rename". A space: a long
+   press on its header in the Spaces view offers "Rename". Each opens a
+   small dialog with the current name filled in.
+2. **Where a pane's name shows on the phone.** The desk shows a pane's
+   name on the pane; Kudde shows no pane names today. My pick: a pane's
+   name becomes the name the phone shows for the terminal in it (rows,
+   title bar, alerts), after a name given with `hc run --name` and before
+   the agent's own title. The other way: rename panes on the phone only
+   for the desk's sake, with nothing changing on the phone.
+3. **An empty name.** Allowed, as on the desk: a tab goes back to its
+   number, a space to its folder, a pane to no name of its own.
 
-## Why
+**What changes for you:** long-press a tab or a space in the Spaces view,
+or open the title-bar menu on a terminal, choose Rename, type the name,
+tap Rename. The desk window shows the new name within a second, and so
+does the phone.
 
-The phone shows agents by their session title, and a title Claude Code
-picks ("Pricing page copy") is often not the one you would choose. Renaming
-needs the desk today, or typing the command by hand in the chat.
+**What the probe showed and what it did not.** A tab name written this way
+showed in the open Windows app 0.52 s later; the app's own next change (a
+split) kept both names; a write from an outdated copy was refused with
+"conflict"; every other part of the document stayed as it was. Not shown:
+the app's window was not looked at (the probe space stayed in the
+background), and the app and the phone were not made to write in the same
+instant. The build covers both: a test against a fake core that answers
+"conflict" first (Kudde reads again and retries, at most three times), and
+the phone check renames a tab and a pane while you look at the desk window
+(or a screenshot of it), then renames the same tab on the phone and at the
+desk within a second and checks that both ends show the later name and
+nothing else changed.
 
-## What was probed (2 December, read-only and a throwaway terminal)
+## Texts, word for word
 
-- herdr-core 0.1.23's API (`hc schema`) has no rename: a terminal's `name`
-  is set when it starts (1 to 32 of a-z 0-9 - _ .), and `terminal.label`
-  stores free-form labels that nothing interprets. Setting `name=` and
-  `title=` labels on a throwaway terminal changed neither its name nor its
-  title.
-- The Herdr app keeps space and tab names in its layout document on the
-  core; panes have no name until one is given. Its own CLI has
-  `space.rename`, `tab.rename` and `pane.rename`, run on the desk.
-- Claude Code's `/rename` sets the session title the phone already shows
-  (seen when staging agents for screenshots). Codex's current build lists
-  `/rename`; whether its title reaches the terminal title the core reports
-  is still to be checked (task 1.2).
-
-## What changes
-
-- A "Rename" item in the terminal screen's title-bar menu, for an agent
-  (Claude Code or Codex) whose terminal has no fixed name.
-- A dialog with one text field holding the current title, Cancel and
-  Rename. Rename sends `/rename <title>` the way the chat sends a message,
-  with the same refusals (blocked, not connected).
-- The new title is cleaned as titles are for display (control characters
-  out, whitespace runs collapsed, at most 80 characters) before sending.
-
-## Texts
-
-New texts, for approval (`TEXT PENDING` until approved).
+New, for approval (`TEXT PENDING` until approved):
 
 | Where | Text |
 |---|---|
-| Title-bar menu | Rename |
-| Dialog title | Rename agent |
-| Dialog note | The new title shows here and on the desk. |
-| Button | Rename (with the existing Cancel) |
+| Title-bar menu (terminal and chat), for a terminal in a pane | Rename |
+| Long-press menu on a tab line or an overview tab | Rename |
+| Long-press menu on a space header | Rename |
+| Dialog titles | Rename pane / Rename tab / Rename space |
+| Dialog note, pane | Empty: the pane has no name of its own. |
+| Dialog note, tab | Empty: the tab is called by its number. |
+| Dialog note, space | Empty: the space is called after its folder. |
+| Dialog buttons | Rename, and the existing Cancel |
+| After three conflicts in a row | Could not rename: the desk kept changing. Try again. |
+| The document has a shape Kudde does not know | Rename is not offered (no text) |
 
-A refused send reuses the chat's existing refusal texts.
+A refused write while the machine is not connected reuses the existing
+not-connected text. TalkBack reads the long-press menu items as "Rename
+tab" and "Rename space", and the title-bar item as "Rename pane".
+
+## Why
+
+Pane and tab names are how the desk is organised, and today they can only
+be changed at the desk.
+
+## What changes
+
+- The spaces spec's "SHALL NOT write the `herdr-app` document" becomes a
+  narrow allowance: Kudde writes the document only to change a space's or
+  a tab's `name` or a pane's `title`, only with the version it read, and
+  keeps every other byte of what it read.
+- A rename reads the document, changes the one field, writes with the
+  version; on "conflict" it reads again and applies the same change to the
+  new document (if the space, tab or pane is gone, it stops).
+- The dialog, the menu items, and the pane name in the agent-names order.
+
+## Parked: the agent's own title
+
+Renaming an agent's title by sending `/rename` (approved 3 December:
+"Rename", "Rename agent", "The new title shows here and on the desk.",
+button "Rename"; Claude Code probe passed) is parked behind this change.
+If it comes back it gets another word than "Rename".
 
 ## Not in this change
 
-- Pane, tab and space names (pick 1).
-- Renaming a plain terminal (a shell): it has no title of its own to set.
-- Changing a fixed name given at the desk.
+- Creating, closing or moving spaces, tabs or panes.
+- Machines whose desk app keeps its layout elsewhere (Kudde reads only the
+  core's document today).
 
 ## Impact
 
-- Android: the title-bar menu, a dialog, the send path the chat already
-  uses. No Rust or UniFFI change.
-- Collisions: #27 and #46 share the terminal screen's title bar; the
-  `desktop-chat` change does not touch it.
+- `herdr-proto`: write a name into the document (pure, tested), the
+  pane `title` read.
+- `kudde-mobile`: the read-change-write call with retries, through UniFFI.
+- Android: the menus, the dialog, the pane name in rows and title bar.
+- Collisions: #27 and #46 share the title bar; `spaces-navigation` code
+  owns the Spaces view.

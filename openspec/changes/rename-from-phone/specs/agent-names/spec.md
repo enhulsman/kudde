@@ -1,34 +1,41 @@
-## ADDED Requirements
+## MODIFIED Requirements
 
-### Requirement: An agent's title can be changed from the phone
-The terminal screen's title-bar menu SHALL offer "Rename" for a terminal
-that reports agent status as Claude Code or Codex and has no `name`. It
-SHALL open a dialog titled "Rename agent" with the note "The new title
-shows here and on the desk.", one text field holding the agent's current
-title, Cancel and Rename. Rename SHALL clean the text as a title is cleaned
-for display (control characters removed, whitespace runs collapsed,
-trimmed, at most 80 characters) and send `/rename ` followed by it into the
-agent's session the way the chat sends a message, with the same refusals.
-Rename SHALL be disabled while the cleaned text is empty or equals the
-current title. The menu SHALL NOT offer "Rename" for a terminal with a
-`name`, for a terminal without agent status, or for another program.
+### Requirement: An agent is named after its session
+An agent SHALL be named by the terminal's `name`, else the name of the pane
+it sits in (its first pane), else its `title`, else the
+program's display name, else its address, in the Agents list, on the terminal
+screen and in alerts. The `title` SHALL be used only while the terminal
+reports agent status. A terminal without agent status ("Other terminals") SHALL
+be named by its `name`, else its pane's name, else its program, else its
+address, never its `title`.
+A `name`, pane name or `title` SHALL be cleaned before use: control characters removed,
+whitespace runs collapsed, trimmed, and cut to 80 characters with "…"; one that
+is empty after cleaning SHALL count as absent.
 
-#### Scenario: Renaming a Claude Code session
-- **WHEN** Ezra opens "Rename" on the agent "Pricing page copy", types "Pricing v2" and taps Rename
-- **THEN** the phone sends "/rename Pricing v2" to that agent, and once the agent sets its title the Agents list and the terminal screen show "Pricing v2"
+#### Scenario: A titled session
+- **WHEN** a Claude Code terminal on WSL has no `name` and the title "Pricing page copy"
+- **THEN** its row is named "Pricing page copy"
 
-#### Scenario: A terminal with a desk-given name
-- **WHEN** a Claude Code terminal has the name "release"
-- **THEN** the title-bar menu has no "Rename"
+#### Scenario: A name given at the desk wins
+- **WHEN** a terminal has the name "release" and the title "Pricing page copy"
+- **THEN** its row is named "release"
 
-#### Scenario: A shell
-- **WHEN** the terminal runs a shell without agent status
-- **THEN** the title-bar menu has no "Rename"
+#### Scenario: No title
+- **WHEN** a Codex terminal has neither a name nor a title
+- **THEN** its row is named "Codex"
 
-#### Scenario: Pasted text with a line break
-- **WHEN** Ezra pastes "Pricing\nv2" into the field and taps Rename
-- **THEN** the phone sends "/rename Pricing v2" on one line
+#### Scenario: The agent quit
+- **WHEN** Claude Code quits back to its shell and the terminal keeps the title "Pricing page copy"
+- **THEN** the terminal moves to "Other terminals" named by its shell, not by the title
 
-#### Scenario: The agent is blocked on a prompt
-- **WHEN** Ezra taps Rename while the agent waits on a permission prompt
-- **THEN** nothing is sent and the chat's refusal for a blocked agent shows
+#### Scenario: A title that is only whitespace
+- **WHEN** an agent's title is "  \t "
+- **THEN** its row is named by its program
+
+#### Scenario: A long title
+- **WHEN** an agent's title is 120 characters long
+- **THEN** its name is the first 79 characters followed by "…"
+
+#### Scenario: A named pane
+- **WHEN** a Claude Code terminal has no `name`, sits in a pane named "server", and has the title "Pricing page copy"
+- **THEN** its row is named "server"
