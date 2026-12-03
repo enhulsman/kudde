@@ -17,7 +17,7 @@ use kudde_chat::question::{self, Answer, Moved, Progress, Shape, State};
 use kudde_chat::send::{self, Refusal, Seen};
 use kudde_chat::sent::Display;
 use kudde_chat::sessions::{self, Listing};
-use kudde_chat::{Agent, Health, Image, Item, image, tail};
+use kudde_chat::{Agent, Health, Image, Item, image, tail, take_back};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -337,6 +337,42 @@ impl SessionSwitch {
         self.offer = None;
         self.opening.send_modify(|opening| *opening += 1);
     }
+}
+
+/// What became of taking the queued messages back (take-back-queued).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatTakeBack {
+    /// The queued messages, oldest first: the phone's box gets them one per
+    /// line, before its draft. The agent's queue and its desk box are empty.
+    Returned { messages: Vec<String> },
+    /// "The agent already took it in": nothing goes into the phone's box;
+    /// whatever Up brought into the desk box was cleared and read empty.
+    AlreadyTaken,
+    /// "Could not take it back cleanly. Check the agent's box at the desk."
+    /// The desk box held other text before Up, or still held text after
+    /// clearing (or a step after Up failed); no further keys were pressed.
+    Unclean,
+    /// Nothing was pressed.
+    Refused { refusal: ChatTakeBackRefusal },
+}
+
+/// Why a take-back pressed nothing.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatTakeBackRefusal {
+    /// Not a Claude Code agent: never offered.
+    NotClaude,
+    /// Another process, agent or session in front than the one shown.
+    Changed,
+    /// Blocked, or no status: "The agent is waiting for you in the terminal".
+    Waiting,
+    /// No agent in front.
+    Exited,
+    /// The log holds nothing queued any more (the agent took it in).
+    NotQueued,
+    /// The desk box does not read "Press up to edit queued messages".
+    NotOnScreen,
+    /// Not connected, or a check's call failed: the reason.
+    Failed { reason: String },
 }
 
 #[derive(uniffi::Object)]
@@ -1152,6 +1188,14 @@ impl Chat {
         ))
     }
 
+    /// Takes every queued message back from the Claude Code agent shown
+    /// (take-back-queued design D1, D2); see [`Chat::take_back_async`]. Same
+    /// lock as [`Chat::poll`]: it reads the log too. Blocks.
+    pub fn take_back(&self) -> ChatTakeBack {
+        let core = self.core.clone();
+        core.runtime().block_on(self.take_back_async())
+    }
+
     /// The bytes of one image from [`ChatImage::key`], fetched from the desk
     /// the first time; `None` when it is gone or cannot be read. Blocks.
     pub fn image(&self, key: String) -> Option<Vec<u8>> {
@@ -1170,6 +1214,19 @@ impl Chat {
         }
         cache.insert(key, got.clone());
         Some(got)
+    }
+}
+
+fn taken_back(o: take_back::Outcome) -> ChatTakeBack {
+    use take_back::Outcome;
+    let no = |refusal| ChatTakeBack::Refused { refusal };
+    match o {
+        Outcome::Returned(messages) => ChatTakeBack::Returned { messages },
+        Outcome::AlreadyTaken => ChatTakeBack::AlreadyTaken,
+        Outcome::Unclean => ChatTakeBack::Unclean,
+        Outcome::NotQueued => no(ChatTakeBackRefusal::NotQueued),
+        Outcome::NotOnScreen => no(ChatTakeBackRefusal::NotOnScreen),
+        Outcome::Failed(reason) => no(ChatTakeBackRefusal::Failed { reason }),
     }
 }
 
@@ -2492,6 +2549,86 @@ impl Chat {
 
     /// Holds the log's call with no result as if the hook's record had
     /// given it (the answer tests start from a held call).
+    /// Takes the queued messages back (take-back-queued design D1, D2): the
+    /// target check (Claude Code, the process and session shown), a fresh
+    /// read of the log (still queued), then [`take_back::TakeBack`]'s steps:
+    /// the screen's hint before Up, the log's `popAll` or `remove` up to 1 s,
+    /// the desk box cleared and read empty. A step that fails ends it, and
+    /// after Up an end never presses another key.
+    pub(crate) async fn take_back_async(&self) -> ChatTakeBack {
+        let no = |refusal| ChatTakeBack::Refused { refusal };
+        let failed = |reason: String| no(ChatTakeBackRefusal::Failed { reason });
+        let Some((agent, session)) = self.state.lock().unwrap().shown() else {
+            return no(ChatTakeBackRefusal::Changed);
+        };
+        if agent != Agent::Claude {
+            return no(ChatTakeBackRefusal::NotClaude);
+        }
+        let Some(conn) = self.core.live_conn(&self.machine) else {
+            return failed("Not connected".into());
+        };
+        let c = conn.client;
+        match self.check(&c).await {
+            Ok((t, start, l)) => {
+                if let Err(r) = send::first_check(agent, &session, &seen(&t, start, &l)) {
+                    return no(match r {
+                        Refusal::Waiting => ChatTakeBackRefusal::Waiting,
+                        Refusal::Exited => ChatTakeBackRefusal::Exited,
+                        Refusal::Changed => ChatTakeBackRefusal::Changed,
+                    });
+                }
+            }
+            Err(e) => return failed(e),
+        }
+        if let Err(e) = self.read_new(&c).await {
+            return failed(e);
+        }
+        let queued = self.state.lock().unwrap().queued().len();
+        let began = tokio::time::Instant::now();
+        let (mut tb, mut next) = take_back::TakeBack::new(queued);
+        loop {
+            next = match next {
+                take_back::Do::Done(o) => return taken_back(o),
+                take_back::Do::Screen { after } => {
+                    tokio::time::sleep(after).await;
+                    let got = self.screen(&c).await;
+                    tb.screen(got.as_deref().map_err(Clone::clone), began.elapsed())
+                }
+                take_back::Do::Keys(keys) => {
+                    let ok = self.press(&c, &keys).await;
+                    tb.keys(ok, began.elapsed())
+                }
+                take_back::Do::Log { after } => {
+                    tokio::time::sleep(after).await;
+                    let got = self.read_new(&c).await;
+                    tb.log(got.as_deref().map_err(Clone::clone), began.elapsed())
+                }
+            };
+        }
+    }
+
+    /// Reads what the log gained into the chat (as a poll does) and gives
+    /// those lines back.
+    async fn read_new(&self, c: &Client) -> Result<String, String> {
+        let mut text = String::new();
+        for _ in 0..2 {
+            let Some(r) = self.state.lock().unwrap().plan_read() else {
+                return Err("The log is not held".into());
+            };
+            let chunk = read_chunk(c, &r).await?;
+            text.push_str(&chunk.text);
+            if !self
+                .state
+                .lock()
+                .unwrap()
+                .take_read(Ok(chunk), Instant::now())
+            {
+                break;
+            }
+        }
+        Ok(text)
+    }
+
     #[cfg(test)]
     pub(crate) fn hold_for_test(&self) {
         let a = self.state.lock().unwrap().question();

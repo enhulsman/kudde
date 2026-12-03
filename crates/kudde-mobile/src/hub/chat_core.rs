@@ -507,6 +507,14 @@ impl ChatCore {
         }
     }
 
+    /// The texts the log shown holds queued, oldest first (Claude Code).
+    pub fn queued(&self) -> Vec<String> {
+        self.log
+            .as_ref()
+            .map(|o| o.parser.queued())
+            .unwrap_or_default()
+    }
+
     /// The agent and session shown, for the send target.
     pub fn shown(&self) -> Option<(Agent, String)> {
         self.log.as_ref().map(|o| (o.agent, o.session.clone()))
