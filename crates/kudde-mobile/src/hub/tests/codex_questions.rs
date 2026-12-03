@@ -12,7 +12,7 @@ use kudde_chat::Agent;
 
 const ADDR: &str = "t1";
 const THREAD: &str = "01a23904-32ff-7280-b16b-9840d1143bc6";
-const ROLLOUT: &str = "/home/dev/.codex/sessions/2026/12/03/rollout-2026-12-03T00-08-06-01a23904-32ff-7280-b16b-9840d1143bc6.jsonl";
+const ROLLOUT: &str = "/srv/agents/.codex/sessions/2026/12/03/rollout-2026-12-03T00-08-06-01a23904-32ff-7280-b16b-9840d1143bc6.jsonl";
 const PID: i64 = 5151;
 const START: u64 = 7007;
 
@@ -77,7 +77,7 @@ fn output_line(id: &str, out: &str) -> String {
 }
 
 fn terminal(status: &str, kind: Option<&str>) -> Value {
-    let mut t = json!({"address": ADDR, "cwd": "/home/dev/src/website", "state": "live",
+    let mut t = json!({"address": ADDR, "cwd": "/srv/src/website", "state": "live",
            "status": {"state": status, "app": "codex"},
            "foreground": {"pid": PID, "name": "codex", "argv": ["codex"]}});
     if let Some(k) = kind {
@@ -89,10 +89,6 @@ fn terminal(status: &str, kind: Option<&str>) -> Value {
 fn exec_out(stdout: &str) -> Value {
     json!({"stdout": base64::engine::general_purpose::STANDARD.encode(stdout),
            "stderr": "", "code": 0, "timed_out": false, "truncated": false, "ms": 20})
-}
-
-fn probe() -> String {
-    format!("name codex\nprocstart {START}\nfd 100 {ROLLOUT}\n")
 }
 
 fn tail(at: u64, lines: &[String]) -> String {
@@ -108,12 +104,32 @@ fn tail(at: u64, lines: &[String]) -> String {
 impl Core {
     /// `terminal.get` with the status given, then the lookup's probe.
     async fn serves_codex_check(&mut self, status: &str, kind: Option<&str>) {
+        self.serves_codex_check_as(status, kind, PID, START).await;
+    }
+
+    /// As [Core::serves_codex_check], with the process in front as `pid`
+    /// started at `start`.
+    async fn serves_codex_check_as(
+        &mut self,
+        status: &str,
+        kind: Option<&str>,
+        pid: i64,
+        start: u64,
+    ) {
         let req = self.expect("terminal.get").await;
         assert_eq!(req["params"]["terminal"], ADDR);
-        self.reply(&req, terminal(status, kind)).await;
+        let mut t = terminal(status, kind);
+        t["foreground"]["pid"] = json!(pid);
+        self.reply(&req, t).await;
         let req = self.expect("machine.exec").await;
-        assert_eq!(req["params"]["argv"][4], PID.to_string(), "{req}");
-        self.reply(&req, exec_out(&probe())).await;
+        assert_eq!(req["params"]["argv"][4], pid.to_string(), "{req}");
+        self.reply(
+            &req,
+            exec_out(&format!(
+                "name codex\nprocstart {start}\nfd 100 {ROLLOUT}\n"
+            )),
+        )
+        .await;
     }
 
     async fn serves_codex_screen(&mut self, text: &str) {
@@ -127,13 +143,18 @@ impl Core {
     }
 
     async fn serves_rollout(&mut self, at: u64, lines: &[String]) {
+        self.serves_rollout_out(&tail(at, lines)).await;
+    }
+
+    /// A rollout read answered with the tail script's output `out`.
+    async fn serves_rollout_out(&mut self, out: &str) {
         let req = self.expect("machine.exec").await;
         assert_eq!(
             req["params"]["argv"][2],
             kudde_chat::tail::SCRIPT,
             "a rollout read"
         );
-        self.reply(&req, exec_out(&tail(at, lines))).await;
+        self.reply(&req, exec_out(out)).await;
     }
 
     async fn takes_codex_keys(&mut self, keys: &[&str]) -> Value {
@@ -158,7 +179,14 @@ async fn codex_chat(r: &mut Rig, lines: &[String]) -> (Core, Arc<Chat>, u64) {
         .await;
     r.until_state(WS, connected).await;
     let chat = Arc::new(Chat::new(r.hub.clone(), WS.into(), ADDR.into()));
-    let end = chat.seed_as(Agent::Codex, ROLLOUT, THREAD, PID, &tail(0, lines));
+    let end = chat.seed_as(
+        Agent::Codex,
+        ROLLOUT,
+        THREAD,
+        PID,
+        Some(START),
+        &tail(0, lines),
+    );
     (core, chat, end)
 }
 
@@ -523,4 +551,106 @@ async fn an_output_that_never_comes_is_unconfirmed_and_not_repeated() {
     };
     assert_eq!(answered, ChatAnswer::Unconfirmed);
     core.codex_quiet().await;
+}
+
+// ---- 241 H2: the reread before the keys must succeed and name this call.
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_when_the_reread_fails() {
+    let mut r = rig("cq-reread-fails");
+    let (mut core, chat, _) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout_out("").await;
+    assert!(matches!(got.await.unwrap(), ChatAnswer::Failed { .. }));
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reread_goes_on_to_the_end_before_the_keys() {
+    let mut r = rig("cq-reread-short");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    // A read that stops short of the end: more records follow, the output among them.
+    let filler = json!({"type": "event_msg", "payload": {"type": "agent_reasoning"}}).to_string();
+    let done = output_line("call_1", "{}");
+    let next = end + filler.len() as u64 + 1;
+    let size = next + done.len() as u64 + 1;
+    core.serves_rollout_out(&format!(
+        "size {size}\nfrom {end}\nnext {next}\n{end} {filler}\n"
+    ))
+    .await;
+    core.serves_rollout(next, &[done]).await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::AlreadyAnswered);
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_when_a_newer_call_asks_the_same() {
+    let mut r = rig("cq-newer-call");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    // call_1 never got an output, and call_2 asks the same words on the same screen.
+    core.serves_rollout(end, &[call_line("call_2", COLOUR)])
+        .await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Changed);
+    core.codex_quiet().await;
+}
+
+// ---- 241 H3: the card is bound to the process that asked.
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_for_another_process() {
+    let mut r = rig("cq-other-pid");
+    let (mut core, chat, _) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+    core.serves_codex_check_as("blocked", Some("question"), PID + 1, START)
+        .await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Changed);
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_for_a_reused_pid_started_later() {
+    let mut r = rig("cq-reused-pid");
+    let (mut core, chat, _) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+    core.serves_codex_check_as("blocked", Some("question"), PID, START + 1)
+        .await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Changed);
+    core.codex_quiet().await;
+}
+
+// ---- 241 L5: a note whose send reply lags: the screen says it arrived, then
+// one empty keys call keeps the order before the output is read.
+
+#[tokio::test(start_paused = true)]
+async fn a_note_whose_send_reply_lags() {
+    let mut r = rig("cq-note-lag");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(
+        &chat,
+        "call_1",
+        0,
+        ChatChoice::Other {
+            text: "medium please".into(),
+        },
+    );
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout(end, &[]).await;
+    core.serves_codex_screen(ONE).await;
+    let keys = core.takes_codex_keys(&["down", "down", "tab"]).await;
+    core.reply(&keys, json!({"turn": 3})).await;
+    core.serves_codex_screen(NOTES).await;
+    let send = core.expect("terminal.send").await;
+    assert_eq!(send["params"]["text"], "medium please");
+    // No reply yet: the screen shows the notes field gone.
+    core.serves_codex_screen(ANSWERED).await;
+    let barrier = core.takes_codex_keys(&[]).await;
+    core.reply(&barrier, json!({"turn": 3})).await;
+    core.serves_rollout(end, &[output_line("call_1", "{}")])
+        .await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Done);
 }

@@ -173,6 +173,8 @@ pub(crate) const TEXT_MAX: usize = 2000;
 /// 500 (Ezra's third try).
 const CONFIRM_TRIES: usize = 18;
 const CONFIRM_GAP: Duration = Duration::from_millis(150);
+/// Rollout reads one check may take to reach the end (codex-questions D3).
+const REREAD_MAX: usize = 8;
 /// `terminal.keys` and `terminal.send` wait for ~3 s of quiet at the desk.
 const KEYS_WAIT: Duration = Duration::from_secs(20);
 /// While a send's reply is pending, how often the screen is looked at.
@@ -279,6 +281,12 @@ pub struct Chat {
     /// The hook's call the card may answer: its record matched the session,
     /// the log and the screen at the last poll (design D1).
     held: Mutex<Option<question::Asked>>,
+    /// The process the last lookup found in front and its start, as
+    /// (pid, start).
+    started: Mutex<Option<(Option<i64>, Option<u64>)>>,
+    /// The process Codex's question card was first shown for, by call id
+    /// (codex-questions D3: the answer goes to the process that asked).
+    codex_bound: Mutex<Option<(String, send::Target)>>,
     /// Multi-select answers may be sent: shut until the phone check confirms
     /// their keys ([`question::MULTI_CONFIRMED`]).
     multi_ok: std::sync::atomic::AtomicBool,
@@ -300,6 +308,8 @@ impl Chat {
             sent_to: Mutex::new(None),
             step: Mutex::new(None),
             held: Mutex::new(None),
+            started: Mutex::new(None),
+            codex_bound: Mutex::new(None),
             multi_ok: std::sync::atomic::AtomicBool::new(question::MULTI_CONFIRMED),
             #[cfg(test)]
             trace: Mutex::new(Vec::new()),
@@ -758,7 +768,8 @@ impl Chat {
             self.state.lock().unwrap().watch_see(&t);
             if self.state.lock().unwrap().needs_watch(&t, event) {
                 let at = Instant::now();
-                let (l, _) = look_up(&c, &t).await;
+                let (l, start) = look_up(&c, &t).await;
+                *self.started.lock().unwrap() = Some((t.pid, start));
                 times.mark("locate", at);
                 self.state
                     .lock()
@@ -1184,7 +1195,7 @@ impl Chat {
             }
         };
         match codex {
-            Some(Some(logged)) => return self.codex_card(c, logged).await,
+            Some(Some(logged)) => return self.codex_card(c, t, logged).await,
             Some(None) => {
                 forget();
                 return None;
@@ -1426,6 +1437,7 @@ impl Chat {
     async fn codex_card(
         &self,
         c: &Client,
+        t: &Term,
         logged: Option<question::Asked>,
     ) -> Option<ChatQuestion> {
         let forget = || {
@@ -1453,6 +1465,12 @@ impl Chat {
             forget();
             return refused_codex(&asked);
         };
+        // Bound to the process in front when the card first shows; another
+        // process since (a restart, a reused pid) answers in the terminal.
+        if !self.codex_bind(t, &asked.id) {
+            forget();
+            return refused_codex(&asked);
+        }
         *self.step.lock().unwrap() = Some((asked.id.clone(), Progress::Question(step)));
         let mut card = chat_question(&asked, Progress::Question(step));
         card.codex = true;
@@ -1543,18 +1561,68 @@ impl Chat {
         ChatAnswer::Unconfirmed
     }
 
-    /// The rollout read on, then whether it holds call `id`'s output.
-    async fn codex_answered(&self, c: &Client, id: &str) -> bool {
-        let r = self.state.lock().unwrap().plan_read();
-        if let Some(r) = r {
-            let got = read_chunk(c, &r).await;
-            self.state.lock().unwrap().take_read(got, Instant::now());
+    /// Binds call `id`'s card to the process in front as the last lookup
+    /// found it; false when there is none, or when the call is already bound
+    /// to another process or another start of it.
+    fn codex_bind(&self, t: &Term, id: &str) -> bool {
+        let started = *self.started.lock().unwrap();
+        let session = self.state.lock().unwrap().shown().map(|(_, s)| s);
+        let (Some(session), Some(pid), Some((Some(seen), start))) = (session, t.pid, started)
+        else {
+            return false;
+        };
+        if seen != pid {
+            return false;
         }
-        self.state
-            .lock()
-            .unwrap()
-            .asked(id)
-            .is_some_and(|a| a.state != State::Pending)
+        let target = send::Target {
+            agent: Agent::Codex,
+            pid,
+            proc_start: start,
+            session,
+        };
+        let mut bound = self.codex_bound.lock().unwrap();
+        match bound.as_ref() {
+            Some((b, held)) if b == id => held == &target,
+            _ => {
+                *bound = Some((id.to_owned(), target));
+                true
+            }
+        }
+    }
+
+    /// The rollout read on to its last complete record: every read must
+    /// succeed, and reading stops once a read reaches the end or moves no
+    /// further (a record still being written).
+    async fn codex_reread(&self, c: &Client) -> Result<(), String> {
+        for _ in 0..REREAD_MAX {
+            let Some(r) = self.state.lock().unwrap().plan_read() else {
+                return Err(super::chat_core::FAILED_READ.into());
+            };
+            let got = read_chunk(c, &r).await;
+            let reached = got
+                .as_ref()
+                .ok()
+                .map(|ch| ch.next >= ch.size || r.start.parse::<u64>().is_ok_and(|s| s == ch.next));
+            let again = self.state.lock().unwrap().take_read(got, Instant::now());
+            match reached {
+                None => return Err(super::chat_core::FAILED_READ.into()),
+                Some(true) if !again => return Ok(()),
+                Some(_) => {}
+            }
+        }
+        Err(super::chat_core::FAILED_READ.into())
+    }
+
+    /// The rollout read on to its end, then whether it holds call `id`'s
+    /// output; a failed read is not an answer.
+    async fn codex_answered(&self, c: &Client, id: &str) -> bool {
+        self.codex_reread(c).await.is_ok()
+            && self
+                .state
+                .lock()
+                .unwrap()
+                .asked(id)
+                .is_some_and(|a| a.state != State::Pending)
     }
 
     /// Codex's checks before the keys (codex-questions D3): the target
@@ -1575,22 +1643,41 @@ impl Chat {
             })?;
         let kind = got["status"]["kind"].as_str().map(str::to_owned);
         let t = term_of(&got);
+        // The process the card was shown for: its pid and its start.
+        let bound = self
+            .codex_bound
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|(b, held)| b == id && held.agent == agent && held.session == session)
+            .map(|(_, held)| held.clone());
+        let Some(bound) = bound else {
+            return Err(ChatAnswer::Changed);
+        };
         let (l, start) = look_up(c, &t).await;
         let Some(l) = l else {
             return Err(ChatAnswer::Failed {
                 reason: "The desk did not answer".into(),
             });
         };
-        match question::check(agent, session, &seen(&t, start, &l)) {
-            Ok(_) => {}
+        match question::check_again(&bound, &seen(&t, start, &l)) {
+            Ok(()) => {}
             Err(question::Refusal::Answered) => return Err(ChatAnswer::AlreadyAnswered),
             Err(question::Refusal::Changed) => return Err(ChatAnswer::Changed),
         }
         if kind.as_deref() != Some("question") {
             return Err(ChatAnswer::Changed);
         }
-        if self.codex_answered(c, id).await {
+        // The rollout read through, then call `id` must be the one open.
+        if let Err(reason) = self.codex_reread(c).await {
+            return Err(ChatAnswer::Failed { reason });
+        }
+        let st = self.state.lock().unwrap();
+        if st.asked(id).is_some_and(|a| a.state != State::Pending) {
             return Err(ChatAnswer::AlreadyAnswered);
+        }
+        if st.question().is_none_or(|a| a.id != id) {
+            return Err(ChatAnswer::Changed);
         }
         Ok(())
     }
@@ -2012,7 +2099,7 @@ impl Chat {
     /// at `path`, for the agent in front as `pid`; the log's end.
     #[cfg(test)]
     pub(crate) fn seed(&self, path: &str, session: &str, pid: i64, tail_out: &str) -> u64 {
-        self.seed_as(Agent::Claude, path, session, pid, tail_out)
+        self.seed_as(Agent::Claude, path, session, pid, None, tail_out)
     }
 
     /// As [Chat::seed], for `agent`.
@@ -2023,8 +2110,10 @@ impl Chat {
         path: &str,
         session: &str,
         pid: i64,
+        start: Option<u64>,
         tail_out: &str,
     ) -> u64 {
+        *self.started.lock().unwrap() = Some((Some(pid), start));
         let t = Term {
             agent: Some(agent),
             pid: Some(pid),
@@ -2093,7 +2182,8 @@ impl Chat {
         let lookup = self.state.lock().unwrap().needs_lookup(&t, event, now);
         if lookup {
             let at = Instant::now();
-            let (l, _) = look_up(&c, &t).await;
+            let (l, start) = look_up(&c, &t).await;
+            *self.started.lock().unwrap() = Some((t.pid, start));
             times.mark("locate", at);
             self.state
                 .lock()
