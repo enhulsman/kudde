@@ -1,8 +1,8 @@
 ## 1. Owner and evidence
 
 - [x] 1.1 Desk probe, one question (report 226, Codex 0.172.0): Plan mode only, `blocked`/`question`, the rollout's call and output shapes, the screen, Down/Enter and Tab notes.
-- [ ] 1.2 Desk probe on a throwaway Codex: two and three questions in one call (how it steps, any review step), the digit keys, a long description in a narrow terminal, the pointer after a note is cleared.
-- [ ] 1.3 Owner answers the three picks (what the card offers, no Skip, several questions) and approves the texts.
+- [x] 1.2 Desk probe on a throwaway Codex: two and three questions in one call (how it steps, any review step), the digit keys, a long description in a narrow terminal, the pointer after a note is cleared. Done: report 233 (Codex 0.173.0; the narrow terminal not tried, herdr-core cannot resize; a digit on the last question and Enter after a note on another not tried).
+- [x] 1.3 Owner answers the three picks (what the card offers, no Skip, several questions) and approves the texts. Done 3 December via the desk: "yes to all".
 
 ## 2. Tests first, from the scenarios
 
