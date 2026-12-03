@@ -83,6 +83,8 @@ enum class LineIcon(val strokeWidth: Float, val paths: List<String>) {
     // The quieter title bar (render terminal-map, `ico.more`, `ico.chat`, `ico.term`; lucide, ISC):
     // the menu button's three dots (ellipsis-vertical, circles of radius 1 as two arcs), and the
     // view switch's chat (message-square-text) and terminal (square-terminal, the square as a path).
+    // "Switch session" in the chat's title bar menu: lucide history (ISC), the circle as a path.
+    History(2f, listOf("M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5", "M12 7v5l4 2")),
     More(
         2f,
         listOf("M13 5a1 1 0 1 1-2 0a1 1 0 1 1 2 0z", "M13 12a1 1 0 1 1-2 0a1 1 0 1 1 2 0z", "M13 19a1 1 0 1 1-2 0a1 1 0 1 1 2 0z"),

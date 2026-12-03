@@ -36,6 +36,7 @@ import kotlinx.coroutines.sync.withLock
 import uniffi.kudde_mobile.ChatAnswer
 import uniffi.kudde_mobile.ChatChoice
 import uniffi.kudde_mobile.ChatSent
+import uniffi.kudde_mobile.ChatSessions
 import kotlinx.coroutines.withContext
 import uniffi.kudde_mobile.ChatInterface
 import uniffi.kudde_mobile.ChatPoll
@@ -236,10 +237,11 @@ fun ChatRoute(
     val now = remember(clock) { { clock.value } }
     val verbTheme by app.verbTheme.theme.collectAsState()
     val ownWords by app.verbTheme.words.collectAsState()
-    BackHandler(enabled = state.files.opened != null || state.viewer != null || state.sheet != null || state.card.preview != null) {
+    BackHandler(enabled = state.files.opened != null || state.viewer != null || state.sheet != null || state.card.preview != null || state.sessions.open) {
         when {
             state.files.opened != null -> state.files.opened = null
             state.viewer != null -> state.viewer = null
+            state.sessions.open -> state.sessions.close()
             state.card.preview != null -> state.card.preview = null
             state.detail != null -> state.closeDetail(sheetCalls(state.poll?.rows.orEmpty(), state.sheet).orEmpty())
             else -> state.closeSheet()
@@ -310,6 +312,29 @@ fun ChatRoute(
             onStop = readAloud::stop,
         ),
         onBoxTap = { if (readAloud.speaking) readAloud.stop() },
+        onSessions = {
+            val token = state.sessions.show(System.currentTimeMillis())
+            val chat = visit.chat
+            if (chat == null) {
+                state.sessions.took(token, ChatSessions.Failed("not connected"))
+            } else {
+                app.chatScope.launch {
+                    val got = withContext(Dispatchers.IO) { chat.sessions() }
+                    state.sessions.took(token, got)
+                }
+            }
+        },
+        onSwitchSession = { s ->
+            val chat = visit.chat
+            if (chat == null) {
+                state.refusal = refusalOf(ChatRefusal.Failed("Not connected"))
+            } else {
+                app.chatScope.launch {
+                    val sent = withContext(Dispatchers.IO) { chat.switchSession(s.id) }
+                    state.refusal = if (sent is ChatSent.Refused) refusalOf(sent.refusal) else null
+                }
+            }
+        },
         onChanges = onChanges,
         onMute = onMute,
         map = map,

@@ -114,6 +114,7 @@ import uniffi.kudde_mobile.ChatFound
 import uniffi.kudde_mobile.ChatHealth
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRow
+import uniffi.kudde_mobile.ChatSession
 
 // The chat view over the terminal (spec "The chat shows the conversation as
 // the agents' apps do" and the requirements after it). [now] reads uptime ms,
@@ -176,6 +177,10 @@ fun ChatScreen(
     paneRename: RenameAsk? = null,
     /** The rename dialog that Rename opens. */
     rename: RenameDialogState = remember { RenameDialogState() },
+    /** "Switch session" in the title bar's menu: opens the sheet and asks for the list; null leaves it out. */
+    onSessions: (() -> Unit)? = null,
+    /** A session picked in the sheet: the hub resumes it. */
+    onSwitchSession: (ChatSession) -> Unit = {},
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
@@ -195,6 +200,7 @@ fun ChatScreen(
                     onChanges?.let(::changesMenuItem),
                     readAloud?.let { readAloudMenuItem(it.on, it.onToggle) },
                     onMute?.let { muteMenuItem(header.muted, it) },
+                    onSessions?.let { open -> switchMenuItem(poll, state.pending, now(), open) },
                     paneRename?.let { ask -> renameMenuItem(RenameKind.Pane) { rename.open(ask) } },
                 ),
                 menuState = menuState,
@@ -271,6 +277,7 @@ fun ChatScreen(
                 onClose = { state.card.preview = null },
             )
         }
+        if (state.sessions.open) SessionsSheet(state.sessions, onSwitchSession)
         state.viewer?.let { v ->
             ImageViewer(
                 v.image, viewerImages(rows, v), images, onShow = { state.viewer = v.copy(image = it) },

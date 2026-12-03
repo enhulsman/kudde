@@ -52,6 +52,7 @@ import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRow
 import uniffi.kudde_mobile.ChatSent
 import uniffi.kudde_mobile.ChatSentFile
+import uniffi.kudde_mobile.ChatSessions
 import uniffi.kudde_mobile.ChatUpload
 import uniffi.kudde_mobile.HubSnapshot
 import uniffi.kudde_mobile.SentFileProgress
@@ -351,6 +352,20 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     override fun sendWithImages(text: String, images: List<ChatUpload>): ChatSent = ChatSent.Typed
     override fun answerQuestion(id: String, step: UInt, choice: ChatChoice): ChatAnswer = io.call { ChatAnswer.Done }
     override fun sendAnswers(id: String, answers: List<ChatChoice>, from: UInt): ChatAnswer = io.call { ChatAnswer.Done }
+
+    /** What [sessions] answers, and each session id [switchSession] was asked for. */
+    @Volatile var listing: ChatSessions = ChatSessions.Listed(emptyList())
+    @Volatile var switchAnswer: ChatSent = ChatSent.Typed
+    val listed = AtomicInteger()
+    val switched = CopyOnWriteArrayList<String>()
+    override fun sessions(): ChatSessions = io.call {
+        listed.incrementAndGet()
+        listing
+    }
+    override fun switchSession(id: String): ChatSent = io.call {
+        switched += id
+        switchAnswer
+    }
     fun answer(row: ChatRow) {
         publish(current.copy(rows = current.rows + row))
     }
