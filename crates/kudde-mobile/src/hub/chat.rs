@@ -10,6 +10,7 @@ use super::HubCore;
 use super::chat_core::{ChatCore, Kind, Read, Row, Term};
 use base64::Engine;
 use herdr_proto::rpc::{CallError, Client, Stream, StreamItem};
+use kudde_chat::codex_question;
 use kudde_chat::locate::{self, Lookup};
 use kudde_chat::question::{self, Answer, Moved, Progress, Shape, State};
 use kudde_chat::send::{self, Refusal, Seen};
@@ -105,6 +106,11 @@ pub struct ChatQuestion {
     /// from the phone (the question hook on the desk).
     #[uniffi(default = false)]
     pub hook_missing: bool,
+    /// Codex's question (codex-questions D5): no Skip; "Something else" is
+    /// Codex's own "None of the above" with an optional note
+    /// ([`ChatChoice::Other`], its text the note).
+    #[uniffi(default = false)]
+    pub codex: bool,
 }
 
 /// What a tap on the card answers.
@@ -468,6 +474,7 @@ fn refused(id: &str, shape: &Shape) -> ChatQuestion {
         step: 0,
         review: false,
         hook_missing: false,
+        codex: false,
     }
 }
 
@@ -518,6 +525,7 @@ fn chat_question(asked: &question::Asked, at: Progress) -> ChatQuestion {
         step,
         review,
         hook_missing: false,
+        codex: false,
     }
 }
 
@@ -1162,6 +1170,27 @@ impl Chat {
         };
         let waiting =
             t.status.as_deref() == Some("blocked") && matches!(kind, None | Some("question"));
+        // Codex (codex-questions D1, D2): the kind must say question.
+        let codex = {
+            let st = self.state.lock().unwrap();
+            match st.shown() {
+                Some((Agent::Codex, _)) => Some(
+                    (t.status.as_deref() == Some("blocked")
+                        && kind == Some("question")
+                        && st.shows(t))
+                    .then(|| st.question()),
+                ),
+                _ => None,
+            }
+        };
+        match codex {
+            Some(Some(logged)) => return self.codex_card(c, logged).await,
+            Some(None) => {
+                forget();
+                return None;
+            }
+            None => {}
+        }
         let (session, logged) = {
             let st = self.state.lock().unwrap();
             match st.shown() {
@@ -1240,6 +1269,9 @@ impl Chat {
         choice: ChatChoice,
     ) -> ChatAnswer {
         let step = step as usize;
+        if self.shown_agent() == Some(Agent::Codex) {
+            return self.answer_codex(id, step, choice).await;
+        }
         let g = match given(&choice, self.multi_ok()) {
             Ok(g) => g,
             Err(a) => return a,
@@ -1289,6 +1321,10 @@ impl Chat {
         from: u32,
     ) -> ChatAnswer {
         let failed = |r: &str| ChatAnswer::Failed { reason: r.into() };
+        // Codex keeps no answers on the phone (codex-questions D4).
+        if self.shown_agent() == Some(Agent::Codex) {
+            return failed("Not an answer");
+        }
         let from = from as usize;
         let mut gs = Vec::with_capacity(answers.len());
         for a in &answers {
@@ -1378,6 +1414,185 @@ impl Chat {
             ChatAnswer::Done => ChatAnswer::Done,
             _ => stopped(n),
         }
+    }
+
+    fn shown_agent(&self) -> Option<Agent> {
+        self.state.lock().unwrap().shown().map(|(a, _)| a)
+    }
+
+    /// Codex's card (codex-questions D1, D2): the rollout's open call, and
+    /// the screen showing its question k; "Open the terminal" for a shape
+    /// the card cannot take or a screen that does not show the call.
+    async fn codex_card(
+        &self,
+        c: &Client,
+        logged: Option<question::Asked>,
+    ) -> Option<ChatQuestion> {
+        let forget = || {
+            *self.step.lock().unwrap() = None;
+            *self.held.lock().unwrap() = None;
+        };
+        let Some(asked) = logged else {
+            forget();
+            return None;
+        };
+        let refused_codex = |a: &question::Asked| {
+            let mut card = refused(&a.id, &a.shape);
+            card.codex = true;
+            Some(card)
+        };
+        let Shape::Readable(qs) = &asked.shape else {
+            forget();
+            return refused_codex(&asked);
+        };
+        let at = match self.screen(c).await {
+            Ok(s) => codex_question::at(&s, qs),
+            Err(_) => codex_question::At::Gone,
+        };
+        let codex_question::At::Question { step, .. } = at else {
+            forget();
+            return refused_codex(&asked);
+        };
+        *self.step.lock().unwrap() = Some((asked.id.clone(), Progress::Question(step)));
+        let mut card = chat_question(&asked, Progress::Question(step));
+        card.codex = true;
+        *self.held.lock().unwrap() = Some(asked);
+        Some(card)
+    }
+
+    /// One Codex answer (codex-questions D3, D4): the checks, one keys call
+    /// computed from the screen read just before, a note once its field
+    /// shows, then the next question on the screen or, on the last, the
+    /// call's output in the rollout.
+    async fn answer_codex(&self, id: String, step: usize, choice: ChatChoice) -> ChatAnswer {
+        use codex_question::{At, Pick};
+        let pick = match choice {
+            ChatChoice::Pick { index } => Pick::Option(index as usize),
+            ChatChoice::Other { text } => Pick::None(text),
+            _ => {
+                return ChatAnswer::Failed {
+                    reason: "Not an answer".into(),
+                };
+            }
+        };
+        let (agent, session, qs) = match self.held_call(&id) {
+            Ok(h) => h,
+            Err(a) => return a,
+        };
+        if step >= qs.len() {
+            return ChatAnswer::Changed;
+        }
+        let Some(conn) = self.core.live_conn(&self.machine) else {
+            return ChatAnswer::NotConnected;
+        };
+        let c = conn.client;
+        if let Err(a) = self.codex_target_ok(&c, agent, &session, &id).await {
+            return a;
+        }
+        let screen = match self.screen(&c).await {
+            Ok(s) => s,
+            Err(e) => return ChatAnswer::Failed { reason: e },
+        };
+        let At::Question {
+            step: shown,
+            pointer: Some(pointer),
+        } = codex_question::at(&screen, &qs)
+        else {
+            return ChatAnswer::Changed;
+        };
+        if shown != step {
+            return ChatAnswer::Changed;
+        }
+        let Some(plan) = codex_question::plan(&qs, step, pointer, &pick) else {
+            return ChatAnswer::Changed;
+        };
+        // From here keys may have gone: nothing is sent again.
+        if !self.press(&c, &plan.keys).await {
+            return ChatAnswer::Unconfirmed;
+        }
+        let on = |s: &str, k: usize| matches!(codex_question::at(s, &qs), At::Question { step, .. } if step == k);
+        if let Some(note) = &plan.note {
+            if self
+                .screen_until(&c, |s| on(s, step) && codex_question::notes_open(s))
+                .await
+                .is_none()
+            {
+                return ChatAnswer::Unconfirmed;
+            }
+            if !self
+                .type_forced(&c, note, |s| !codex_question::notes_open(s))
+                .await
+            {
+                return ChatAnswer::Unconfirmed;
+            }
+        }
+        if step + 1 < qs.len() {
+            return match self.screen_until(&c, |s| on(s, step + 1)).await {
+                Some(_) => ChatAnswer::Done,
+                None => ChatAnswer::Unconfirmed,
+            };
+        }
+        for i in 0..CONFIRM_TRIES {
+            if i > 0 {
+                tokio::time::sleep(CONFIRM_GAP).await;
+            }
+            if self.codex_answered(&c, &id).await {
+                return ChatAnswer::Done;
+            }
+        }
+        ChatAnswer::Unconfirmed
+    }
+
+    /// The rollout read on, then whether it holds call `id`'s output.
+    async fn codex_answered(&self, c: &Client, id: &str) -> bool {
+        let r = self.state.lock().unwrap().plan_read();
+        if let Some(r) = r {
+            let got = read_chunk(c, &r).await;
+            self.state.lock().unwrap().take_read(got, Instant::now());
+        }
+        self.state
+            .lock()
+            .unwrap()
+            .asked(id)
+            .is_some_and(|a| a.state != State::Pending)
+    }
+
+    /// Codex's checks before the keys (codex-questions D3): the target
+    /// unchanged and blocked with the kind `question`, and the rollout, read
+    /// on, still holding call `id` open.
+    async fn codex_target_ok(
+        &self,
+        c: &Client,
+        agent: Agent,
+        session: &str,
+        id: &str,
+    ) -> Result<(), ChatAnswer> {
+        let got = c
+            .call("terminal.get", json!({"terminal": self.address}))
+            .await
+            .map_err(|e| ChatAnswer::Failed {
+                reason: format!("{e}"),
+            })?;
+        let kind = got["status"]["kind"].as_str().map(str::to_owned);
+        let t = term_of(&got);
+        let (l, start) = look_up(c, &t).await;
+        let Some(l) = l else {
+            return Err(ChatAnswer::Failed {
+                reason: "The desk did not answer".into(),
+            });
+        };
+        match question::check(agent, session, &seen(&t, start, &l)) {
+            Ok(_) => {}
+            Err(question::Refusal::Answered) => return Err(ChatAnswer::AlreadyAnswered),
+            Err(question::Refusal::Changed) => return Err(ChatAnswer::Changed),
+        }
+        if kind.as_deref() != Some("question") {
+            return Err(ChatAnswer::Changed);
+        }
+        if self.codex_answered(c, id).await {
+            return Err(ChatAnswer::AlreadyAnswered);
+        }
+        Ok(())
     }
 
     fn multi_ok(&self) -> bool {
@@ -1797,8 +2012,21 @@ impl Chat {
     /// at `path`, for the agent in front as `pid`; the log's end.
     #[cfg(test)]
     pub(crate) fn seed(&self, path: &str, session: &str, pid: i64, tail_out: &str) -> u64 {
+        self.seed_as(Agent::Claude, path, session, pid, tail_out)
+    }
+
+    /// As [Chat::seed], for `agent`.
+    #[cfg(test)]
+    pub(crate) fn seed_as(
+        &self,
+        agent: Agent,
+        path: &str,
+        session: &str,
+        pid: i64,
+        tail_out: &str,
+    ) -> u64 {
         let t = Term {
-            agent: Some(Agent::Claude),
+            agent: Some(agent),
             pid: Some(pid),
             status: None,
         };

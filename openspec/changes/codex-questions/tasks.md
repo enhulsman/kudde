@@ -7,13 +7,13 @@
 ## 2. Tests first, from the scenarios
 
 - [x] 2.1 `kudde-chat`: parse `request_user_input` calls and outputs from the 0.172 shapes (fixtures from report 226, wording neutral); the open-call rule; the screen reader from `Question k/n` down; the key plan from the pointer's row, a note included.
-- [ ] 2.2 `kudde-mobile`: the card for a Codex chat and each check before and after the keys against the fake core, in order.
+- [x] 2.2 `kudde-mobile`: the card for a Codex chat and each check before and after the keys against the fake core, in order. Done: 14 fake-core tests in `hub/tests/codex_questions.rs`; 5 rollout-tail tests in `kudde-chat/tests/tail_wire.rs` for the real record layout (the call name and the output call_id sit past byte 200).
 - [ ] 2.3 Android: the "None of the above" row, its note and Send, no Skip for Codex; screenshots in both themes.
-- [ ] 2.4 Record the red runs before implementing. 2.1: the 18 new tests failed to compile against the missing `codex_question` module.
+- [ ] 2.4 Record the red runs before implementing. 2.1: the 18 new tests failed to compile against the missing `codex_question` module. 2.2: the tail tests ran red first (5 of 10 failed: the question call lost, no call_id header, the later output never closing the call); the hub tests were written before the hub code but never ran red on their own, since they need the test helper `seed_as` and the `codex` field to compile; with the hub code in place 13 of 14 failed on the tail until it passed the call.
 
 ## 3. Implement and verify
 
-- [ ] 3.1 Rust parser, screen reader, key plan, hub checks; UniFFI. Parser, screen reader and key plan done (2bbb172); the rollout tail must pass the call and its output header first (design D1 build note).
+- [ ] 3.1 Rust parser, screen reader, key plan, hub checks; UniFFI. Parser, screen reader and key plan done (2bbb172); rollout tail and hub checks done (the tail passes the question call whole and every call output as its call_id only); UniFFI regen goes with 3.2.
 - [ ] 3.2 Android card changes.
 - [ ] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
 - [ ] 3.4 Phone check with a throwaway Codex in Plan mode.

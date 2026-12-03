@@ -1,0 +1,526 @@
+//! Codex-questions tasks 2.2 and 3.1: Codex's question card and its answer
+//! against the fake core (design D1 to D5). The record is the rollout's
+//! open `request_user_input` call; nothing is pressed before
+//! `terminal.get`, a fresh lookup, the rollout and the screen agree; one
+//! `terminal.keys` call per question; the next question on the screen, or
+//! the call's output in the rollout, says the answer arrived.
+
+use super::*;
+use crate::hub::chat::{Chat, ChatAnswer, ChatChoice};
+use base64::Engine;
+use kudde_chat::Agent;
+
+const ADDR: &str = "t1";
+const THREAD: &str = "01a23904-32ff-7280-b16b-9840d1143bc6";
+const ROLLOUT: &str = "/home/dev/.codex/sessions/2026/12/03/rollout-2026-12-03T00-08-06-01a23904-32ff-7280-b16b-9840d1143bc6.jsonl";
+const PID: i64 = 5151;
+const START: u64 = 7007;
+
+const COLOUR: &str = r#"{"questions":[{"header":"Colour","id":"colour","question":"Which colour?","options":[{"label":"Red","description":""},{"label":"Blue","description":""}]}]}"#;
+const TWO: &str = r#"{"questions":[{"header":"Colour","id":"colour","question":"Which colour?","options":[{"label":"Red","description":""},{"label":"Blue","description":""}]},{"header":"Size","id":"size","question":"Which size?","options":[{"label":"Small","description":""},{"label":"Large","description":""}]}]}"#;
+
+const ONE: &str = "\
+• I will ask you one thing.
+
+  Question 1/1 (1 unanswered)
+  Which colour?
+  › 1. Red
+    2. Blue
+    3. None of the above  Optionally, add details in notes (tab)
+  tab to add notes | enter to submit answer | esc to interrupt
+";
+const FIRST_OF_TWO: &str = "\
+  Question 1/2 (2 unanswered)
+  Which colour?
+  › 1. Red
+    2. Blue
+    3. None of the above  Optionally, add details in notes (tab)
+  tab to add notes | enter to submit answer | ←/→ to navigate questions | esc to interrupt
+";
+const SECOND_OF_TWO: &str = "\
+  Question 2/2 (1 unanswered)
+  Which size?
+  › 1. Small
+    2. Large
+    3. None of the above  Optionally, add details in notes (tab)
+  tab to add notes | enter to submit all | ←/→ to navigate questions | esc to interrupt
+";
+const NOTES: &str = "\
+  Question 1/1 (1 unanswered)
+  Which colour?
+    1. Red
+    2. Blue
+    3. None of the above
+  › Add notes
+  tab or esc to clear notes | enter to submit answer
+";
+const CONFIRM: &str = "\
+  Question 2/2 (1 unanswered)
+  Submit with unanswered questions?
+  1 unanswered question
+  › 1. Proceed  Submit with 1 unanswered question
+    2. Go back  Return to the first unanswered question
+  Press enter to confirm or esc to go back
+";
+const ANSWERED: &str = "• Which colour?\n  answer: Blue\n\n› \n";
+
+fn call_line(id: &str, args: &str) -> String {
+    json!({"type": "response_item",
+           "payload": {"type": "function_call", "name": "request_user_input", "arguments": args, "call_id": id}})
+    .to_string()
+}
+
+fn output_line(id: &str, out: &str) -> String {
+    json!({"type": "response_item",
+           "payload": {"type": "function_call_output", "call_id": id, "output": out}})
+    .to_string()
+}
+
+fn terminal(status: &str, kind: Option<&str>) -> Value {
+    let mut t = json!({"address": ADDR, "cwd": "/home/dev/src/website", "state": "live",
+           "status": {"state": status, "app": "codex"},
+           "foreground": {"pid": PID, "name": "codex", "argv": ["codex"]}});
+    if let Some(k) = kind {
+        t["status"]["kind"] = json!(k);
+    }
+    t
+}
+
+fn exec_out(stdout: &str) -> Value {
+    json!({"stdout": base64::engine::general_purpose::STANDARD.encode(stdout),
+           "stderr": "", "code": 0, "timed_out": false, "truncated": false, "ms": 20})
+}
+
+fn probe() -> String {
+    format!("name codex\nprocstart {START}\nfd 100 {ROLLOUT}\n")
+}
+
+fn tail(at: u64, lines: &[String]) -> String {
+    let mut pos = at;
+    let mut body = String::new();
+    for l in lines {
+        body.push_str(&format!("{pos} {l}\n"));
+        pos += l.len() as u64 + 1;
+    }
+    format!("size {pos}\nfrom {at}\nnext {pos}\n{body}")
+}
+
+impl Core {
+    /// `terminal.get` with the status given, then the lookup's probe.
+    async fn serves_codex_check(&mut self, status: &str, kind: Option<&str>) {
+        let req = self.expect("terminal.get").await;
+        assert_eq!(req["params"]["terminal"], ADDR);
+        self.reply(&req, terminal(status, kind)).await;
+        let req = self.expect("machine.exec").await;
+        assert_eq!(req["params"]["argv"][4], PID.to_string(), "{req}");
+        self.reply(&req, exec_out(&probe())).await;
+    }
+
+    async fn serves_codex_screen(&mut self, text: &str) {
+        let req = self.expect("terminal.read").await;
+        assert_eq!(req["params"]["terminal"], ADDR);
+        self.reply(
+            &req,
+            json!({"text": text, "complete": true, "how": "screen"}),
+        )
+        .await;
+    }
+
+    async fn serves_rollout(&mut self, at: u64, lines: &[String]) {
+        let req = self.expect("machine.exec").await;
+        assert_eq!(
+            req["params"]["argv"][2],
+            kudde_chat::tail::SCRIPT,
+            "a rollout read"
+        );
+        self.reply(&req, exec_out(&tail(at, lines))).await;
+    }
+
+    async fn takes_codex_keys(&mut self, keys: &[&str]) -> Value {
+        let req = self.expect("terminal.keys").await;
+        assert_eq!(req["params"]["terminal"], ADDR);
+        assert_eq!(req["params"]["keys"], json!(keys), "{req}");
+        req
+    }
+
+    async fn codex_quiet(&mut self) {
+        let got = tokio::time::timeout(Duration::from_secs(10), self.request()).await;
+        assert!(got.is_err(), "unexpected request: {:?}", got.unwrap());
+    }
+}
+
+/// A Codex chat on a connected desk whose rollout holds `lines`.
+async fn codex_chat(r: &mut Rig, lines: &[String]) -> (Core, Arc<Chat>, u64) {
+    r.add_trusted(WS, WS_KEY);
+    r.hub.resume();
+    let mut core = r.core().await;
+    core.connect("0.1.15", vec![agent(ADDR, "blocked", 1)])
+        .await;
+    r.until_state(WS, connected).await;
+    let chat = Arc::new(Chat::new(r.hub.clone(), WS.into(), ADDR.into()));
+    let end = chat.seed_as(Agent::Codex, ROLLOUT, THREAD, PID, &tail(0, lines));
+    (core, chat, end)
+}
+
+async fn poll(
+    core: &mut Core,
+    chat: &Arc<Chat>,
+    t: Value,
+    end: u64,
+    screen: Option<&str>,
+) -> crate::hub::chat::ChatPoll {
+    let c = chat.clone();
+    let got = tokio::spawn(async move { c.poll_for_test().await });
+    let req = core.expect("terminal.get").await;
+    core.reply(&req, t).await;
+    core.serves_rollout(end, &[]).await;
+    if let Some(s) = screen {
+        core.serves_codex_screen(s).await;
+    }
+    got.await.unwrap()
+}
+
+fn answer(
+    chat: &Arc<Chat>,
+    id: &str,
+    step: u32,
+    choice: ChatChoice,
+) -> tokio::task::JoinHandle<ChatAnswer> {
+    let chat = chat.clone();
+    let id = id.to_owned();
+    tokio::spawn(async move { chat.answer_async(id, step, choice).await })
+}
+
+// ---- the card (D1, D2, D5)
+
+#[tokio::test(start_paused = true)]
+async fn the_open_call_a_question_block_and_the_screen_give_the_card() {
+    let mut r = rig("cq-card");
+    let (mut core, chat, end) = codex_chat(&mut r, &[call_line("call_1", COLOUR)]).await;
+    let p = poll(
+        &mut core,
+        &chat,
+        terminal("blocked", Some("question")),
+        end,
+        Some(ONE),
+    )
+    .await;
+    let q = p.question.expect("a card");
+    assert_eq!(q.id, "call_1");
+    assert!(q.readable);
+    assert!(q.codex, "a Codex card: no Skip, None of the above");
+    assert_eq!(q.step, 0);
+    assert_eq!(q.questions.len(), 1);
+    assert_eq!(q.questions[0].text, "Which colour?");
+    let labels: Vec<&str> = q.questions[0]
+        .options
+        .iter()
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Red", "Blue"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_second_question_of_a_call() {
+    let mut r = rig("cq-second");
+    let (mut core, chat, end) = codex_chat(&mut r, &[call_line("call_1", TWO)]).await;
+    let p = poll(
+        &mut core,
+        &chat,
+        terminal("blocked", Some("question")),
+        end,
+        Some(SECOND_OF_TWO),
+    )
+    .await;
+    let q = p.question.expect("a card");
+    assert!(q.readable);
+    assert_eq!(q.step, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_does_not_show_the_call_opens_the_terminal() {
+    for (name, screen) in [
+        ("confirmation", CONFIRM),
+        (
+            "another question",
+            &*ONE.replace("Which colour?", "Which shape?"),
+        ),
+    ] {
+        let mut r = rig("cq-refused");
+        let args = if name == "confirmation" { TWO } else { COLOUR };
+        let (mut core, chat, end) = codex_chat(&mut r, &[call_line("call_1", args)]).await;
+        let p = poll(
+            &mut core,
+            &chat,
+            terminal("blocked", Some("question")),
+            end,
+            Some(screen),
+        )
+        .await;
+        let q = p.question.expect("the Open the terminal card");
+        assert!(!q.readable, "{name}");
+        assert!(q.questions.is_empty(), "{name}");
+        assert!(q.codex, "{name}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_call_opens_the_terminal_with_its_texts() {
+    let mut r = rig("cq-unreadable");
+    let args = r#"{"questions":[{"question":"Which colour?","options":[{"label":"Red"}]}]}"#;
+    let (mut core, chat, end) = codex_chat(&mut r, &[call_line("call_1", args)]).await;
+    let p = poll(
+        &mut core,
+        &chat,
+        terminal("blocked", Some("question")),
+        end,
+        None,
+    )
+    .await;
+    let q = p.question.expect("a card");
+    assert!(!q.readable);
+    assert_eq!(q.texts, ["Which colour?"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_card_without_an_open_call_or_a_question_block() {
+    let answered = [call_line("call_1", COLOUR), output_line("call_1", "{}")];
+    let mut r = rig("cq-none");
+    let (mut core, chat, end) = codex_chat(&mut r, &answered).await;
+    let p = poll(
+        &mut core,
+        &chat,
+        terminal("blocked", Some("question")),
+        end,
+        None,
+    )
+    .await;
+    assert!(p.question.is_none(), "answered");
+    let mut r = rig("cq-perm");
+    let (mut core, chat, end) = codex_chat(&mut r, &[call_line("call_1", COLOUR)]).await;
+    let p = poll(
+        &mut core,
+        &chat,
+        terminal("blocked", Some("permission")),
+        end,
+        None,
+    )
+    .await;
+    assert!(p.question.is_none(), "another kind");
+    let mut r = rig("cq-working");
+    let (mut core, chat, end) = codex_chat(&mut r, &[call_line("call_1", COLOUR)]).await;
+    let p = poll(&mut core, &chat, terminal("working", None), end, None).await;
+    assert!(p.question.is_none(), "working");
+}
+
+// ---- the answer (D3, D4)
+
+/// A chat whose card holds `args`'s call (a poll showed it on `screen`).
+async fn held(r: &mut Rig, args: &str, screen: &str) -> (Core, Arc<Chat>, u64) {
+    let (mut core, chat, end) = codex_chat(r, &[call_line("call_1", args)]).await;
+    let p = poll(
+        &mut core,
+        &chat,
+        terminal("blocked", Some("question")),
+        end,
+        Some(screen),
+    )
+    .await;
+    assert!(p.question.is_some_and(|q| q.readable));
+    (core, chat, end)
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_question_moves_from_the_pointer_and_the_output_confirms() {
+    let mut r = rig("cq-last");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout(end, &[]).await;
+    core.serves_codex_screen(ONE).await;
+    let keys = core.takes_codex_keys(&["down", "enter"]).await;
+    core.reply(&keys, json!({"turn": 3})).await;
+    core.serves_rollout(
+        end,
+        &[output_line(
+            "call_1",
+            r#"{"answers":{"colour":{"answers":["Blue"]}}}"#,
+        )],
+    )
+    .await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Done);
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_before_the_last_is_its_digit_and_the_next_question_confirms() {
+    let mut r = rig("cq-digit");
+    let (mut core, chat, end) = held(&mut r, TWO, FIRST_OF_TWO).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 1 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout(end, &[]).await;
+    core.serves_codex_screen(FIRST_OF_TWO).await;
+    let keys = core.takes_codex_keys(&["2"]).await;
+    core.reply(&keys, json!({"turn": 3})).await;
+    core.serves_codex_screen(SECOND_OF_TWO).await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Done);
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn none_of_the_above_with_a_note() {
+    let mut r = rig("cq-note");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(
+        &chat,
+        "call_1",
+        0,
+        ChatChoice::Other {
+            text: "medium please".into(),
+        },
+    );
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout(end, &[]).await;
+    core.serves_codex_screen(ONE).await;
+    let keys = core.takes_codex_keys(&["down", "down", "tab"]).await;
+    core.reply(&keys, json!({"turn": 3})).await;
+    // The note only once the screen shows its field open.
+    core.serves_codex_screen(NOTES).await;
+    let send = core.expect("terminal.send").await;
+    assert_eq!(send["params"]["terminal"], ADDR);
+    assert_eq!(send["params"]["text"], "medium please");
+    assert_eq!(send["params"]["force"], true);
+    core.reply(&send, json!({"turn": 3, "status": "working"}))
+        .await;
+    core.serves_rollout(
+        end,
+        &[output_line(
+            "call_1",
+            r#"{"answers":{"colour":{"answers":["None of the above","user_note: medium please"]}}}"#,
+        )],
+    )
+    .await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Done);
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn none_of_the_above_without_a_note_is_enter_on_its_row() {
+    let mut r = rig("cq-none-row");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(
+        &chat,
+        "call_1",
+        0,
+        ChatChoice::Other {
+            text: String::new(),
+        },
+    );
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout(end, &[]).await;
+    core.serves_codex_screen(ONE).await;
+    let keys = core.takes_codex_keys(&["down", "down", "enter"]).await;
+    core.reply(&keys, json!({"turn": 3})).await;
+    core.serves_rollout(end, &[output_line("call_1", "{}")])
+        .await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Done);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_once_the_status_is_no_longer_blocked() {
+    let mut r = rig("cq-desk");
+    let (mut core, chat, _) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 0 });
+    core.serves_codex_check("working", None).await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::AlreadyAnswered);
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_once_the_rollout_holds_the_output() {
+    let mut r = rig("cq-output");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 0 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout(end, &[output_line("call_1", "{}")])
+        .await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::AlreadyAnswered);
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_keys_for_another_kind_another_question_or_a_note_with_a_line_break() {
+    let mut r = rig("cq-kind");
+    let (mut core, chat, _) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 0 });
+    core.serves_codex_check("blocked", Some("permission")).await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Changed);
+    core.codex_quiet().await;
+
+    let mut r = rig("cq-screen");
+    let (mut core, chat, end) = held(&mut r, TWO, FIRST_OF_TWO).await;
+    // The card's step is question 1; the screen moved on at the desk.
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 0 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout(end, &[]).await;
+    core.serves_codex_screen(SECOND_OF_TWO).await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Changed);
+    core.codex_quiet().await;
+
+    let mut r = rig("cq-break");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(
+        &chat,
+        "call_1",
+        0,
+        ChatChoice::Other {
+            text: "one\ntwo".into(),
+        },
+    );
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout(end, &[]).await;
+    core.serves_codex_screen(ONE).await;
+    assert_eq!(got.await.unwrap(), ChatAnswer::Changed);
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn skip_is_not_a_codex_answer() {
+    let mut r = rig("cq-skip");
+    let (mut core, chat, _) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Skip);
+    assert!(matches!(got.await.unwrap(), ChatAnswer::Failed { .. }));
+    core.codex_quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_output_that_never_comes_is_unconfirmed_and_not_repeated() {
+    let mut r = rig("cq-unconfirmed");
+    let (mut core, chat, end) = held(&mut r, COLOUR, ONE).await;
+    let got = answer(&chat, "call_1", 0, ChatChoice::Pick { index: 0 });
+    core.serves_codex_check("blocked", Some("question")).await;
+    core.serves_rollout(end, &[]).await;
+    core.serves_codex_screen(ONE).await;
+    let keys = core.takes_codex_keys(&["enter"]).await;
+    core.reply(&keys, json!({"turn": 3})).await;
+    let mut got = got;
+    let answered = loop {
+        let req = tokio::select! {
+            req = core.request() => req,
+            a = &mut got => break a.unwrap(),
+        };
+        match req["method"].as_str() {
+            Some("machine.exec") => core.reply(&req, exec_out(&tail(end, &[]))).await,
+            Some("terminal.read") => {
+                core.reply(
+                    &req,
+                    json!({"text": ANSWERED, "complete": true, "how": "screen"}),
+                )
+                .await
+            }
+            other => panic!("only reads after the keys, got {other:?}: {req}"),
+        }
+    };
+    assert_eq!(answered, ChatAnswer::Unconfirmed);
+    core.codex_quiet().await;
+}
