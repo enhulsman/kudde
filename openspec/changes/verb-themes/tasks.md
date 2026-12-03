@@ -1,6 +1,6 @@
 ## 1. Owner
 
-- [ ] 1.1 Owner reads the proposal and the overnight branch: the themes, every word, where the row sits, the dialog (Ezra allowed the local build on 2 December; texts not yet approved).
+- [x] 1.1 Owner reads the proposal and the overnight branch: the themes, every word, where the row sits, the dialog (Ezra allowed the local build on 2 December; approved as built, every text word for word, 3 December via the desk).
 
 ## 2. Tests first, from the scenarios
 
