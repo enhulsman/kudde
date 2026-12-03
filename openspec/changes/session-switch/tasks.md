@@ -1,8 +1,8 @@
 ## 1. Owner and probes
 
-- [ ] 1.1 Owner answers the three picks and approves the texts.
+- [x] 1.1 Owner answers the three picks and approves the texts. (3 December: all three as proposed, the six texts approved as written.)
 - [ ] 1.2 Probe with a throwaway Codex (desk launch rules): does `/resume <id>` switch inline? Record the result; without it Codex gets no switch.
-- [ ] 1.3 Probe with a throwaway Claude Code: `/resume <id>` switches and the session file follows; the chat lookup picks it up.
+- [x] 1.3 Probe with a throwaway Claude Code: `/resume <id>` switches and the session file follows; the chat lookup picks it up. (3 December, Claude Code 2.1.335: sent idle in a second session of the same folder, `/resume <id>` switched inline in the same process; the screen showed the first session's conversation and `~/.claude/sessions/<pid>.json` named the resumed session at once, which is what the chat's lookup reads.)
 
 ## 2. Tests first, from the scenarios
 
