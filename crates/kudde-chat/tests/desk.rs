@@ -50,6 +50,8 @@ fn tail_gives_only_whole_new_lines_and_where_to_go_on() {
             text: String::new(),
             offsets: vec![],
             skipped: None,
+            dropped: None,
+            partial: true,
             from: c.next,
             next: c.next,
             size: c.size

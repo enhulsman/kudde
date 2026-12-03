@@ -1,6 +1,14 @@
 //! Wire filtering runs through the same shell script used by remote reads.
 use kudde_chat::{Agent, Parser, tail};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A fresh number per temp file, so tests that share a name never share a file.
+static SEQ: AtomicU32 = AtomicU32::new(0);
+
+fn seq() -> u32 {
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
 
 fn row(kind: &str, payload: &str) -> String {
     format!(
@@ -14,7 +22,11 @@ fn wire(name: &str, text: &str) -> String {
 
 /// The script reading `text` from offset `o`, up to `e` when given.
 fn wire_range(name: &str, text: &str, o: u64, e: Option<u64>) -> String {
-    let path = std::env::temp_dir().join(format!("tail-wire-{}-{name}.jsonl", std::process::id()));
+    let path = std::env::temp_dir().join(format!(
+        "tail-wire-{}-{}-{name}.jsonl",
+        std::process::id(),
+        seq()
+    ));
     std::fs::write(&path, text).unwrap();
     let out = Command::new("sh")
         .args([
@@ -367,4 +379,229 @@ fn wire_oversized_output_after_other_records_still_closes_its_call() {
             .question()
             .is_none_or(|a| a.state == kudde_chat::question::State::Answered)
     );
+}
+
+// ---- 243 H1: a space after the type string still drops the record.
+
+/// A canonical envelope whose payload's closing quote of `"type":"<kind>"`
+/// lands exactly at byte 400, followed by `rest`.
+fn at_byte_400(kind: &str, rest: &str) -> String {
+    let head = |pad: usize| {
+        format!(
+            "{{\"timestamp\":\"{}\",\"ordinal\":1,\"type\":\"response_item\",\"payload\":{{\"type\":\"{kind}\"",
+            "1".repeat(pad)
+        )
+    };
+    let pad = 400 - head(0).len();
+    let h = head(pad);
+    assert_eq!(h.len(), 400);
+    format!("{h}{rest}\n")
+}
+
+#[test]
+fn wire_a_space_after_the_type_never_carries_output_or_arguments() {
+    let env = |payload: &str, after: &str| {
+        format!(
+            "{{\"timestamp\":\"2026-11-01T10:00:00.000Z\",\"ordinal\":1,\"type\":\"response_item\",\"payload\":{payload}{after}}}\n"
+        )
+    };
+    let text = [
+        env(
+            "{\"type\":\"function_call_output\" ,\"call_id\":\"c1\",\"output\":\"WIRE_MARK1\"}",
+            "",
+        ),
+        env(
+            "{\"type\":\"function_call_output\" }",
+            ",\"extra\":\"WIRE_MARK2\"",
+        ),
+        env(
+            "{\"type\":\"function_call\" ,\"name\":\"exec_command\",\"arguments\":\"WIRE_MARK3\"}",
+            "",
+        ),
+        env("{\"type\":\"function_call\" }", ",\"extra\":\"WIRE_MARK4\""),
+        at_byte_400(
+            "function_call_output",
+            " ,\"call_id\":\"c1\",\"output\":\"WIRE_MARK5\"}}",
+        ),
+        at_byte_400(
+            "function_call",
+            " ,\"name\":\"exec_command\",\"arguments\":\"WIRE_MARK6\"}}",
+        ),
+    ]
+    .concat();
+    let out = wire("type-space", &text);
+    for k in 1..=6 {
+        assert!(
+            !out.contains(&format!("WIRE_MARK{k}")),
+            "WIRE_MARK{k} crossed the wire:\n{out}"
+        );
+    }
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert!(chunk.text.is_empty(), "{}", chunk.text);
+    assert_eq!(chunk.next, text.len() as u64);
+}
+
+// ---- 243 H2: a call or output dropped on the desk leaves no question open.
+
+/// A question call with its arguments before its name: the desk drops it.
+fn reordered_question(ordinal: u32, call_id: &str) -> String {
+    format!(
+        "{{\"timestamp\":\"2026-12-02T23:09:40.000Z\",\"ordinal\":{ordinal},\"type\":\"response_item\",\"payload\":{{\"type\":\"function_call\",\"arguments\":{},\"name\":\"request_user_input\",\"call_id\":\"{call_id}\"}}}}\n",
+        serde_json::to_string(ASK_ARGS).unwrap()
+    )
+}
+
+fn open_question(text: &str, offsets: &[u64]) -> Option<String> {
+    let mut parser = Parser::new(Agent::Codex);
+    parser.feed_lines(text, offsets);
+    parser.question().map(|a| a.id.clone())
+}
+
+#[test]
+fn wire_a_dropped_call_after_a_question_closes_it_for_the_card() {
+    let ask = real_call(24, "request_user_input", ASK_ID, ASK_ARGS);
+    let other = reordered_question(25, "call_b");
+    let out = wire("dropped-after", &(ask.clone() + &other));
+    assert!(
+        out.lines().any(|l| l == format!("drop {}", ask.len())),
+        "no drop mark:\n{out}"
+    );
+    assert!(!records(&out).contains(&other.trim_end()));
+    let chunk = tail::with_barrier(tail::parse_chunk(&out).unwrap());
+    assert_eq!(open_question(&chunk.text, &chunk.offsets), None);
+
+    // A known call in the exact layout is no question: no mark.
+    let exec = real_call(25, "exec_command", "call_other", r#"{"cmd":"ls"}"#);
+    let out = wire("known-after", &(ask.clone() + &exec));
+    assert!(!out.lines().any(|l| l.starts_with("drop ")), "{out}");
+    let chunk = tail::with_barrier(tail::parse_chunk(&out).unwrap());
+    assert_eq!(
+        open_question(&chunk.text, &chunk.offsets).as_deref(),
+        Some(ASK_ID)
+    );
+
+    // A question after the dropped record stays open: the mark sits in place.
+    let later = real_call(26, "request_user_input", "call_c", ASK_ARGS);
+    let out = wire("dropped-before", &(other.clone() + &later));
+    let chunk = tail::with_barrier(tail::parse_chunk(&out).unwrap());
+    assert_eq!(
+        open_question(&chunk.text, &chunk.offsets).as_deref(),
+        Some("call_c")
+    );
+}
+
+#[test]
+fn wire_an_oversized_question_after_another_closes_it_for_the_card() {
+    let ask = real_call(24, "request_user_input", ASK_ID, ASK_ARGS);
+    let big = real_call(
+        25,
+        "request_user_input",
+        "call_b",
+        &format!(
+            "{{\"questions\":[],\"pad\":\"{}\"}}",
+            "x".repeat(tail::READ_MAX as usize)
+        ),
+    );
+    let text = ask.clone() + &big;
+    let out = wire("oversized-after", &text);
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.next, text.len() as u64);
+    assert!(chunk.skipped.is_some(), "{}", &out[..out.len().min(400)]);
+    let chunk = tail::with_barrier(chunk);
+    assert_eq!(open_question(&chunk.text, &chunk.offsets), None);
+}
+
+// ---- 243 H2: no progress authorises nothing without a partial last record.
+
+#[test]
+fn wire_says_when_it_stops_at_a_partial_last_record() {
+    let ask = real_call(24, "request_user_input", ASK_ID, ASK_ARGS);
+    let out = wire("partial", &(ask.clone() + "{\"timestamp\":\"2026"));
+    assert!(out.lines().any(|l| l == "partial"), "{out}");
+    assert_eq!(tail::parse_chunk(&out).unwrap().next, ask.len() as u64);
+    let out = wire("complete", &ask);
+    assert!(!out.lines().any(|l| l == "partial"), "{out}");
+}
+
+/// The first path found for `tool` on PATH.
+fn real_tool(tool: &str) -> String {
+    std::env::var("PATH")
+        .unwrap()
+        .split(':')
+        .map(|d| std::path::Path::new(d).join(tool))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("{tool} not on PATH"))
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// As [wire_range], with shell shims put in front of PATH: each `(tool,
+/// body)` becomes an executable `tool`; `REAL` in its body is the real one
+/// and `DIR` the shim directory.
+fn wire_shimmed(name: &str, text: &str, shims: &[(&str, &str)]) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!(
+        "tail-wire-{}-{}-{name}-bin",
+        std::process::id(),
+        seq()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (tool, body) in shims {
+        let p = dir.join(tool);
+        let body = body
+            .replace("REAL", &real_tool(tool))
+            .replace("DIR", dir.to_str().unwrap());
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::temp_dir().join(format!(
+        "tail-wire-{}-{}-{name}.jsonl",
+        std::process::id(),
+        seq()
+    ));
+    std::fs::write(&path, text).unwrap();
+    let out = Command::new("sh")
+        .args(["-c", tail::SCRIPT, "sh", path.to_str().unwrap(), "0", ""])
+        .env(
+            "PATH",
+            format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn wire_a_line_appended_after_the_size_does_not_hold_back_a_complete_output() {
+    // The size is taken, then a new line begins before the newline probe.
+    let done = real_output(27, ASK_ID, &"x".repeat(tail::READ_MAX as usize));
+    let append = "if [ ! -e DIR/appended ]; then : > DIR/appended; for f; do :; done; printf %s '{\"t' >> \"$f\"; fi\nexec REAL \"$@\"";
+    let out = wire_shimmed("append-race", &done, &[("tail", append)]);
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.next, done.len() as u64, "{out}");
+    assert!(chunk.text.contains(ASK_ID), "{out}");
+    assert!(!out.lines().any(|l| l == "partial"), "{out}");
+}
+
+// ---- 243 M4: a failed header read leaves the cursor at the output.
+
+#[test]
+fn wire_a_failed_header_read_keeps_the_cursor_at_the_output() {
+    let done = real_output(27, ASK_ID, &"x".repeat(tail::READ_MAX as usize));
+    let fail = "[ \"$1\" = -c ] && [ \"$2\" = 400 ] && exit 1\nexec REAL \"$@\"";
+    let out = wire_shimmed("header-fails", &done, &[("head", fail)]);
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.next, 0, "{out}");
+    assert!(chunk.skipped.is_none(), "{out}");
+    assert!(chunk.text.is_empty(), "{out}");
+    assert!(!out.lines().any(|l| l == "partial"), "{out}");
 }

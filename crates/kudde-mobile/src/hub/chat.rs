@@ -1562,12 +1562,13 @@ impl Chat {
     }
 
     /// Binds call `id`'s card to the process in front as the last lookup
-    /// found it; false when there is none, or when the call is already bound
-    /// to another process or another start of it.
+    /// found it; false when there is none, when the lookup read no process
+    /// start (a reused pid would pass as the same), or when the call is
+    /// already bound to another process or another start of it.
     fn codex_bind(&self, t: &Term, id: &str) -> bool {
         let started = *self.started.lock().unwrap();
         let session = self.state.lock().unwrap().shown().map(|(_, s)| s);
-        let (Some(session), Some(pid), Some((Some(seen), start))) = (session, t.pid, started)
+        let (Some(session), Some(pid), Some((Some(seen), Some(start)))) = (session, t.pid, started)
         else {
             return false;
         };
@@ -1577,7 +1578,7 @@ impl Chat {
         let target = send::Target {
             agent: Agent::Codex,
             pid,
-            proc_start: start,
+            proc_start: Some(start),
             session,
         };
         let mut bound = self.codex_bound.lock().unwrap();
@@ -1592,17 +1593,22 @@ impl Chat {
 
     /// The rollout read on to its last complete record: every read must
     /// succeed, and reading stops once a read reaches the end or moves no
-    /// further (a record still being written).
+    /// further at a record the script says is still being written. A cursor
+    /// past the end (the file truncated or replaced) or a read that stops
+    /// short with no such record fails.
     async fn codex_reread(&self, c: &Client) -> Result<(), String> {
         for _ in 0..REREAD_MAX {
             let Some(r) = self.state.lock().unwrap().plan_read() else {
                 return Err(super::chat_core::FAILED_READ.into());
             };
             let got = read_chunk(c, &r).await;
-            let reached = got
-                .as_ref()
-                .ok()
-                .map(|ch| ch.next >= ch.size || r.start.parse::<u64>().is_ok_and(|s| s == ch.next));
+            let reached = got.as_ref().ok().and_then(|ch| {
+                let still = r.start.parse::<u64>().is_ok_and(|s| s == ch.next);
+                if ch.next > ch.size || (still && ch.next < ch.size && !ch.partial) {
+                    return None;
+                }
+                Some(ch.next == ch.size || still)
+            });
             let again = self.state.lock().unwrap().take_read(got, Instant::now());
             match reached {
                 None => return Err(super::chat_core::FAILED_READ.into()),
