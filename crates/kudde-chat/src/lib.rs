@@ -774,7 +774,8 @@ impl Parser {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .map(|p| sent::SentFile::from_path(p, true))
+            .filter(|p| !p.is_empty())
+            .map(|p| sent::SentFile::from_path(&sent::resolve(&self.cwd, p), true))
             .collect();
         self.last_text_id = None;
         self.agent_wrote();
@@ -792,7 +793,9 @@ impl Parser {
     /// The result of the SendUserFile call at row `i`: the item takes the
     /// result's list of files (`result` is the record's `toolUseResult`, or
     /// Null when the record holds more than one result); without a readable
-    /// list it keeps the call's paths. A failed call delivered nothing.
+    /// list it keeps the call's paths. A failed call delivered nothing, and
+    /// a listed path the call did not name was not delivered: the result
+    /// never makes the phone read a file the agent did not send.
     fn claude_sent(&mut self, i: usize, result: &Value, failed: bool) {
         self.touch(i);
         self.agent_wrote();
@@ -813,7 +816,16 @@ impl Parser {
         let listed: Option<Option<Vec<_>>> = result["attachments"]
             .as_array()
             .map(|a| a.iter().map(sent::SentFile::from_attachment).collect());
-        if let Some(listed) = listed.flatten().filter(|l| !l.is_empty()) {
+        if let Some(mut listed) = listed.flatten().filter(|l| !l.is_empty()) {
+            let mut asked: Vec<String> = files.iter().map(|f| sent::normal(&f.path)).collect();
+            for f in &mut listed {
+                match asked.iter().position(|a| *a == sent::normal(&f.path)) {
+                    Some(at) => {
+                        asked.swap_remove(at);
+                    }
+                    None => f.delivered = false,
+                }
+            }
             *files = listed;
             if caption.is_empty()
                 && let Some(c) = result["caption"].as_str()

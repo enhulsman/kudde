@@ -60,7 +60,11 @@ pub trait SentFileProgress: Send + Sync {
     fn on_piece(&self, done: u64, total: u64) -> bool;
 }
 
-pub(crate) fn chat_sent_file(f: &SentFile, session: &str) -> ChatSentFile {
+/// The bridge record of the `n`th file of the row keyed `row`. A file
+/// without Claude Code's id is cached by its path and its place (row and
+/// position), so a path sent again later is another file (two sends of one
+/// path never share a cached copy, a thumbnail or a Save).
+pub(crate) fn chat_sent_file(f: &SentFile, session: &str, row: &str, n: usize) -> ChatSentFile {
     ChatSentFile {
         path: f.path.clone(),
         name: f.name.clone(),
@@ -75,11 +79,15 @@ pub(crate) fn chat_sent_file(f: &SentFile, session: &str) -> ChatSentFile {
         .into(),
         delivered: f.delivered,
         file_id: f.file_id.clone(),
-        cache_key: cache_key(session, f.file_id.as_deref(), &f.path),
+        cache_key: cache_key(
+            session,
+            f.file_id.as_deref(),
+            &format!("{row}#{n}:{}", f.path),
+        ),
     }
 }
 
-/// `<session>/<file id>`, or `<session>/p-<hash of the path>` without an
+/// `<session>/<file id>`, or `<session>/p-<hash of the place>` without an
 /// id; a part that is not a plain name (ids are UUIDs) is hashed too, so a
 /// key never leads out of the cache folder.
 pub(crate) fn cache_key(session: &str, file_id: Option<&str>, path: &str) -> String {
@@ -142,8 +150,11 @@ where
         return ChatFileFetch::NotDelivered;
     }
     let done = cache_path(dir, &f.cache_key, &f.name);
+    // The row's own earlier fetch: at the logged size, or within the limit
+    // when the log has none (its key is the row's, see `chat_sent_file`).
     if let Ok(m) = std::fs::metadata(&done)
         && m.is_file()
+        && m.len() <= sent::MAX
         && f.size.is_none_or(|s| s == m.len())
     {
         return ready(&done);
@@ -198,23 +209,39 @@ where
         return ChatFileFetch::Failed;
     };
     let mut want = f.size;
+    // Every piece is read from one version of the file (design, Build notes).
+    let mut first: Option<String> = None;
     let mut off = 0u64;
     loop {
         let Ok(reply) = exec(sent::range_argv(&f.path, off, piece, want)).await else {
             return ChatFileFetch::Failed;
         };
-        let (size, bytes) = match sent::range_reply(&reply) {
+        let (size, version, bytes) = match sent::range_reply(&reply) {
             Some(Reply::Missing) if off == 0 => return ChatFileFetch::Gone,
             // Deleted between pieces: what was sent is not the whole file.
             Some(Reply::Missing) => return ChatFileFetch::Changed,
-            Some(Reply::Size { size, bytes }) => (size, bytes),
+            // A link is never followed: what it points at now is not known
+            // to be what was sent. Moved: written to while read.
+            Some(Reply::Link | Reply::Moved) => return ChatFileFetch::Changed,
+            Some(Reply::Size {
+                size,
+                version,
+                bytes,
+            }) => (size, version, bytes),
             None => return ChatFileFetch::Failed,
         };
+        // A size other than the logged or the first piece's: changed, also
+        // when the new one is over the limit.
+        if want.is_some_and(|w| w != size) {
+            return ChatFileFetch::Changed;
+        }
         if size > sent::MAX {
             return ChatFileFetch::TooLarge;
         }
-        if want.is_some_and(|w| w != size) {
-            return ChatFileFetch::Changed;
+        match &first {
+            Some(v) if *v != version => return ChatFileFetch::Changed,
+            Some(_) => {}
+            None => first = Some(version),
         }
         want = Some(size);
         // Fewer bytes than the size promised: the file shrank while read.
@@ -602,6 +629,217 @@ mod tests {
         assert_eq!(*asked.lock().unwrap(), [0]);
     }
 
+    // ---- Fix round 245.
+
+    /// Replaces the file at `path` with `data` under a new inode, as an
+    /// editor or a tool's atomic write does.
+    fn replace(path: &Path, data: &[u8]) {
+        let next = path.with_extension("next");
+        std::fs::write(&next, data).unwrap();
+        std::fs::rename(&next, path).unwrap();
+    }
+
+    #[test]
+    fn an_equal_size_replacement_between_pieces_is_changed() {
+        let d = dir("equal-replace");
+        let src = d.join("clip.mp4");
+        std::fs::write(&src, b"0123456789").unwrap();
+        let cache = d.join("cache");
+        let asked = Mutex::new(Vec::new());
+        let mut run = local(&asked);
+        let s2 = src.clone();
+        let mut n = 0;
+        let got = block(fetch(
+            &cache,
+            &file(&src, Some(10), Some("u-1")),
+            4,
+            move |argv| {
+                let out = run(argv);
+                n += 1;
+                if n == 1 {
+                    replace(&s2, b"abcdefghij");
+                }
+                out
+            },
+            None,
+        ));
+        assert_eq!(got, ChatFileFetch::Changed);
+        assert!(cache_files(&cache).is_empty());
+    }
+
+    #[test]
+    fn an_equal_size_rewrite_in_place_between_pieces_is_changed() {
+        let d = dir("equal-rewrite");
+        let src = d.join("clip.mp4");
+        std::fs::write(&src, b"0123456789").unwrap();
+        let cache = d.join("cache");
+        let asked = Mutex::new(Vec::new());
+        let mut run = local(&asked);
+        let s2 = src.clone();
+        let mut n = 0;
+        let got = block(fetch(
+            &cache,
+            &file(&src, Some(10), Some("u-1")),
+            4,
+            move |argv| {
+                let out = run(argv);
+                n += 1;
+                if n == 2 {
+                    // Past the file system's clock tick, then the same length.
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    std::fs::write(&s2, b"abcdefghij").unwrap();
+                }
+                out
+            },
+            None,
+        ));
+        assert_eq!(got, ChatFileFetch::Changed);
+        assert!(cache_files(&cache).is_empty());
+    }
+
+    #[test]
+    fn a_file_changed_during_the_read_of_a_piece_is_changed() {
+        let d = dir("moved");
+        let src = d.join("clip.mp4");
+        std::fs::write(&src, b"0123456789").unwrap();
+        let cache = d.join("cache");
+        let mut n = 0;
+        let got = block(fetch(
+            &cache,
+            &file(&src, Some(10), Some("u-1")),
+            4,
+            move |_argv: Vec<String>| {
+                n += 1;
+                // The version before the bytes is not the one after them.
+                std::future::ready(Ok(if n == 1 {
+                    b"10 1:2 a b\n0123\n10 1:2 a c\n".to_vec()
+                } else {
+                    b"10 1:2 a c\n4567\n10 1:2 a c\n".to_vec()
+                }))
+            },
+            None,
+        ));
+        assert_eq!(got, ChatFileFetch::Changed);
+        assert!(cache_files(&cache).is_empty());
+    }
+
+    #[test]
+    fn a_link_at_the_path_is_changed_and_not_followed() {
+        let d = dir("link");
+        let target = d.join("other.mp4");
+        std::fs::write(&target, b"0123456789").unwrap();
+        let src = d.join("clip.mp4");
+        std::os::unix::fs::symlink(&target, &src).unwrap();
+        let cache = d.join("cache");
+        let asked = Mutex::new(Vec::new());
+        let got = block(fetch(
+            &cache,
+            &file(&src, Some(10), Some("u-1")),
+            4,
+            local(&asked),
+            None,
+        ));
+        assert_eq!(got, ChatFileFetch::Changed);
+        assert!(cache_files(&cache).is_empty());
+    }
+
+    #[test]
+    fn an_unsized_cached_copy_over_the_limit_is_not_used() {
+        let d = dir("cached-large");
+        let src = d.join("notes.md");
+        std::fs::write(&src, b"# Notes\n").unwrap();
+        let cache = d.join("cache");
+        let f = file(&src, None, None);
+        let done = cache_path(&cache, &f.cache_key, &f.name);
+        std::fs::create_dir_all(done.parent().unwrap()).unwrap();
+        std::fs::File::create(&done)
+            .unwrap()
+            .set_len(kudde_chat::sent::MAX + 1)
+            .unwrap();
+        let asked = Mutex::new(Vec::new());
+        let got = block(fetch(&cache, &f, 4, local(&asked), None));
+        assert_eq!(
+            got,
+            ChatFileFetch::Ready {
+                path: done.to_str().unwrap().into()
+            }
+        );
+        assert_eq!(std::fs::read(&done).unwrap(), b"# Notes\n");
+    }
+
+    #[test]
+    fn a_cached_copy_of_another_size_than_the_logged_one_is_not_used() {
+        let d = dir("cached-other");
+        let src = d.join("clip.mp4");
+        std::fs::write(&src, b"0123456789").unwrap();
+        let cache = d.join("cache");
+        let f = file(&src, Some(10), Some("u-1"));
+        let done = cache_path(&cache, &f.cache_key, &f.name);
+        std::fs::create_dir_all(done.parent().unwrap()).unwrap();
+        std::fs::write(&done, b"abc").unwrap();
+        let asked = Mutex::new(Vec::new());
+        block(fetch(&cache, &f, 4, local(&asked), None));
+        assert_eq!(std::fs::read(&done).unwrap(), b"0123456789");
+    }
+
+    #[test]
+    fn an_unsized_file_growing_past_the_limit_mid_fetch_is_changed() {
+        let d = dir("grows");
+        let src = d.join("clip.mp4");
+        std::fs::write(&src, b"0123456789").unwrap();
+        let cache = d.join("cache");
+        let asked = Mutex::new(Vec::new());
+        let mut run = local(&asked);
+        let s2 = src.clone();
+        let got = block(fetch(
+            &cache,
+            &file(&src, None, None),
+            4,
+            move |argv| {
+                let out = run(argv);
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&s2)
+                    .unwrap()
+                    .set_len(kudde_chat::sent::MAX + 1)
+                    .unwrap();
+                out
+            },
+            None,
+        ));
+        assert_eq!(got, ChatFileFetch::Changed);
+        assert!(cache_files(&cache).is_empty());
+    }
+
+    #[test]
+    fn the_same_path_in_two_rows_has_two_cache_keys() {
+        use kudde_chat::sent::SentFile;
+        let f = |id: Option<&str>| SentFile {
+            path: "/srv/work/website/shots/before.png".into(),
+            name: "before.png".into(),
+            size: None,
+            media_type: Some("image/png".into()),
+            delivered: true,
+            file_id: id.map(str::to_owned),
+        };
+        let a = chat_sent_file(&f(None), "session-a", "512:0", 0);
+        let b = chat_sent_file(&f(None), "session-a", "900:0", 0);
+        let twice = chat_sent_file(&f(None), "session-a", "512:0", 1);
+        assert_ne!(a.cache_key, b.cache_key);
+        assert_ne!(a.cache_key, twice.cache_key);
+        assert_eq!(
+            a.cache_key,
+            chat_sent_file(&f(None), "session-a", "512:0", 0).cache_key,
+            "stable across reads"
+        );
+        assert!(a.cache_key.starts_with("session-a/p-"), "{}", a.cache_key);
+        // Claude Code's file id is the file's own: the row does not matter.
+        assert_eq!(
+            chat_sent_file(&f(Some("u-1")), "session-a", "512:0", 0).cache_key,
+            "session-a/u-1"
+        );
+    }
+
     #[test]
     fn the_bridge_record_carries_the_kind_and_the_cache_key() {
         use kudde_chat::sent::SentFile;
@@ -615,6 +853,8 @@ mod tests {
                 file_id: Some("u-2".into()),
             },
             "session-a",
+            "512:0",
+            0,
         );
         assert_eq!(f.kind, "markdown");
         assert_eq!(f.cache_key, "session-a/u-2");
@@ -632,6 +872,8 @@ mod tests {
                         file_id: None,
                     },
                     "s",
+                    "512:0",
+                    0,
                 )
                 .kind
             })

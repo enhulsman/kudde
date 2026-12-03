@@ -235,7 +235,7 @@ fun ChatScreen(
         state.viewer?.let { v ->
             ImageViewer(
                 v.image, viewerImages(rows, v), images, onShow = { state.viewer = v.copy(image = it) },
-                top = { key -> sentFileOf(rows, key)?.let { f -> SaveButton(f.name, { files.save(f) }, onDark = true) } },
+                top = { key -> sentFileIn(rows, v.row, key)?.let { f -> SaveButton(f.name, { files.save(f) }, onDark = true) } },
             ) { state.viewer = null }
         }
         when (val o = state.files.opened) {
@@ -511,7 +511,7 @@ private fun Actions(onTerminal: () -> Unit, onDismiss: () -> Unit) {
 private fun UserBubble(row: ChatRow, images: ChatImageSource, onOpen: (String) -> Unit) {
     val c = KuddeTheme.colors
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (row.images.isNotEmpty()) Thumbs(row.images, images, end = true, onOpen)
+        if (row.images.isNotEmpty()) Thumbs(row.images, images, end = true, onOpen = onOpen)
         if (row.text.isNotEmpty()) {
             Copyable(row.text, end = true) {
                 BasicText(

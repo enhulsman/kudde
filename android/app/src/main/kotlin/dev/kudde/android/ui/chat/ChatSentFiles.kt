@@ -12,7 +12,9 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
@@ -47,6 +49,9 @@ fun sentKey(f: ChatSentFile): String = SENT_KEY + f.cacheKey
 fun sentFileOf(rows: List<ChatRow>, key: String): ChatSentFile? =
     if (!key.startsWith(SENT_KEY)) null else rows.asSequence().flatMap { it.files }.firstOrNull { sentKey(it) == key }
 
+/** The sent file behind [key] in the row keyed [row] only: the viewer's Save is its own row's file. */
+fun sentFileIn(rows: List<ChatRow>, row: String, key: String): ChatSentFile? = sentFileOf(rows.filter { it.key == row }, key)
+
 private val UNITS = listOf("KB", "MB", "GB", "TB")
 
 /** "4.8 MB", "20 MB", "312 KB": decimal units as Android shows file sizes; one decimal under 10. */
@@ -78,17 +83,21 @@ sealed interface SentState {
     data object Gone : SentState
     data object Changed : SentState
     data object TooLarge : SentState
+
+    /** Delivered, but its thumbnail could not be had (fetch failed, or not an image Android decodes): a row, no text. */
+    data object Unshown : SentState
 }
 
 /**
  * Attached: every file a row. Rendered (or no display in an older log, or a
  * value not known): images thumbnails, videos tiles, the rest rows. A file
  * that was not delivered, or that a fetch found gone or changed, is a row,
- * which carries the text saying so.
+ * which carries the text saying so. An image whose thumbnail could not be
+ * had is a row too: a tap tries again in the viewer, and it has its Save.
  */
 fun lookOf(f: ChatSentFile, display: String, state: SentState): Look = when {
     !f.delivered || display == "attach" -> Look.Row
-    state is SentState.Gone || state is SentState.Changed || state is SentState.TooLarge -> Look.Row
+    state is SentState.Gone || state is SentState.Changed || state is SentState.TooLarge || state is SentState.Unshown -> Look.Row
     f.kind == "image" -> Look.Thumb
     f.kind == "video" -> Look.Tile
     else -> Look.Row
@@ -138,7 +147,7 @@ sealed interface Opened {
 /** A line over the chat after a save or a tap no app took; [save] adds that file's Save. */
 class SentNotice(@StringRes val text: Int, val save: ChatSentFile? = null)
 
-/** One chat's sent files: each file's state by its cache key, what is open, the notice, the save under way. */
+/** One chat's sent files: each file's state by its cache key, what is open, the notice. */
 class SentFileStates {
     private val states = mutableStateMapOf<String, SentState>()
 
@@ -150,9 +159,6 @@ class SentFileStates {
 
     var opened by mutableStateOf<Opened?>(null)
     var notice by mutableStateOf<SentNotice?>(null)
-
-    /** The file whose save dialog is open, at its cached path: the dialog's answer is written from it. */
-    internal var saving: Pair<ChatSentFile, String>? = null
 }
 
 /** Brings a sent file into the cache (Chat.sentFile); blocks. A fake in tests. */
@@ -265,9 +271,15 @@ internal fun rememberSentActions(sent: SentFiles, state: ChatState): SentActions
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val files = state.files
+    // One Save at a time, from its fetch to the dialog's answer: the last Save
+    // tapped is the one whose dialog opens, no Save opens one over an open
+    // dialog, and the cached file the answer is written from is kept over the
+    // activity's recreation (the dialog may outlive it).
+    val turn = remember { mutableStateOf<Any?>(null) }
+    var asking by rememberSaveable { mutableStateOf<String?>(null) }
     val dialog = rememberLauncherForActivityResult(SaveAs()) { uri ->
-        val (_, path) = files.saving ?: return@rememberLauncherForActivityResult
-        files.saving = null
+        val path = asking ?: return@rememberLauncherForActivityResult
+        asking = null
         // Cancelled: nothing written, nothing said.
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -284,11 +296,16 @@ internal fun rememberSentActions(sent: SentFiles, state: ChatState): SentActions
         if (!openWithApps(context, f, path)) files.notice = SentNotice(R.string.sent_no_app, save = f)
     }
     fun save(f: ChatSentFile) {
-        if (!f.delivered) return
+        if (!f.delivered || asking != null) return
+        val mine = Any()
+        turn.value = mine
         scope.launch {
             when (val got = sent.get(f, files)) {
                 is ChatFileFetch.Ready -> {
-                    files.saving = f to got.path
+                    // A later Save took the turn, or a dialog opened meanwhile: this one is dropped.
+                    if (turn.value !== mine || asking != null) return@launch
+                    turn.value = null
+                    asking = got.path
                     dialog.launch(f)
                 }
                 // Gone or changed: the row says so (and, over a viewer, the notice); nothing is written.

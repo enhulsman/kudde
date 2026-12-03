@@ -455,7 +455,11 @@ fn chat_row(r: &Row, session: &str) -> ChatRow {
                 Display::Missing => "",
             }
             .into(),
-            files: files.iter().map(|f| chat_sent_file(f, session)).collect(),
+            files: files
+                .iter()
+                .enumerate()
+                .map(|(n, f)| chat_sent_file(f, session, &format!("{}:{}", r.key.0, r.key.1), n))
+                .collect(),
             ..row("files", caption)
         },
         Item::Tools { calls } => ChatRow {
@@ -2772,6 +2776,8 @@ mod tests {
                 file_id: Some("u-9".into()),
             },
             "session-a",
+            "512:0",
+            0,
         );
         truncate.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(

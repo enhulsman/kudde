@@ -30,6 +30,7 @@ import androidx.core.content.FileProvider
 import dev.kudde.android.testing.KuddeTestRunner
 import dev.kudde.android.testing.click
 import dev.kudde.android.testing.clickable
+import dev.kudde.android.testing.composeRoots
 import dev.kudde.android.testing.descriptions
 import dev.kudde.android.testing.semanticsNodes
 import dev.kudde.android.testing.stateText
@@ -113,11 +114,22 @@ class ChatSentFilesTest {
     // --- the save dialog ---
     private val launched = mutableListOf<Intent>()
     private var picked: Uri? = null
+
+    /** True: the dialog stays open (its answer is [held]) until [answer] gives it. */
+    private var hold = false
+    private var held: Pair<Int, Uri?>? = null
     private val registry = object : ActivityResultRegistry() {
         override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
             launched += contract.createIntent(app, input)
-            dispatchResult(requestCode, picked)
+            if (hold) held = requestCode to picked else dispatchResult(requestCode, picked)
         }
+    }
+
+    private fun answer() {
+        val (code, uri) = held!!
+        held = null
+        registry.dispatchResult(code, uri)
+        idle()
     }
     private val owner = object : ActivityResultRegistryOwner {
         override val activityResultRegistry = registry
@@ -167,17 +179,21 @@ class ChatSentFilesTest {
         gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "",
     )
 
-    private fun show(vararg rows: ChatRow, files: SentFiles = sent, state: ChatState = ChatState()): ChatState {
-        val p = poll(*rows)
-        state.poll = p
+    private fun show(vararg rows: ChatRow, files: SentFiles = sent, state: ChatState = ChatState(), images: ChatImageSource = source): ChatState {
         val c = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller = c
-        c.get().setContent {
+        return draw(c.get(), rows.toList(), files, state, images)
+    }
+
+    private fun draw(activity: ComponentActivity, rows: List<ChatRow>, files: SentFiles, state: ChatState, images: ChatImageSource = source): ChatState {
+        val p = poll(*rows.toTypedArray())
+        state.poll = p
+        activity.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
                 KuddeTheme(dark = true) {
                     Box(Modifier.fillMaxSize()) {
                         if (showing) {
-                            ChatScreen(header, actions, p, state, source, { 0L }, onTerminal = {}, onPick = {}, onSend = {}, animate = false, sent = files)
+                            ChatScreen(header, actions, p, state, images, { 0L }, onTerminal = {}, onPick = {}, onSend = {}, animate = false, sent = files)
                         }
                     }
                 }
@@ -612,5 +628,207 @@ class ChatSentFilesTest {
             throw AssertionError("not caught", e)
         }
         assertTrue(shows("No app on this phone opens this file"))
+    }
+
+    // ---------------------------------------------------------------- fix round 245
+
+    /** A few frames: what a tap opened is laid out. */
+    private fun frames() {
+        repeat(3) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16)) }
+        windowRoots().flatMap(::composeRoots).forEach { it.measureAndLayoutForTest() }
+    }
+
+    /** A real finger's tap at [at] in the window, through its hit testing. */
+    private fun touch(at: androidx.compose.ui.geometry.Offset) {
+        val decor = controller!!.get().window.decorView
+        val now = android.os.SystemClock.uptimeMillis()
+        listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP).forEachIndexed { i, action ->
+            val e = android.view.MotionEvent.obtain(now, now + i * 50L, action, at.x, at.y, 0)
+            try {
+                decor.dispatchTouchEvent(e)
+            } finally {
+                e.recycle()
+            }
+            idle()
+        }
+    }
+
+    @Test
+    fun aRealTapOnARowsSaveReachesIt() {
+        // The checks below mean something: without a player, this tap saves.
+        show(files("40:0", "", clip), files("41:0", "", report))
+        frames()
+        pick()
+        touch(node("Save report.pdf").boundsInWindow.center)
+        assertEquals(listOf("report.pdf"), fetched)
+    }
+
+    @Test
+    fun withThePlayerOpenATapOnTheChatBehindDoesNothing() {
+        show(files("40:0", "", clip), files("41:0", "", report))
+        frames()
+        val save = node("Save report.pdf").boundsInWindow.center
+        tap(spoken(clip))
+        // A video that cannot play leaves no video view over the chat: only the player's own black.
+        shadowOf(videoView()!!).onErrorListener.onError(null, 1, 0)
+        idle()
+        frames()
+        pick()
+        touch(save)
+        assertEquals("only the video was fetched", listOf("clip.mp4"), fetched)
+        assertTrue(launched.isEmpty())
+    }
+
+    @Test
+    fun withTheMarkdownViewOpenATapOnTheChatBehindDoesNothing() {
+        show(files("40:0", "", notes), files("41:0", "", report))
+        frames()
+        val save = node("Save report.pdf").boundsInWindow.center
+        tap(spoken(notes))
+        frames()
+        pick()
+        touch(save)
+        assertEquals(listOf("notes.md"), fetched)
+        assertTrue(launched.isEmpty())
+    }
+
+    @Test
+    fun aRowKnownGoneHasNoSaveButAChangedOneKeepsIt() {
+        val state = ChatState()
+        state.files.set(report, SentState.Gone)
+        state.files.set(archive, SentState.Changed)
+        show(files("40:0", "", report, archive), state = state)
+        assertEquals("No longer on the machine", node(spoken(report)).stateText())
+        assertTrue("no Save beside a gone file", nodes("Save report.pdf").isEmpty())
+        assertNotNull(nodes("Save build.zip").singleOrNull())
+    }
+
+    @Test
+    fun aRowTurnsGoneOnSaveAndItsSaveGoes() {
+        answers["report.pdf"] = ChatFileFetch.Gone
+        show(files("40:0", "", report))
+        tap("Save report.pdf")
+        assertEquals("No longer on the machine", node(spoken(report)).stateText())
+        assertTrue("its Save is gone (the notice has none)", nodes("Save report.pdf").isEmpty())
+    }
+
+    @Test
+    fun thePlayersCloseIsAtTheStartAndSaveAtTheEnd() {
+        show(files("40:0", "", clip))
+        tap(spoken(clip))
+        frames()
+        val close = node("Close").boundsInRoot
+        val save = node("Save clip.mp4").boundsInRoot
+        assertTrue("close $close before save $save", close.right <= save.left)
+        assertTrue("on one bar", kotlin.math.abs(close.center.y - save.center.y) < 4f)
+    }
+
+    @Test
+    fun theViewersCloseIsAtTheStartAndSaveAtTheEnd() {
+        show(files("40:0", "", shot))
+        tap("Image")
+        frames()
+        val close = node("✕").boundsInRoot
+        val save = node("Save shot.png").boundsInRoot
+        assertTrue("close $close before save $save", close.right <= save.left)
+    }
+
+    @Test
+    fun anImageWhoseThumbnailCannotBeHadIsARowWithSaveThatOpensTheViewer() {
+        val failing = object : ChatImageSource {
+            override fun cached(key: String): androidx.compose.ui.graphics.ImageBitmap? = null
+            override suspend fun load(key: String): androidx.compose.ui.graphics.ImageBitmap? = null
+        }
+        val state = show(files("40:0", "", shot), images = failing)
+        assertFalse("no dead box", shows("Image not available"))
+        assertNull("no text: the file is there, its picture was not", node(spoken(shot)).stateText())
+        assertNotNull("Save beside it", nodes("Save shot.png").singleOrNull())
+        // A tap tries again, in the viewer.
+        tap(spoken(shot))
+        assertEquals(Viewer("40:0", sentKey(shot)), state.viewer)
+    }
+
+    @Test
+    fun theViewersSaveIsTheShownRowsFile() {
+        // Two sends of one path (no file id): the viewer saves its own row's.
+        val first = file("shot.png", "image", 10, "image/png", id = "same")
+        val again = first.copy(size = 20uL)
+        val saved = mutableListOf<ULong?>()
+        val track = SentFiles({ f, _ -> saved += f.size; ready(f) }, io = Dispatchers.Unconfined)
+        val state = show(files("40:0", "", first), files("80:0", "", again), files = track)
+        // The last thumbnail read is the later row's.
+        tap("Image")
+        assertEquals("80:0", state.viewer?.row)
+        pick()
+        saved.clear()
+        tap("Save shot.png")
+        assertEquals(listOf(20uL), saved)
+    }
+
+    @Test
+    fun theLastSaveTappedIsTheOneTheDialogOpensFor() {
+        val slow = CountDownLatch(1)
+        val io = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val done = CountDownLatch(1)
+        val two = SentFiles({ f, _ ->
+            if (f.name == "report.pdf") {
+                slow.await(10, TimeUnit.SECONDS)
+                ready(f).also { done.countDown() }
+            } else {
+                ready(f)
+            }
+        }, io = io)
+        try {
+            show(files("40:0", "", report, archive), files = two)
+            val sink = pick()
+            tap("Save report.pdf")
+            tap("Save build.zip")
+            val deadline = System.currentTimeMillis() + 10_000
+            while (launched.isEmpty()) {
+                assertTrue("no dialog", System.currentTimeMillis() < deadline)
+                Thread.sleep(10)
+                idle()
+            }
+            assertEquals("build.zip", launched.single().getStringExtra(Intent.EXTRA_TITLE))
+            slow.countDown()
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            Thread.sleep(50)
+            idle()
+            assertEquals("the earlier Save opens no second dialog", 1, launched.size)
+            assertEquals("bytes of build.zip", sink.toString())
+        } finally {
+            slow.countDown()
+            io.close()
+        }
+    }
+
+    @Test
+    fun aSaveTappedWhileTheDialogIsOpenDoesNotTakeItsAnswer() {
+        hold = true
+        show(files("40:0", "", report, archive))
+        val sink = pick()
+        tap("Save report.pdf")
+        assertEquals(1, launched.size)
+        tap("Save build.zip")
+        assertEquals("no second dialog over the first", 1, launched.size)
+        answer()
+        assertEquals("bytes of report.pdf", sink.toString())
+        assertTrue(shows("Saved to the phone"))
+    }
+
+    @Test
+    fun theDialogsAnswerIsWrittenAfterTheAppWasRecreated() {
+        hold = true
+        show(files("40:0", "", report))
+        val sink = pick()
+        tap("Save report.pdf")
+        assertEquals(1, launched.size)
+        // Android recreates the activity while the dialog is open; the chat's
+        // state is new (the process may have gone too).
+        val c = controller!!.recreate()
+        draw(c.get(), listOf(files("40:0", "", report)), sent, ChatState())
+        answer()
+        assertEquals("bytes of report.pdf", sink.toString())
+        assertTrue(shows("Saved to the phone"))
     }
 }

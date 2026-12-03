@@ -92,10 +92,55 @@ application/zip 9, image/gif 2, application/pdf 1. Delivered sizes: median
   (may be retried). The cache is `<dir>/<session>/<file id or path
   hash>/<name>`, with `dir` the app's `cacheDir/sent-files`.
 
+## Build notes (fix round 245, 3 December)
+
+- The result names the call's files. Each listed path is matched to one
+  of the call's paths (a relative call path resolved in the record's
+  `cwd`, as Claude Code lists it); a listed path the call did not name,
+  or one with `pathValidated: false`, reads "Not delivered" and is never
+  fetched. The call-path fallback also resolves a relative path in `cwd`.
+  An empty path is no file (in the call: left out; in the result: as an
+  entry without a path, so the call's paths stand).
+- A symbolic link at the path is never followed: the fetch reads it as
+  "Changed since it was sent" (existing text). The script opens the file
+  once, checks the opened file is the non-link file at the path, and reads
+  size, version and bytes from that open file. Links in the folders above
+  it are followed, as any path is.
+- One version per fetch: each piece carries the file's device, inode and
+  modification and change times (nanoseconds), read before and again
+  after its bytes. A piece whose two versions differ, or whose version is
+  not the first piece's, reads as changed and nothing is kept. A rename
+  over the file (new inode) or a write in place (new change time) between
+  or during pieces is caught.
+- A size other than the logged or the first piece's reads as changed
+  before the 30 MiB check, so a file that grows past the limit mid-fetch
+  is changed, not "Not delivered". A cached copy is used only within
+  30 MiB, and at the logged size when there is one.
+- A file without Claude Code's id is cached by its path and its place
+  (row key and position), so the same path sent twice is two files, with
+  two cache entries, thumbnails and Saves. The viewer's Save takes the
+  file from the viewer's own row.
+- A relative path is read as `./<path>`, so a file named `-` or `-n` is
+  a file.
+
+Known limits, left as they are:
+
+- An unknown `display` value in the call reads as missing, so the result's
+  `display` can still set it (only "render" and "attach" are seen).
+- With display "render", thumbnails draw first in one strip, then tiles
+  and rows: a call ordered video, image, document shows image, video,
+  document.
+- A call path starting with `~` is not expanded: if Claude Code lists it
+  expanded, the file reads "Not delivered" (no such call in the probed logs).
+- Two writes of the same length within one tick of the file system's
+  clock (a few milliseconds) with a piece read between them share a
+  version.
+
 ## Build notes (Android half, 3 December)
 
 - A file over 30 MiB at fetch time reads "Changed since it was sent" when
-  the log has its size, else "Not delivered". A failed or stopped fetch
+  the log has its size, else "Not delivered" (a file that grows past the
+  limit mid-fetch is changed, see fix round 245). A failed or stopped fetch
   shows nothing; tapping again retries. Leaving the chat stops a fetch;
   thumbnail fetches are not stoppable.
 - Save fetches first, then opens the save dialog, so a gone file never
@@ -110,10 +155,20 @@ application/zip 9, image/gif 2, application/pdf 1. Delivered sizes: median
   with on a PDF through the read grant; the save dialog's suggested name
   and type; progress on a 20 MB video; the notice against the player's
   controls; TalkBack on tiles, rows and each Save; the cache cleared by
-  Android. Two looks to settle there: a row already known gone or changed
-  still shows Save (it can only repeat the row's text), and the player
-  has Save on the left and close on the right where the Markdown view has
-  Back on the left and Save on the right.
+  Android.
+- Settled after the owner's phone check (3 December): a row known gone
+  ("No longer on the machine") has no Save; changed and not-delivered rows
+  stay as they were. The player, the image viewer (for every chat image)
+  and the Markdown view all have Back or close at the start and Save at
+  the end. The player and the Markdown view take every touch while open,
+  as the viewer did, so the chat behind them cannot be used.
+- One Save at a time: the last Save tapped is the one whose dialog opens;
+  while a dialog is open another Save does nothing; the cached path the
+  dialog's answer is written from is kept in saved state, so it survives
+  the activity's recreation.
+- A delivered image whose thumbnail cannot be had (fetch failed, or
+  Android cannot decode it) draws as a file row with Save and no text; a
+  tap opens the viewer, which tries again.
 
 ## Risks
 
