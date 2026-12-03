@@ -6,7 +6,7 @@
 answer's words only, dictation through the phone keyboard's microphone,
 and the five texts below marked approved. One change: tables are read out.
 
-**Yours to decide** (each with my pick; nothing is built until you answer):
+**Decided 2026-12-03 16:40** ("Approve #29 as revised"): both picks below as written.
 
 1. **How a table is read.** My pick: "Table, 3 rows", then each row as
    one sentence, each cell after its column name as the table writes it:
@@ -28,7 +28,7 @@ or Dutch to match the answer, music ducks under it. A bar above the
 message box reads "Reading aloud" with "Stop" while it speaks. Tap the
 box and dictate the reply.
 
-**Texts, word for word** (`TEXT PENDING` until approved):
+**Texts, word for word** (all approved):
 
 | Where | Text | State |
 |---|---|---|
@@ -37,7 +37,7 @@ box and dictate the reply.
 | Its button | Stop | approved |
 | Spoken for a code block | Code, <n> lines (1: Code, 1 line) | approved |
 | Note, no speech engine on the phone | No voice for reading aloud on this phone | approved |
-| Spoken before a table's rows | Table, <n> rows (1: Table, 1 row) | TEXT PENDING |
+| Spoken before a table's rows | Table, <n> rows (1: Table, 1 row) | approved |
 
 The approved "Table" is replaced by the table's rows.
 

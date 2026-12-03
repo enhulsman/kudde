@@ -1,7 +1,7 @@
 ## 1. Owner and probes
 
 - [x] 1.1 Owner answers the three picks (mode in the menu, code summarised, keyboard dictation) and approves the texts (2026-12-03 16:13; tables are read out instead of summarised).
-- [ ] 1.1a Owner answers the revision: table reading, voice language, the text "Table, <n> rows".
+- [x] 1.1a Owner answers the revision: table reading, voice language, the text "Table, <n> rows". (2026-12-03 16:40, "Approve #29 as revised".)
 - [ ] 1.2 Probe on the test phone: with a chat open and the screen locked, do new answers still reach the chat? Record; it decides whether the mode speaks with the screen off.
 
 ## 2. Tests first, from the scenarios
