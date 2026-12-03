@@ -72,6 +72,26 @@ application/zip 9, image/gif 2, application/pdf 1. Delivered sizes: median
    Downloads through `MediaStore`: no folder name to pick, no name
    clashes, and the person sees where it goes; the cost is one more step.
 
+## Build notes (Rust half, 3 December)
+
+- The call adds the item as its own row at once (splitting a run of tool
+  rows around it) and the item stays hidden until its result is read, so
+  item positions never shift.
+- A result with `is_error` marks every file not delivered. A record with
+  more than one `tool_result`, an empty `attachments` list or an entry
+  without a path falls back to the call's paths. An unknown `display`
+  value draws as "render".
+- The size is read with `stat -c` (GNU), as the image fetch does: a macOS
+  machine is not served, a known limit shared with images.
+- A file that disappears between pieces, or sends fewer bytes than its
+  size, reads as changed. A cached copy is used only when its size equals
+  the logged one. One piece has 30 s on the machine and 120 s to arrive.
+- The bridge: `Chat.sent_file(dir, file, progress)` returns Ready (the
+  cached path), NotDelivered, Gone, Changed, TooLarge, Stopped (the
+  progress callback said stop; the partial file is removed) or Failed
+  (may be retried). The cache is `<dir>/<session>/<file id or path
+  hash>/<name>`, with `dir` the app's `cacheDir/sent-files`.
+
 ## Risks
 
 - A path reused by a later call (an agent regenerating `clip.mp4`) shows
