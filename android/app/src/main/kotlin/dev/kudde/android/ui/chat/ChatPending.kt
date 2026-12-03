@@ -63,6 +63,8 @@ data class Pending(
     val heldBack: Boolean = false,
     /** The screen showed the agent's input box free once the wait began: no dialog. */
     val freeSeen: Boolean = false,
+    /** The screen rows the wait decision last read (waiting-rows D1). */
+    val screen: List<String> = emptyList(),
 ) {
     private val trimmed get() = text.trim()
     val slash: Boolean get() = text.trimStart().startsWith("/")
@@ -82,7 +84,7 @@ data class Pending(
      * dialog opens, so a look then counts for nothing.
      */
     fun boxSeen(agent: String, lines: List<String>, now: Long): Pending =
-        if (!waitOpen || now - sentAt < WAIT_MS) this else copy(boxChecked = true, freeSeen = boxFree(agent, lines))
+        if (!waitOpen || now - sentAt < WAIT_MS) this else copy(boxChecked = true, freeSeen = boxFree(agent, lines), screen = lines)
     fun enteredAgain() = copy(enterPressed = true)
 
     /** The person's row for it: the same text, or images and no text for a photo sent alone. */
@@ -129,6 +131,9 @@ data class Pending(
 
     /** The waiting line shows: still waiting, and the screen showed no free box. */
     fun showsWait(now: Long): Boolean = waiting(now) && boxChecked
+
+    /** The terminal's bottom rows under the waiting line: from the rows the wait decision read. */
+    val waitRows: List<String> get() = bottomRows(screen)
 
     val waitingText: String
         get() = "Waiting for the terminal: ${trimmed.substringBefore(' ')} may have opened a dialog there."

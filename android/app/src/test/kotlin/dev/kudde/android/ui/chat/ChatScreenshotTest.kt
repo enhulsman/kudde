@@ -286,6 +286,18 @@ class ChatScreenshotTest {
         sent("/usage", ago = 4_000).apply { sawScreen("claude", listOf("   Esc to cancel"), now) }
     }
 
+    /** waiting-rows: Claude Code's model picker under the waiting line, its choice marked by its pointer. */
+    @Test
+    fun waitingRowsClaude() = capture("waiting-rows-claude", poll()) {
+        sent("/model", ago = 4_000).apply { sawScreen("claude", ChatWaitRowsTest.claudePicker, now) }
+    }
+
+    /** waiting-rows: Codex's model picker, as plain text (its highlight is not drawn). */
+    @Test
+    fun waitingRowsCodex() = capture("waiting-rows-codex", poll(agent = "codex", used = 223_000u, window = 475_000u, percent = 47u)) {
+        sent("/model", ago = 4_000).apply { sawScreen("codex", ChatWaitRowsTest.codexPicker, now) }
+    }
+
     @Test
     fun refusedSend() = capture("refused", poll(status = "blocked")) {
         ChatState().apply {

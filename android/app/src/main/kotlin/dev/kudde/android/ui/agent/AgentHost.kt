@@ -45,6 +45,7 @@ import dev.kudde.android.ui.agents.AgentsHome
 import dev.kudde.android.ui.chat.ChatPolling
 import dev.kudde.android.ui.changes.ChangesRoute
 import dev.kudde.android.ui.chat.ChatRoute
+import dev.kudde.android.ui.chat.liveScreen
 import dev.kudde.android.ui.chat.rememberChatVisit
 import dev.kudde.android.ui.spaces.TabOverviewRoute
 import java.util.concurrent.Executor
@@ -334,6 +335,7 @@ internal fun AgentHost(
                     onChanges = openChanges, onMute = onMute, map = ui.map, onMap = openOverview, hint = app.titleBarHint,
                     paneRename = ui.rename, rename = rename,
                     active = top == AgentScreen.Chat && home.openKey == key,
+                    screenLive = liveScreen(session.state?.phase),
                 ) {
                     navigate {
                         app.chatView.choose(chat = false)

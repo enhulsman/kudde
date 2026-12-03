@@ -202,6 +202,8 @@ fun ChatRoute(
     paneRename: dev.kudde.android.ui.rename.RenameAsk? = null,
     rename: dev.kudde.android.ui.rename.RenameDialogState = remember { dev.kudde.android.ui.rename.RenameDialogState() },
     active: Boolean = true,
+    /** The terminal's screen copy is live (its session attached): the waiting line's rows show only then. */
+    screenLive: Boolean = true,
     onTerminal: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -383,6 +385,7 @@ fun ChatRoute(
         hint = hint,
         paneRename = paneRename,
         rename = rename,
+        screenLive = screenLive,
         onAnswer = { choice ->
             // The card has started the step (QuestionCard.start) for the call and step it was
             // tapped on, never the latest poll's (5.4 review); the hub checks and sends it.
