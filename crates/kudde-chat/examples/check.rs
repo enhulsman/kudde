@@ -59,7 +59,7 @@ fn main() {
                 u += 1;
                 img += images.len()
             }
-            Item::Assistant { .. } | Item::AgentMessage { .. } => s += 1,
+            Item::Assistant { .. } | Item::AgentMessage { .. } | Item::SentFiles { .. } => s += 1,
             Item::Tools { calls: c } => {
                 tools += 1;
                 calls += c.len();
