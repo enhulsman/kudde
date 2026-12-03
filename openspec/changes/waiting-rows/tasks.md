@@ -1,6 +1,6 @@
 ## 1. Owner
 
-- [ ] 1.1 Owner answers the three picks (look only, 16 rows and sideways scroll, plain text).
+- [x] 1.1 Owner answers the three picks (look only, 16 rows and sideways scroll, plain text). (3 December: all three as proposed; the build report shows the Codex and Claude Code picker screenshots so a choice marked only by highlight can be judged.)
 
 ## 2. Tests first, from the scenarios
 
