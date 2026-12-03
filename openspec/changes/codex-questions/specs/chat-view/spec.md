@@ -47,7 +47,8 @@ on one row. Then one `terminal.keys` call SHALL carry the whole step: Down
 presses from the pointer's row read in that check to the chosen row, then
 Enter, or, on a question that is not the call's last and for an option row
 1 to 9, that row's digit alone; for "None of the above" with a note, Down
-presses to that row, Tab, the note's text, then Enter. If a check fails nothing SHALL be sent and the
+presses to that row and Tab, then, once the screen shows the notes field
+open, the note's text with its Enter. If a check fails nothing SHALL be sent and the
 card says so with the existing texts ("Already answered at the desk.
 Nothing was sent." or "The question changed. Nothing was sent."). After the
 keys the answer SHALL count as arrived only when, for the call's last
@@ -61,7 +62,7 @@ arrived. Check the terminal."
 
 #### Scenario: None of the above with a note
 - **WHEN** Ezra opens "None of the above", types "medium please" and taps Send
-- **THEN** one keys call moves to that row, opens its note with Tab, types the note and presses Enter, and the output holds "None of the above" and "user_note: medium please"
+- **THEN** one keys call moves to that row and opens its note with Tab; once the notes field shows, the note is typed with its Enter, and the output holds "None of the above" and "user_note: medium please"
 
 #### Scenario: Answered at the desk first
 - **WHEN** the status is no longer blocked when Ezra taps an option

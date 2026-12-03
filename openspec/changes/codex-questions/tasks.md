@@ -6,10 +6,10 @@
 
 ## 2. Tests first, from the scenarios
 
-- [ ] 2.1 `kudde-chat`: parse `request_user_input` calls and outputs from the 0.172 shapes (fixtures from report 226, wording neutral); the open-call rule; the screen reader from `Question k/n` down; the key plan from the pointer's row, a note included.
+- [x] 2.1 `kudde-chat`: parse `request_user_input` calls and outputs from the 0.172 shapes (fixtures from report 226, wording neutral); the open-call rule; the screen reader from `Question k/n` down; the key plan from the pointer's row, a note included.
 - [ ] 2.2 `kudde-mobile`: the card for a Codex chat and each check before and after the keys against the fake core, in order.
 - [ ] 2.3 Android: the "None of the above" row, its note and Send, no Skip for Codex; screenshots in both themes.
-- [ ] 2.4 Record the red runs before implementing.
+- [ ] 2.4 Record the red runs before implementing. 2.1: the 18 new tests failed to compile against the missing `codex_question` module.
 
 ## 3. Implement and verify
 
