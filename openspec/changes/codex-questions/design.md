@@ -19,6 +19,20 @@ an option with no label, a missing `id`) is unreadable and gives the card's
 "Open the terminal" form. Unknown fields are ignored. A call that has an
 output is answered; the card does not show for it.
 
+Fix round (3 December, check 241): on the desk the tail fails closed. Once
+a record's envelope names a `function_call`, only the exact question shape
+(`type`, optional `status` and `id`, `name` `request_user_input`, then
+`arguments`) crosses, whole; once it names a `function_call_output`, only a
+header with its string `call_id` (after `type` and an optional `id`)
+crosses; any other layout is dropped before it is sent. The header window
+is 400 bytes (the real call's name and output's `call_id` end past byte
+200); a record over the read limit is classified by its own first 400
+bytes, so an oversized output still closes its call. Before the keys the
+card is bound to the process it was first shown for (pid and process
+start from the poll's lookup), the rollout must be read through to its
+last complete record without a failed read, and call `id` must be the open
+call; a newer call asking the same words is not this card's.
+
 Build note (3 December): the rollout tail drops every `function_call` and
 `function_call_output` record twice over, in the desk-side awk (`hidden()`,
 `crates/kudde-chat/src/tail.rs`) and in `parse_chunk`, to save bytes, so as
@@ -51,8 +65,9 @@ the screen shows the notes field open (`› Add notes`), the note is typed
 with its Enter (`terminal.send`, as for a Claude Code note: a keys call
 carries key names, not text, build note 3 December); a note with a line
 break is refused, its Enter would send early. With no note, Enter on the
-row. After the keys the screen
-is read again, and the rollout's output for the call confirms the answer.
+row. After the keys, on a question that is not the last, the screen read
+again confirms the answer (D4); on the last the dialog closes, and the
+rollout's output for the call confirms it.
 The digit keys (report 233) pick a row and move on to the next question;
 on the last question they were not tried. So on a question that is not
 the last, an option is the digit of its row (with nine options or fewer),
