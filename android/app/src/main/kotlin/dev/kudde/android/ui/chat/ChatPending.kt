@@ -55,6 +55,12 @@ data class Pending(
     val sure: Boolean = false,
     /** The screen was read once the wait began, so the waiting line may show. */
     val boxChecked: Boolean = false,
+    /**
+     * A take-back reached the desk while it was queued and did not bring it
+     * back cleanly: what the desk box holds of it is the person's to settle
+     * there, so the phone never presses Enter for it again.
+     */
+    val heldBack: Boolean = false,
     /** The screen showed the agent's input box free once the wait began: no dialog. */
     val freeSeen: Boolean = false,
 ) {
@@ -141,8 +147,27 @@ data class Pending(
     /** Press Enter once more: the box still holds the message 1.5 s after it was typed. */
     fun needsEnter(now: Long, boxHoldsIt: Boolean): Boolean {
         val typed = typedAt ?: return false
-        return !enterPressed && boxHoldsIt && now - typed >= ENTER_AGAIN_MS
+        return !enterPressed && !heldBack && boxHoldsIt && now - typed >= ENTER_AGAIN_MS
     }
+}
+
+/**
+ * Claude Code's queue [queue] as a [followPending] check: each entry holds one
+ * message, the oldest that matches it, so a text sent twice shows queued only
+ * as often as the queue holds it (check 249). Asked once per message, oldest
+ * first, as [followPending] does; a fresh one per poll.
+ */
+fun claudeQueued(queue: List<String>): (Pending) -> Boolean {
+    val left = queue.toMutableList()
+    return { p -> p.takeOne(left) }
+}
+
+/** Takes the first entry of [left] that is [p]'s text out of it; false when none is. */
+internal fun Pending.takeOne(left: MutableList<String>): Boolean {
+    val i = left.indexOfFirst { queuedIn(listOf(it)) }
+    if (i < 0) return false
+    left.removeAt(i)
+    return true
 }
 
 /** A message sent while the conversation held [rows], the agent's status [status]. */

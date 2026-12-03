@@ -288,6 +288,109 @@ class ChatTakeBackTest {
         assertTrue(s.takeBackStarted())
     }
 
+    // ---- check 249: no Enter or send into a take-back, one bubble per queue entry
+
+    private val boxHolding = listOf("● Looking at the job first.", "─".repeat(40), "❯ Then push it", "─".repeat(40))
+
+    @Test
+    fun afterAnUncleanTakeBackNoEnterGoesForTheTextAtTheDesk() {
+        val s = sent("Then push it")
+        assertTrue(s.takeBackStarted())
+        s.tookBack(ChatTakeBack.Unclean)
+        assertNull("the desk box may hold it: never sent from the phone", s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
+    }
+
+    @Test
+    fun afterTheAgentWasFasterNoEnterGoesForIt() {
+        val s = sent("Then push it")
+        s.takeBackStarted()
+        s.tookBack(ChatTakeBack.AlreadyTaken)
+        assertNull(s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
+    }
+
+    @Test
+    fun aRefusedTakeBackLeavesTheEnterAsBefore() {
+        val s = sent("Then push it")
+        s.takeBackStarted()
+        s.tookBack(ChatTakeBack.Refused(ChatTakeBackRefusal.NotOnScreen))
+        assertNotNull("nothing was pressed: the dropped Enter is still due", s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
+    }
+
+    @Test
+    fun noEnterGoesWhileATakeBackRuns() {
+        val s = sent("Then push it")
+        assertTrue(s.takeBackStarted())
+        assertNull(s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
+    }
+
+    @Test
+    fun aSendWhileATakeBackRunsTypesNothingAndKeepsTheDraft() {
+        val s = sent("Then push it")
+        assertTrue(s.takeBackStarted())
+        s.draft = "also check the tests"
+        assertNull(s.send(rows, "working", now = 2_000))
+        assertEquals("also check the tests", s.draft)
+        assertEquals(1, s.pending.size)
+    }
+
+    @Test
+    fun aTakeBackWaitsForASendStillOnItsWay() {
+        val s = sent("Then push it")
+        s.sent("And the docs", 0, rows, "working", now = 0)
+        assertFalse("its paste could land between Up and the clearing keys", s.takeBackStarted())
+        assertFalse(s.takingBack)
+    }
+
+    @Test
+    fun equalTextsAreQueuedOncePerQueueEntry() {
+        val s = ChatState()
+        val first = s.sent("Run the tests", 0, rows, "working", now = 0)
+        val second = s.sent("Run the tests", 0, rows, "working", now = 0)
+        s.typed(first.id, now = 0)
+        s.typed(second.id, now = 0)
+        s.pending = followPending(s.pending, rows, "working", now = 1_000, claudeQueued(listOf("Run the tests")))
+        assertEquals("only the oldest holds the one queue entry", listOf(first.id), takeBackable("claude", s.pending).map { it.id })
+        s.pending = followPending(s.pending, rows, "working", now = 2_000, claudeQueued(listOf("Run the tests", "Run the tests")))
+        assertEquals(listOf(first.id, second.id), takeBackable("claude", s.pending).map { it.id })
+    }
+
+    @Test
+    fun theButtonSitsOnTheBubbleThatHoldsTheQueueEntry() {
+        val s = ChatState()
+        val first = s.sent("Run the tests", 0, rows, "working", now = 0)
+        s.sent("Run the tests", 0, rows, "working", now = 0)
+        s.typed(first.id, now = 0)
+        s.pending = followPending(s.pending, rows, "working", now = 1_000, claudeQueued(listOf("Run the tests")))
+        show(poll(queued = listOf("Run the tests")), s)
+        assertEquals(listOf("Take back"), buttons().single().descriptions())
+        val b = buttons().single().boundsInRoot
+        val bubbles = semanticsNodes().filter { "Run the tests" in it.texts() }.map { it.boundsInRoot }.sortedBy { it.top }
+        assertEquals(2, bubbles.size)
+        assertTrue("beside the older bubble: $b vs ${bubbles[0]}", b.center.y in bubbles[0].top..bubbles[0].bottom)
+    }
+
+    @Test
+    fun oneReturnedTextTakesOneBubble() {
+        val s = ChatState()
+        val first = s.sent("Run the tests", 0, rows, "working", now = 0)
+        val second = s.sent("Run the tests", 0, rows, "working", now = 0)
+        s.typed(first.id, now = 0)
+        s.typed(second.id, now = 0)
+        s.pending = followPending(s.pending, rows, "working", now = 1_000) { true }
+        s.takeBackStarted()
+        s.tookBack(ChatTakeBack.Returned(listOf("Run the tests")))
+        assertEquals(listOf(second.id), s.pending.map { it.id })
+        assertEquals("Run the tests", s.draft)
+    }
+
+    @Test
+    fun aSendingBubbleWithTheSameTextStaysWhenTheQueuedOneComesBack() {
+        val s = sent("Run the tests")
+        val sending = s.sent("Run the tests", 0, rows, "working", now = 0)
+        s.tookBack(ChatTakeBack.Returned(listOf("Run the tests")))
+        assertEquals(listOf(sending.id), s.pending.map { it.id })
+    }
+
     @Test
     fun theNoteShowsAboveTheMessageBox() {
         val s = sent("Then push it")

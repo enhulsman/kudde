@@ -93,7 +93,7 @@ fun rememberChatVisit(
 /** A pending message the agent shows queued: Claude Code by its log, Codex by its screen. */
 private fun queuedBy(poll: ChatPoll, screen: () -> List<String>): (Pending) -> Boolean = when (poll.agent) {
     "codex" -> { p -> codexQueued(p, poll.status, screen()) }
-    else -> { p -> p.queuedIn(poll.queued) }
+    else -> claudeQueued(poll.queued)
 }
 
 /**
@@ -142,8 +142,12 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
                     if (showing) {
                         state.pending = followPending(state.pending, p.rows, p.status, now, queuedBy(p, screen))
                         if (state.pending.any { it.waitOpen }) state.sawScreen(p.agent, screen(), now)
-                        if (state.enterAgain(p.agent, screen(), now, canSend = p.canSend && !p.exited) != null) {
-                            withContext(Dispatchers.IO) { chat.enterAgain() }
+                        // Under the lock a take-back holds: decided and pressed never in the middle of one.
+                        val lines = screen()
+                        visit.lock.withLock {
+                            if (state.enterAgain(p.agent, lines, now, canSend = p.canSend && !p.exited) != null) {
+                                withContext(Dispatchers.IO) { chat.enterAgain() }
+                            }
                         }
                         val replaced = p.generation != state.poll?.generation
                         val live = !replaced && p.generation != null && !visit.awaitingForegroundPoll
