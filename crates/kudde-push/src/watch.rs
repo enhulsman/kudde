@@ -309,10 +309,19 @@ impl Watcher {
     }
 
     async fn read_docs(&mut self, client: &Client) {
-        let layout = match client.call("doc.get", json!({"name": LAYOUT_DOC})).await {
-            Ok(r) => layout::placed(&r["value"]),
-            Err(e) => Layout::Unreadable(format!("{} ({e})", layout::UNREADABLE)),
+        let (layout, titles) = match client.call("doc.get", json!({"name": LAYOUT_DOC})).await {
+            Ok(r) => (
+                layout::placed(&r["value"]),
+                layout::desk(&r["value"])
+                    .map(|d| layout::pane_titles(&d))
+                    .unwrap_or_default(),
+            ),
+            Err(e) => (
+                Layout::Unreadable(format!("{} ({e})", layout::UNREADABLE)),
+                Default::default(),
+            ),
         };
+        self.rules.set_pane_titles(titles);
         self.rules.set_layout(layout.clone());
         let (phones, mut notes) = match client.call("doc.get", json!({"name": phones::DOC})).await {
             Ok(r) => phones::phones(&r["value"]),

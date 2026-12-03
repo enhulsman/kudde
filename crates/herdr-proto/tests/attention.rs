@@ -795,3 +795,130 @@ fn quitting_after_an_unseen_finish_counts_it_as_seen() {
     t.observe(WSL, &[agent("t1", Some("idle"), 1)], 4);
     assert_eq!(state_of(&t, "t1"), Some(Attention::Idle));
 }
+
+// ---- a pane's name (rename-from-phone D3, agent-names spec) ----
+
+fn panes(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+    pairs
+        .iter()
+        .map(|(a, t)| (a.to_string(), t.to_string()))
+        .collect()
+}
+
+fn titled(address: &str, title: &str) -> Value {
+    with(agent(address, Some("idle"), 0), "title", json!(title))
+}
+
+fn row_name(t: &Tracker, address: &str) -> String {
+    t.rows()
+        .into_iter()
+        .find(|r| r.address == address)
+        .unwrap()
+        .name
+}
+
+#[test]
+fn a_named_pane_names_the_agent_in_it() {
+    // Scenario "A named pane": no name, pane "server", title "Pricing page copy".
+    let mut t = tracker_knowing_wsl();
+    t.observe(WSL, &[titled("t1", "Pricing page copy")], 1);
+    t.set_pane_titles(WSL, panes(&[("t1", "server")]));
+    assert_eq!(row_name(&t, "t1"), "server");
+}
+
+#[test]
+fn a_terminal_name_wins_over_its_pane() {
+    let mut t = tracker_knowing_wsl();
+    let named = with(titled("t1", "Pricing page copy"), "name", json!("release"));
+    t.observe(WSL, &[named], 1);
+    t.set_pane_titles(WSL, panes(&[("t1", "server")]));
+    assert_eq!(row_name(&t, "t1"), "release");
+}
+
+#[test]
+fn the_pane_name_comes_before_the_program() {
+    let mut t = tracker_knowing_wsl();
+    t.observe(WSL, &[agent("t1", Some("idle"), 0)], 1);
+    assert_eq!(row_name(&t, "t1"), "Claude Code");
+    t.set_pane_titles(WSL, panes(&[("t1", "server")]));
+    assert_eq!(row_name(&t, "t1"), "server");
+}
+
+#[test]
+fn a_pane_name_is_cleaned_like_any_name() {
+    let mut t = tracker_knowing_wsl();
+    t.observe(
+        WSL,
+        &[
+            titled("t1", "Pricing page copy"),
+            titled("t2", "Pricing page copy"),
+            titled("t3", "Pricing page copy"),
+        ],
+        1,
+    );
+    let long = "x".repeat(120);
+    t.set_pane_titles(
+        WSL,
+        panes(&[
+            ("t1", "  api\t\tserver\u{7} "),
+            ("t2", " \t "),
+            ("t3", &long),
+        ]),
+    );
+    assert_eq!(row_name(&t, "t1"), "api server");
+    // Empty after cleaning counts as absent: the agent's title is next.
+    assert_eq!(row_name(&t, "t2"), "Pricing page copy");
+    assert_eq!(row_name(&t, "t3"), format!("{}…", "x".repeat(79)));
+}
+
+#[test]
+fn other_terminals_take_their_panes_name_but_never_their_title() {
+    let mut t = tracker_knowing_wsl();
+    let shell = |address: &str| {
+        json!({"address": address, "state": "live", "cwd": "/home/me", "argv": ["/usr/bin/zsh"],
+               "labels": {}, "name": null, "parent": null, "reported": false, "status": null,
+               "turn": 0, "title": "me@workstation: ~"})
+    };
+    let named = with(shell("t3"), "name", json!("builds"));
+    t.observe(WSL, &[shell("t1"), shell("t2"), named], 1);
+    t.set_pane_titles(WSL, panes(&[("t1", "logs"), ("t3", "watch")]));
+    let others = t.others();
+    let name = |a: &str| others.iter().find(|o| o.address == a).unwrap().name.clone();
+    assert_eq!(name("t1"), "logs");
+    assert_eq!(name("t2"), "zsh");
+    assert_eq!(name("t3"), "builds");
+}
+
+#[test]
+fn pane_names_belong_to_their_machine_and_are_replaced_whole() {
+    let mut t = tracker_knowing_wsl();
+    t.observe(WSL, &[agent("t1", Some("idle"), 0)], 1);
+    t.observe("server", &[agent("t1", Some("idle"), 0)], 1);
+    t.set_pane_titles(WSL, panes(&[("t1", "api")]));
+    let names = |t: &Tracker| {
+        t.rows()
+            .into_iter()
+            .map(|r| (r.machine, r.name))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(names(&t)[WSL], "api");
+    assert_eq!(names(&t)["server"], "Claude Code");
+    // A rename to empty: the next layout has no title for t1.
+    t.set_pane_titles(WSL, panes(&[]));
+    assert_eq!(names(&t)[WSL], "Claude Code");
+    t.set_pane_titles(WSL, panes(&[("t1", "api")]));
+    t.forget_machine(WSL);
+    t.observe(WSL, &[agent("t1", Some("idle"), 0)], 2);
+    assert_eq!(names(&t)[WSL], "Claude Code");
+}
+
+#[test]
+fn setting_pane_names_first_is_not_a_first_contact() {
+    // Pane names may arrive before the terminals: a finish seen on the first
+    // look still counts as seen, as without them.
+    let mut t = Tracker::default();
+    t.set_pane_titles(WSL, panes(&[("t1", "api")]));
+    t.observe(WSL, &[agent("t1", Some("idle"), 3)], 1);
+    assert_eq!(state_of(&t, "t1"), Some(Attention::Idle));
+    assert_eq!(row_name(&t, "t1"), "api");
+}

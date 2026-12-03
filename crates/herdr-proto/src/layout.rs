@@ -7,7 +7,7 @@
 //! (`ws/t7`) names the same terminal as `t7`. Moved here from kudde-push so
 //! the phone reads the same document (start-agents design D3).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -107,6 +107,8 @@ pub struct Desk {
 pub struct DeskSpace {
     pub id: String,
     pub name: String,
+    /// The name as the document holds it; "" when it has none of its own.
+    pub own_name: String,
     pub unreadable_tabs: u32,
     pub tabs: Vec<DeskTab>,
 }
@@ -114,6 +116,8 @@ pub struct DeskSpace {
 pub struct DeskTab {
     pub id: String,
     pub name: String,
+    /// The name as the document holds it; "" when it has none of its own.
+    pub own_name: String,
     pub cells: Vec<DeskCell>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +127,10 @@ pub struct DeskCell {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// The pane's node `id`, when it is a non-empty string.
+    pub id: Option<String>,
+    /// The pane's `title` (its name at the desk), when it is a string.
+    pub title: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum DeskPane {
@@ -158,16 +166,26 @@ impl TerminalSet {
 }
 /// Reads an ordered, bounded layout without changing the document.
 pub fn desk(doc: &Value) -> Result<Desk, DeskNote> {
+    desk_at(doc).map(|(desk, _)| desk)
+}
+
+/// Where each read space and tab sits in the document's lists, in the order
+/// of [`Desk::spaces`] and their tabs.
+type Places = Vec<(usize, Vec<usize>)>;
+
+/// [`desk`], with the document positions of what it read.
+fn desk_at(doc: &Value) -> Result<(Desk, Places), DeskNote> {
     if doc.is_null() {
         return Err(DeskNote::NoDocument);
     }
     let object = doc.as_object().ok_or(DeskNote::Unreadable)?;
     let list = match object.get("spaces") {
-        None => return Ok(Desk { spaces: vec![] }),
+        None => return Ok((Desk { spaces: vec![] }, vec![])),
         Some(Value::Array(list)) => list,
         _ => return Err(DeskNote::Unreadable),
     };
     let mut out = Desk { spaces: vec![] };
+    let mut places = Places::new();
     let (mut space_ids, mut tab_ids, mut terminals) =
         (HashSet::new(), HashSet::new(), TerminalSet::default());
     for (i, s) in list.iter().enumerate() {
@@ -182,9 +200,11 @@ pub fn desk(doc: &Value) -> Result<Desk, DeskNote> {
         let mut space = DeskSpace {
             id: unique_id(id, i + 1, &mut space_ids),
             name: crate::start::space_title(&space, Some("~")),
+            own_name: space.name.clone(),
             unreadable_tabs: 0,
             tabs: vec![],
         };
+        let mut tab_places = vec![];
         match &s["tabs"] {
             Value::Null => {}
             Value::Array(tabs) => {
@@ -210,15 +230,22 @@ pub fn desk(doc: &Value) -> Result<Desk, DeskNote> {
                         } else {
                             name.into()
                         },
+                        own_name: given(name),
                         cells,
                     });
+                    tab_places.push(j);
                 }
             }
             _ => space.unreadable_tabs = 1,
         }
         out.spaces.push(space);
+        places.push((i, tab_places));
     }
-    Ok(out)
+    Ok((out, places))
+}
+/// A name as given, or "" when it is only whitespace (read as none).
+fn given(name: &str) -> String {
+    if name.trim().is_empty() { "" } else { name }.to_owned()
 }
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
@@ -286,9 +313,143 @@ fn read_node(node: &Value, r: [f64; 4], depth: usize, cells: &mut Vec<DeskCell>)
     let y = r[1].clamp(0., 1.) as f32;
     let w = (r[2].clamp(0., 1.) as f32).min(1. - x);
     let h = (r[3].clamp(0., 1.) as f32).min(1. - y);
-    cells.push(DeskCell { pane, x, y, w, h });
+    cells.push(DeskCell {
+        pane,
+        x,
+        y,
+        w,
+        h,
+        id: Some(text(node, "id"))
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
+        title: node["title"].as_str().map(str::to_owned),
+    });
     Ok(())
 }
+/// The terminals' pane names, by address: each terminal's first pane's
+/// `title` as the document holds it (a terminal in two panes counts once, at
+/// its first pane). Panes without a title give none.
+pub fn pane_titles(desk: &Desk) -> HashMap<String, String> {
+    let cells = desk
+        .spaces
+        .iter()
+        .flat_map(|s| &s.tabs)
+        .flat_map(|t| &t.cells);
+    cells
+        .filter_map(|c| match (&c.pane, &c.title) {
+            (DeskPane::Terminal { address }, Some(title)) => Some((address.clone(), title.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a rename changes, found by its id (rename-from-phone D1): a space's
+/// or a tab's `name` (ids as [`desk`] gives them), or a pane's `title` (the
+/// block node's own `id`, [`DeskCell::id`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenameTarget {
+    Space(String),
+    Tab(String),
+    Pane(String),
+}
+
+/// The document as read with one field changed: the target's `name` (space,
+/// tab; an empty name is written as "") or `title` (pane; an empty name
+/// removes it). Every other field and node is kept as read. None when the
+/// target is not in the document: nothing is to be written.
+pub fn set_name(doc: &Value, target: &RenameTarget, name: &str) -> Option<Value> {
+    let name = if name.trim().is_empty() { "" } else { name };
+    let pointer = match target {
+        RenameTarget::Space(id) => named_at(doc, id, false)?,
+        RenameTarget::Tab(id) => named_at(doc, id, true)?,
+        RenameTarget::Pane(id) => pane_at(doc, id)?,
+    };
+    let mut out = doc.clone();
+    let node = out.pointer_mut(&pointer)?.as_object_mut()?;
+    match target {
+        RenameTarget::Pane(_) if name.is_empty() => {
+            node.remove("title");
+        }
+        RenameTarget::Pane(_) => {
+            node.insert("title".into(), name.into());
+        }
+        _ => {
+            node.insert("name".into(), name.into());
+        }
+    }
+    Some(out)
+}
+
+/// The pointer to the space (or tab) the desk reading calls `id`, when that
+/// is the entry's own id and no other space (or tab) holds it: an id the
+/// reading made unique from its position never names a target.
+fn named_at(doc: &Value, id: &str, tab: bool) -> Option<String> {
+    let (desk, places) = desk_at(doc).ok()?;
+    let spaces = doc["spaces"].as_array()?;
+    let own = |v: &Value| v["id"].as_str() == Some(id);
+    let mut found = None;
+    for (space, (i, tabs)) in desk.spaces.iter().zip(&places) {
+        if !tab {
+            if space.id == id {
+                found = Some(format!("/spaces/{i}"));
+            }
+            continue;
+        }
+        for (t, j) in space.tabs.iter().zip(tabs) {
+            if t.id == id {
+                found = Some(format!("/spaces/{i}/tabs/{j}"));
+            }
+        }
+    }
+    let found = found?;
+    let holders = if tab {
+        spaces
+            .iter()
+            .flat_map(|s| s["tabs"].as_array().into_iter().flatten())
+            .filter(|t| own(t))
+            .count()
+    } else {
+        spaces.iter().filter(|s| own(s)).count()
+    };
+    (holders == 1 && own(doc.pointer(&found)?)).then_some(found)
+}
+
+/// The pointer to the one pane (a node with `content`) whose `id` is `id`.
+fn pane_at(doc: &Value, id: &str) -> Option<String> {
+    fn walk(node: &Value, at: String, id: &str, depth: usize, found: &mut Vec<String>) {
+        if depth > MAX_DEPTH || !node.is_object() {
+            return;
+        }
+        if node["content"].is_object() && node["id"].as_str() == Some(id) {
+            found.push(at.clone());
+        }
+        for (k, child) in node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            walk(child, format!("{at}/children/{k}"), id, depth + 1, found);
+        }
+    }
+    if id.is_empty() {
+        return None;
+    }
+    let mut found = vec![];
+    for (i, s) in doc["spaces"].as_array()?.iter().enumerate() {
+        for (j, t) in s["tabs"].as_array().into_iter().flatten().enumerate() {
+            walk(
+                &t["root"],
+                format!("/spaces/{i}/tabs/{j}/root"),
+                id,
+                0,
+                &mut found,
+            );
+        }
+    }
+    (found.len() == 1).then(|| found.remove(0))
+}
+
 /// Resolves pane eligibility from the machine's own records, preserving order.
 pub fn seat(desk: &Desk, terminals: &[Value]) -> (Desk, Vec<String>) {
     let eligible: Vec<_> = terminals

@@ -23,6 +23,7 @@ mod desk;
 mod desk_timing;
 mod first_run;
 mod questions;
+mod rename;
 mod screen;
 mod starting;
 #[cfg(feature = "vt")]

@@ -11,12 +11,18 @@ pub struct DeskSpaceView {
     pub name: String,
     pub unreadable_tabs: u32,
     pub tabs: Vec<DeskTabView>,
+    /// The name the space was given; "" when it is called after its folder.
+    #[uniffi(default = "")]
+    pub own_name: String,
 }
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DeskTabView {
     pub id: String,
     pub name: String,
     pub cells: Vec<DeskCellView>,
+    /// The name the tab was given; "" when it is called by its number.
+    #[uniffi(default = "")]
+    pub own_name: String,
 }
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DeskCellView {
@@ -25,6 +31,13 @@ pub struct DeskCellView {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// The pane's id, for a rename; None: it cannot be renamed.
+    #[uniffi(default = None)]
+    pub pane_id: Option<String>,
+    /// The pane's name at the desk, cleaned as names are; None when it has
+    /// none of its own.
+    #[uniffi(default = None)]
+    pub title: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum DeskPaneView {
@@ -38,6 +51,7 @@ pub enum DeskNoteView {
     Unreadable,
 }
 
+use herdr_proto::attention;
 use herdr_proto::layout::{self, Desk, DeskNote, DeskPane};
 use serde_json::Value;
 
@@ -74,6 +88,7 @@ fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
             .map(|s| DeskSpaceView {
                 id: s.id,
                 name: s.name,
+                own_name: s.own_name,
                 unreadable_tabs: s.unreadable_tabs,
                 tabs: s
                     .tabs
@@ -81,6 +96,7 @@ fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
                     .map(|t| DeskTabView {
                         id: t.id,
                         name: t.name,
+                        own_name: t.own_name,
                         cells: t
                             .cells
                             .into_iter()
@@ -98,6 +114,8 @@ fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
                                 y: c.y,
                                 w: c.w,
                                 h: c.h,
+                                pane_id: c.id,
+                                title: c.title.as_deref().and_then(attention::clean),
                             })
                             .collect(),
                     })

@@ -42,6 +42,7 @@ pub mod chat;
 pub(crate) mod chat_core;
 pub mod push;
 pub mod sent;
+pub mod rename;
 pub mod start;
 
 #[cfg(test)]

@@ -1,0 +1,320 @@
+//! Renaming a space, tab or pane in the `herdr-app` document
+//! (rename-from-phone tasks 2.1, design D1, spaces spec "Panes, tabs and
+//! spaces can be renamed from the phone"), and the pane `title` read.
+
+use herdr_proto::layout::{RenameTarget, desk, pane_titles, set_name};
+use serde_json::{Value, json};
+
+/// A layout with fields and node types Kudde does not know, which a rename
+/// must keep exactly as read.
+fn doc() -> Value {
+    json!({
+        "format": 3,
+        "extra": {"theme": "dark", "list": [1, "two", null]},
+        "spaces": [
+            {"id": "sp-web", "name": "website", "folder": "~/src/website", "color": "teal", "tabs": [
+                {"id": "tb-main", "name": "main", "zoom": false, "root":
+                    {"id": "n-row", "type": "row", "children": [
+                        {"id": "p-1", "type": "block", "title": "server",
+                         "content": {"terminal": "t1"}, "size": {"weight": 2}},
+                        {"id": "n-col", "type": "column", "children": [
+                            {"id": "p-2", "type": "block", "content": {"terminal": "workstation/t2"}},
+                            {"id": "p-3", "type": "block", "content": {"mod": "notes", "props": {"x": 1}}}
+                        ]},
+                        {"id": "n-odd", "type": "spiral", "future": [1, 2], "children": [
+                            {"id": "p-4", "type": "block", "content": {"terminal": "t4"}, "pinned": true}
+                        ]}
+                    ]}},
+                {"id": "tb-2", "name": "", "root":
+                    {"id": "p-5", "type": "block", "title": 7, "content": {"terminal": "t5"}}}
+            ]},
+            {"id": "sp-api", "name": "", "folder": "~/src/api", "tabs": [
+                {"id": "tb-test", "name": "test", "root":
+                    {"id": "p-6", "type": "block", "content": {"terminal": "t6"}}}
+            ]}
+        ]
+    })
+}
+
+/// `out` is `before` with only the value at `pointer` changed to `want`
+/// (None: the key removed). Compared as JSON values, so every other field,
+/// node and unknown type is as read.
+fn only_changed(before: &Value, out: &Value, pointer: &str, want: Option<Value>) {
+    assert_eq!(out.pointer(pointer).cloned(), want, "{pointer} in {out}");
+    let (parent, key) = pointer.rsplit_once('/').unwrap();
+    let mut back = out.clone();
+    let object = back.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+    match before.pointer(pointer) {
+        Some(old) => {
+            object.insert(key.to_owned(), old.clone());
+        }
+        None => {
+            object.remove(key);
+        }
+    }
+    assert_eq!(&back, before, "something besides {pointer} changed");
+}
+
+fn space(id: &str) -> RenameTarget {
+    RenameTarget::Space(id.into())
+}
+fn tab(id: &str) -> RenameTarget {
+    RenameTarget::Tab(id.into())
+}
+fn pane(id: &str) -> RenameTarget {
+    RenameTarget::Pane(id.into())
+}
+
+// ---- set a name by id ----
+
+#[test]
+fn a_space_is_renamed_by_its_id() {
+    let d = doc();
+    let out = set_name(&d, &space("sp-api"), "backend").unwrap();
+    only_changed(&d, &out, "/spaces/1/name", Some(json!("backend")));
+}
+
+#[test]
+fn a_tab_is_renamed_by_its_id() {
+    // Scenario "Renaming a tab": the tab called "2" becomes "tests".
+    let d = doc();
+    let out = set_name(&d, &tab("tb-2"), "tests").unwrap();
+    only_changed(&d, &out, "/spaces/0/tabs/1/name", Some(json!("tests")));
+    let read = desk(&out).unwrap();
+    assert_eq!(read.spaces[0].tabs[1].name, "tests");
+}
+
+#[test]
+fn a_pane_gets_a_title_by_its_id() {
+    let d = doc();
+    let out = set_name(&d, &pane("p-2"), "logs").unwrap();
+    only_changed(
+        &d,
+        &out,
+        "/spaces/0/tabs/0/root/children/1/children/0/title",
+        Some(json!("logs")),
+    );
+    let out = set_name(&d, &pane("p-1"), "api server").unwrap();
+    only_changed(
+        &d,
+        &out,
+        "/spaces/0/tabs/0/root/children/0/title",
+        Some(json!("api server")),
+    );
+}
+
+#[test]
+fn a_pane_inside_an_unknown_node_type_is_found() {
+    let d = doc();
+    let out = set_name(&d, &pane("p-4"), "worker").unwrap();
+    only_changed(
+        &d,
+        &out,
+        "/spaces/0/tabs/0/root/children/2/children/0/title",
+        Some(json!("worker")),
+    );
+}
+
+#[test]
+fn the_target_is_found_by_id_never_by_position() {
+    // The same ids in another order: the rename follows the id.
+    let mut d = doc();
+    let tabs = d["spaces"][0]["tabs"].as_array_mut().unwrap();
+    tabs.reverse();
+    let spaces = d["spaces"].as_array_mut().unwrap();
+    spaces.reverse();
+    let out = set_name(&d, &tab("tb-2"), "tests").unwrap();
+    only_changed(&d, &out, "/spaces/1/tabs/0/name", Some(json!("tests")));
+    let out = set_name(&d, &space("sp-web"), "site").unwrap();
+    only_changed(&d, &out, "/spaces/1/name", Some(json!("site")));
+    let row = d["spaces"][1]["tabs"][1]["root"]["children"]
+        .as_array_mut()
+        .unwrap();
+    row.reverse();
+    let out = set_name(&d, &pane("p-1"), "db").unwrap();
+    only_changed(
+        &d,
+        &out,
+        "/spaces/1/tabs/1/root/children/2/title",
+        Some(json!("db")),
+    );
+}
+
+// ---- empty names ----
+
+#[test]
+fn an_empty_name_removes_a_panes_title() {
+    let d = doc();
+    let out = set_name(&d, &pane("p-1"), "").unwrap();
+    only_changed(&d, &out, "/spaces/0/tabs/0/root/children/0/title", None);
+    // A pane without a title stays without one.
+    let out = set_name(&d, &pane("p-2"), "").unwrap();
+    assert_eq!(out, d);
+}
+
+#[test]
+fn an_empty_name_is_written_empty_for_a_tab_or_a_space() {
+    // Scenario "An empty tab name": called by its number again.
+    let d = doc();
+    let out = set_name(&d, &tab("tb-main"), "").unwrap();
+    only_changed(&d, &out, "/spaces/0/tabs/0/name", Some(json!("")));
+    assert_eq!(desk(&out).unwrap().spaces[0].tabs[0].name, "1");
+    let out = set_name(&d, &space("sp-web"), "").unwrap();
+    only_changed(&d, &out, "/spaces/0/name", Some(json!("")));
+    assert_eq!(desk(&out).unwrap().spaces[0].name, "website");
+}
+
+#[test]
+fn a_name_of_only_whitespace_counts_as_empty() {
+    // The dialog compares cleaned text; whitespace cleans to nothing.
+    let d = doc();
+    let out = set_name(&d, &tab("tb-main"), " \t ").unwrap();
+    only_changed(&d, &out, "/spaces/0/tabs/0/name", Some(json!("")));
+    let out = set_name(&d, &pane("p-1"), "  ").unwrap();
+    only_changed(&d, &out, "/spaces/0/tabs/0/root/children/0/title", None);
+}
+
+#[test]
+fn a_tab_or_space_without_a_name_key_gets_one() {
+    let mut d = doc();
+    d["spaces"][1]["tabs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("name");
+    let out = set_name(&d, &tab("tb-test"), "unit").unwrap();
+    only_changed(&d, &out, "/spaces/1/tabs/0/name", Some(json!("unit")));
+}
+
+// ---- nothing to write ----
+
+#[test]
+fn a_missing_target_writes_nothing() {
+    let d = doc();
+    for target in [
+        space("sp-gone"),
+        tab("tb-gone"),
+        pane("p-gone"),
+        // Kinds are not mixed up: a tab id is not a space, a space id not a tab.
+        space("tb-main"),
+        tab("sp-web"),
+        // A container is not a pane, a tab is not a pane.
+        pane("n-row"),
+        pane("tb-main"),
+        space(""),
+        tab(""),
+        pane(""),
+    ] {
+        assert_eq!(set_name(&d, &target, "x"), None, "{target:?}");
+    }
+}
+
+#[test]
+fn a_document_of_another_shape_writes_nothing() {
+    for d in [
+        Value::Null,
+        json!("text"),
+        json!([]),
+        json!({}),
+        json!({"spaces": 3}),
+    ] {
+        for target in [space("sp-web"), tab("tb-main"), pane("p-1")] {
+            assert_eq!(set_name(&d, &target, "x"), None, "{d} {target:?}");
+        }
+    }
+    // Tabs that are not a list hold no tab or pane; the space itself reads.
+    let d = json!({"spaces": [{"id": "sp-web", "tabs": 3}]});
+    for target in [tab("tb-main"), pane("p-1")] {
+        assert_eq!(set_name(&d, &target, "x"), None, "{target:?}");
+    }
+    let out = set_name(&d, &space("sp-web"), "x").unwrap();
+    only_changed(&d, &out, "/spaces/0/name", Some(json!("x")));
+}
+
+#[test]
+fn an_id_held_twice_is_not_a_target() {
+    // Two tabs (or panes, or spaces) share an id: the phone cannot tell which
+    // one it showed, so neither is written; nor is the id the reading made up
+    // for the second ("tb-x#2").
+    let block = |id: &str, t: &str| json!({"id": id, "type": "block", "content": {"terminal": t}});
+    let d = json!({"spaces": [
+        {"id": "sp-x", "name": "a", "tabs": [
+            {"id": "tb-x", "name": "one", "root": block("p-x", "t1")},
+            {"id": "tb-x", "name": "two", "root": block("p-x", "t2")},
+            {"name": "no id", "root": block("p-y", "t3")}
+        ]},
+        {"id": "sp-x", "name": "b", "tabs": []}
+    ]});
+    let read = desk(&d).unwrap();
+    let ids: Vec<_> = read.spaces[0].tabs.iter().map(|t| t.id.clone()).collect();
+    for target in [
+        tab("tb-x"),
+        tab(&ids[1]),
+        tab(&ids[2]),
+        space("sp-x"),
+        space(&read.spaces[1].id),
+        pane("p-x"),
+    ] {
+        assert_eq!(set_name(&d, &target, "x"), None, "{target:?}");
+    }
+    // The pane with an id of its own still can be.
+    assert!(set_name(&d, &pane("p-y"), "x").is_some());
+}
+
+// ---- the pane title read ----
+
+#[test]
+fn a_panes_title_is_read_as_its_name() {
+    // Scenario "A named pane": a block for t1 titled "server", one for t2 without.
+    let d = doc();
+    let read = desk(&d).unwrap();
+    let cells = &read.spaces[0].tabs[0].cells;
+    assert_eq!(cells[0].title.as_deref(), Some("server"));
+    assert_eq!(cells[0].id.as_deref(), Some("p-1"));
+    assert_eq!(cells[1].title, None);
+    assert_eq!(cells[1].id.as_deref(), Some("p-2"));
+    // A title that is not a string is no name.
+    assert_eq!(read.spaces[0].tabs[1].cells[0].title, None);
+    // A block without an id has none.
+    let d = json!({"spaces": [{"id": "s", "tabs": [{"root": {"content": {"terminal": "t1"}, "title": "x"}}]}]});
+    let cell = &desk(&d).unwrap().spaces[0].tabs[0].cells[0];
+    assert_eq!(cell.id, None);
+    assert_eq!(cell.title.as_deref(), Some("x"));
+}
+
+#[test]
+fn a_tab_and_a_space_keep_the_name_they_were_given() {
+    let read = desk(&doc()).unwrap();
+    assert_eq!(read.spaces[0].own_name, "website");
+    assert_eq!(read.spaces[1].own_name, "");
+    assert_eq!(read.spaces[1].name, "api");
+    assert_eq!(read.spaces[0].tabs[0].own_name, "main");
+    assert_eq!(read.spaces[0].tabs[1].own_name, "");
+    assert_eq!(read.spaces[0].tabs[1].name, "2");
+}
+
+#[test]
+fn pane_titles_name_the_terminals_in_them() {
+    let titles = pane_titles(&desk(&doc()).unwrap());
+    assert_eq!(titles.get("t1").map(String::as_str), Some("server"));
+    assert_eq!(titles.len(), 1, "{titles:?}");
+}
+
+#[test]
+fn a_terminal_in_two_panes_takes_its_first_panes_title() {
+    let block = |id: &str, t: &str, title: Option<&str>| {
+        let mut b = json!({"id": id, "type": "block", "content": {"terminal": t}});
+        if let Some(title) = title {
+            b["title"] = json!(title);
+        }
+        b
+    };
+    let d = json!({"spaces": [{"id": "s", "tabs": [
+        {"id": "a", "root": {"type": "row", "children": [
+            block("p1", "t7", None), block("p2", "t8", Some("first"))]}},
+        {"id": "b", "root": {"type": "row", "children": [
+            block("p3", "workstation/t7", Some("second")), block("p4", "t8", Some("later"))]}}
+    ]}]});
+    let titles = pane_titles(&desk(&d).unwrap());
+    assert_eq!(titles.get("t7"), None);
+    assert_eq!(titles.get("t8").map(String::as_str), Some("first"));
+}

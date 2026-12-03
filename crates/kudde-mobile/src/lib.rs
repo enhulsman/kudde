@@ -329,6 +329,23 @@ impl Hub {
             .block_on(async move { core.start_terminal(&machine, place, agent).await })
     }
 
+    /// Renames a space, tab or pane in `machine`'s desk layout to `name`
+    /// (rename-from-phone): "" removes a pane's name, gives a tab its number
+    /// and a space its folder. Blocks until the machine answers, retries a
+    /// write the desk overtook up to three tries in all: call it off the main
+    /// thread.
+    pub fn rename(
+        &self,
+        machine: String,
+        target: hub::rename::RenameTarget,
+        name: String,
+    ) -> hub::rename::RenameOutcome {
+        let core = self.core.clone();
+        self.core
+            .runtime()
+            .block_on(async move { core.rename(&machine, target, name).await })
+    }
+
     /// The chat of the terminal `address` on `machine`: the one held when it
     /// was viewed lately (its rows and where reading stopped), else a new
     /// one. Poll it off the main thread; call `leave` when it goes off

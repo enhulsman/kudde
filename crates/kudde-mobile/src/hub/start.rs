@@ -194,7 +194,9 @@ pub(super) async fn read_layout_with(
             let spaces = layout::spaces(&got["value"]);
             let version = got["version"].as_u64().unwrap_or(0);
             let read = parse(&got["value"]);
-            (spaces, Some((version, read)))
+            // The pane names follow the layout read (rename-from-phone D3).
+            let titles = read.as_ref().map(layout::pane_titles).unwrap_or_default();
+            (spaces, Some((version, read, titles)))
         }
         Err(CallError::Lost) => return,
         Err(e) => {
@@ -208,12 +210,13 @@ pub(super) async fn read_layout_with(
         };
         // The start sheet retains its existing behavior even for a late read.
         live.places.spaces = Some(spaces);
-        if let Some((version, read)) = read
+        if let Some((version, read, titles)) = read
             && st
                 .desks
                 .get(&name)
                 .is_none_or(|held| version >= held.version)
         {
+            st.tracker.set_pane_titles(&name, titles);
             st.desks.insert(
                 name,
                 super::desk::HeldDesk::new(version, read, &live.terminals),

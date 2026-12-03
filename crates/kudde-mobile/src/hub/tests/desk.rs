@@ -12,7 +12,7 @@ fn doc(name: &str) -> Value {
 fn shell(address: &str) -> Value {
     json!({"address":address,"state":"live","reported":false,"status":null})
 }
-async fn read(core: &mut Core) -> Value {
+pub(super) async fn read(core: &mut Core) -> Value {
     loop {
         let req = core.request().await;
         assert_ne!(req["method"], "doc.set");
@@ -26,17 +26,17 @@ async fn read(core: &mut Core) -> Value {
         }
     }
 }
-async fn answer(core: &mut Core, req: &Value, value: Value, version: u64) {
+pub(super) async fn answer(core: &mut Core, req: &Value, value: Value, version: u64) {
     core.reply(req, json!({"value":value,"version":version}))
         .await;
 }
-async fn ready(r: &mut Rig, core: &mut Core, value: Value) -> HubSnapshot {
+pub(super) async fn ready(r: &mut Rig, core: &mut Core, value: Value) -> HubSnapshot {
     let req = read(core).await;
     answer(core, &req, value, 1).await;
     r.until("desk answered", |s| view(s, WS).desk.is_some())
         .await
 }
-async fn connect(r: &mut Rig, terminals: Vec<Value>) -> Core {
+pub(super) async fn connect(r: &mut Rig, terminals: Vec<Value>) -> Core {
     r.add_trusted(WS, WS_KEY);
     r.hub.resume();
     let mut core = r.core().await;
@@ -44,7 +44,7 @@ async fn connect(r: &mut Rig, terminals: Vec<Value>) -> Core {
     core.connect("0.1.15", terminals).await;
     core
 }
-fn held(s: &HubSnapshot) -> &DeskView {
+pub(super) fn held(s: &HubSnapshot) -> &DeskView {
     view(s, WS).desk.as_ref().unwrap()
 }
 fn first_name(s: &HubSnapshot) -> &str {
@@ -67,7 +67,7 @@ fn places(s: &HubSnapshot, value: &Value) {
 }
 // A barrier request proves all prior frames have been processed and rejects
 // any doc.set or unexpected doc.get queued after the tested operation.
-async fn barrier(r: &Rig, core: &mut Core) {
+pub(super) async fn barrier(r: &Rig, core: &mut Core) {
     let conn = r.hub.live_conn(WS).unwrap();
     let call = tokio::spawn(async move { conn.client.call("machine.info", json!({})).await });
     loop {
