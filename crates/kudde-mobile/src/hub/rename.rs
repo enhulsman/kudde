@@ -68,13 +68,28 @@ impl HubCore {
             self.note(&format!("{machine}: {what} {LAYOUT_DOC} to rename: {e}"));
             RenameOutcome::Failed
         };
+        // A read that failed withdraws the offer, as a background one does
+        // (D4).
+        let stale = || {
+            self.with(|_, st| {
+                let current = st.live.get(machine).is_some_and(|l| l.epoch == conn.epoch);
+                if let Some(held) = st.desks.get_mut(machine).filter(|_| current) {
+                    held.fresh = false;
+                }
+            });
+        };
         // The document travels as the core's text, so nothing in it is
         // rounded on its way back (D1).
         let get = json!({"name": LAYOUT_DOC}).to_string();
         for _ in 0..TRIES {
             let got = match conn.client.call_text("doc.get", &get).await {
                 Ok(got) => got,
-                Err(e) => return failed("reading", &e),
+                Err(e) => {
+                    if !matches!(e, CallError::Lost) {
+                        stale();
+                    }
+                    return failed("reading", &e);
+                }
             };
             // A write carries the version this read gave, or is not sent (D2).
             let Some(version) = json_text::at(&got, "/version")
@@ -83,6 +98,7 @@ impl HubCore {
                 self.note(&format!(
                     "{machine}: reading {LAYOUT_DOC} to rename: no version"
                 ));
+                stale();
                 return RenameOutcome::Failed;
             };
             let value = json_text::at(&got, "/value").unwrap_or("null");

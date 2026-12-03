@@ -37,3 +37,15 @@ The Codex review of the two #44 commits found six issues; each was checked again
 - [x] F.5 No version, no write: a read without a numeric version wrote with version 0; now Failed before sending. Red: `kudde-mobile` `a_read_without_a_version_writes_nothing`.
 - [x] F.6 Overview chips keyed by tab id: an open long-press menu moved to the tab that took its place. Red: `RenameScreenTest.anOpenOverviewMenuStaysWithItsTab` (the dialog opened for "three").
 - Red counts (3 December): `cargo test -p herdr-proto --test rename` 3 of 20 failed; `cargo test -p kudde-mobile --lib hub::tests::rename` 5 of 15 failed; `./gradlew :app:testDebugUnitTest --tests "dev.kudde.android.ui.rename.*"` 1 of 36 failed.
+
+## Fix round 2 (Codex 271)
+
+The Codex recheck of the fix round found four issues; 2 and 3 are fixed here, 1 and 4 are known limits in design D1 and D4.
+
+- [x] 2a A rename's own read refused, or answered without a version, withdraws the offer until the next good read on the connection, as a failed background read does. Red: `kudde-mobile` `a_rename_read_that_fails_withdraws_the_offer`.
+- [x] 2b A background read without a numeric version (missing, null, a string, a fraction, an object) is browsable but not fresh. Red: `kudde-mobile` `a_read_without_a_numeric_version_is_not_fresh`.
+- [x] 2c A background read that reads as unreadable (`{"spaces":3}`, newer version) keeps the readable desk held and withdraws the offer. Red: `kudde-mobile` `an_unreadable_read_keeps_the_desk_and_withdraws_the_offer`.
+- [x] 3a Removing a member is byte-exact: the member, one comma next to it and the spacing between them; checked as raw text, the member first, in the middle and last, with odd spacing and newlines. Red: `herdr-proto` `json_text::a_removal_keeps_every_other_byte`, `a_member_is_set_added_or_removed_in_place` (its old expectation rewrote spacing), `tests/rename.rs` `clearing_a_pane_name_keeps_every_other_byte`.
+- [x] 3b A key held twice is set and removed at every place, as raw text. Red: `herdr-proto` `json_text::a_key_held_twice_is_set_and_removed_everywhere` (setting already did; removal rewrote spacing).
+- Red counts (3 December): `cargo test -p herdr-proto --lib` 3 of 31 failed; `cargo test -p herdr-proto --test rename` 1 of 21 failed; `cargo test -p kudde-mobile --lib hub::tests::rename` 3 of 18 failed.
+- Green (3 December): `cargo test -p herdr-proto` 202 passed; `-p kudde-mobile` 301 passed, with `--features vt` 364; clippy `-D warnings` with and without `kudde-mobile/vt` clean; fmt clean.

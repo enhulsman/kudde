@@ -489,3 +489,29 @@ fn the_text_edit_agrees_with_the_value_edit() {
         }
     }
 }
+
+#[test]
+fn clearing_a_pane_name_keeps_every_other_byte() {
+    // Codex 271 finding 3: compared as text, never reparsed.
+    let text = r#"{"spaces":[{"id":"s", "name":"a","tabs":[{"id":"t","name":"b",
+  "root":{ "id":"p",   "type":"block", "content":{}, "title":"x" }}]}]}"#;
+    let out = set_name_text(text, &pane("p"), "").unwrap();
+    assert_eq!(out, text.replace(r#", "title":"x""#, ""));
+    // Pretty, the title between two fields: its line is emptied, no other.
+    let pretty = serde_json::to_string_pretty(&doc()).unwrap();
+    assert!(pretty.contains(r#""title": "server","#), "{pretty}");
+    let out = set_name_text(&pretty, &pane("p-1"), "").unwrap();
+    assert_eq!(out, pretty.replacen(r#""title": "server","#, "", 1));
+    // A title held twice: both copies go.
+    let twice = r#"{"spaces":[{"id":"s","tabs":[{"id":"t","root":
+  {"id":"p", "title":"shadow" ,"type":"block","content":{},"title":"live"}}]}]}"#;
+    let out = set_name_text(twice, &pane("p"), "").unwrap();
+    assert_eq!(
+        out,
+        twice
+            .replace(r#""title":"shadow" ,"#, "")
+            .replace(r#","title":"live""#, "")
+    );
+    let out = set_name_text(twice, &pane("p"), "logs").unwrap();
+    assert_eq!(out, twice.replace("shadow", "logs").replace("live", "logs"));
+}

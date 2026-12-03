@@ -32,6 +32,17 @@ scanner and keeps every rename possible, and over serde_json's
 `arbitrary_precision` because features unify across the workspace and would
 change number handling in every crate.
 
+Removing a member (an empty pane name) is byte-exact too: the member goes
+with one comma next to it and the spacing between the two, and every other
+byte, the spacing between untouched members included, stays. A key held
+twice is set or removed at every place, so a shadowed copy can never come
+back as the name.
+
+Known limit (Codex 271, finding 1): a node of an unknown type that carries
+`content.terminal` itself is read as that terminal's place, so a block among
+its children is not visited. That block gets no Rename offer, and the outer
+node's `title` can name the terminal's agent and its alert.
+
 ### D2. Conflict
 
 On `conflict`: read again, find the target by id again, apply the same
@@ -53,7 +64,17 @@ cleanly (known node types for the target); a terminal in no pane gets no
 pane rename. The layout held from an earlier read stays for browsing, but
 Rename is offered only while it came from a good read on the connection there
 is now: a reconnect, or a read refused or failed, withdraws the offer until
-the next good read.
+the next good read. That covers every read: a rename's own read refused or
+without a version, a background read without a numeric version (browsable,
+not fresh), and one that reads as unreadable, which also leaves a readable
+held desk in place.
+
+Known limit (Codex 271, finding 4): reads are ordered by version across
+connections. A core whose version went down after a restart (held 9, now 1)
+has its reads ignored: the old desk stays shown and Rename hidden until a
+read reaches the held version. A reconnect does not clear the held version;
+it only withdraws the offer (a changed address for the machine drops the
+held desk).
 
 ## Risks
 

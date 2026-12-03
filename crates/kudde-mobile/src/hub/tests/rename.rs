@@ -401,8 +401,6 @@ fn offered(s: &HubSnapshot) -> (bool, bool, bool) {
 async fn rename_is_offered_only_from_a_read_on_this_connection() {
     // Finding 3: the held layout stays for browsing, but Rename is offered
     // only while it came from a good read on the connection there is now.
-    const ALL: (bool, bool, bool) = (true, true, true);
-    const NONE: (bool, bool, bool) = (false, false, false);
     let mut r = rig("rename-fresh");
     let mut core = desk_up(&mut r, vec![]).await;
     assert_eq!(offered(&r.hub.snapshot()), ALL);
@@ -445,6 +443,100 @@ async fn rename_is_offered_only_from_a_read_on_this_connection() {
     r.until("offered on the new connection", |s| offered(s) == ALL)
         .await;
     barrier(&r, &mut core).await;
+}
+
+const ALL: (bool, bool, bool) = (true, true, true);
+const NONE: (bool, bool, bool) = (false, false, false);
+
+/// A doc event, its read answered with `result`, and every frame handled.
+async fn refresh(r: &Rig, core: &mut Core, seq: u64, result: Value) {
+    core.event(seq, "doc", "", json!({"name": "herdr-app"}))
+        .await;
+    let req = read(core).await;
+    core.reply(&req, result).await;
+    barrier(r, core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rename_read_that_fails_withdraws_the_offer() {
+    // Codex 271 finding 2: the rename's own read counts like a background
+    // one; the held desk stays for browsing (D4).
+    let mut r = rig("rename-read-fails");
+    let mut core = desk_up(&mut r, vec![]).await;
+    assert_eq!(offered(&r.hub.snapshot()), ALL);
+    // Refused.
+    let task = start(&r, tab("tb-2"), "tests");
+    let req = read(&mut core).await;
+    core.refuse(&req, "failed", "cannot read").await;
+    assert_eq!(task.await.unwrap(), RenameOutcome::Failed);
+    barrier(&r, &mut core).await;
+    let s = r.hub.snapshot();
+    assert_eq!(held(&s).spaces[0].name, "website");
+    assert_eq!(offered(&s), NONE);
+    refresh(&r, &mut core, 1, json!({"value": doc(), "version": 2})).await;
+    assert_eq!(offered(&r.hub.snapshot()), ALL);
+    // Answered without a version.
+    let task = start(&r, tab("tb-2"), "tests");
+    let req = read(&mut core).await;
+    core.reply(&req, json!({"value": doc()})).await;
+    assert_eq!(task.await.unwrap(), RenameOutcome::Failed);
+    barrier(&r, &mut core).await;
+    assert_eq!(offered(&r.hub.snapshot()), NONE);
+    refresh(&r, &mut core, 2, json!({"value": doc(), "version": 3})).await;
+    assert_eq!(offered(&r.hub.snapshot()), ALL);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_without_a_numeric_version_is_not_fresh() {
+    // Codex 271 finding 2: browsing may use it, Rename is not offered.
+    let mut r = rig("rename-unversioned");
+    let mut core = connect(&mut r, vec![]).await;
+    let req = read(&mut core).await;
+    core.reply(&req, json!({"value": doc()})).await;
+    let s = r.until("desk shown", |s| view(s, WS).desk.is_some()).await;
+    assert_eq!(held(&s).spaces[0].name, "website");
+    assert_eq!(offered(&s), NONE);
+    barrier(&r, &mut core).await;
+    let mut seq = 1;
+    for (good, version) in [json!(null), json!("9"), json!(2.5), json!({"n": 9})]
+        .into_iter()
+        .enumerate()
+    {
+        refresh(
+            &r,
+            &mut core,
+            seq,
+            json!({"value": doc(), "version": version}),
+        )
+        .await;
+        let s = r.hub.snapshot();
+        assert_eq!(held(&s).spaces[0].name, "website", "{version}");
+        assert_eq!(offered(&s), NONE, "{version}");
+        let result = json!({"value": doc(), "version": good + 2});
+        refresh(&r, &mut core, seq + 1, result).await;
+        assert_eq!(offered(&r.hub.snapshot()), ALL, "after {version}");
+        seq += 2;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_read_keeps_the_desk_and_withdraws_the_offer() {
+    // Codex 271 finding 2: like a refusal, not a new desk.
+    let mut r = rig("rename-unreadable");
+    let mut core = desk_up(&mut r, vec![]).await;
+    refresh(
+        &r,
+        &mut core,
+        1,
+        json!({"value": {"spaces": 3}, "version": 5}),
+    )
+    .await;
+    let s = r.hub.snapshot();
+    assert_eq!(held(&s).note, None);
+    assert_eq!(held(&s).spaces[0].name, "website");
+    assert_eq!(offered(&s), NONE);
+    refresh(&r, &mut core, 2, json!({"value": doc(), "version": 6})).await;
+    assert_eq!(offered(&r.hub.snapshot()), ALL);
 }
 
 #[tokio::test(start_paused = true)]

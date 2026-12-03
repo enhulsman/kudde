@@ -19,9 +19,10 @@ pub fn at<'a>(text: &'a str, pointer: &str) -> Option<&'a str> {
 
 /// `text` with the member `key` of the object at `pointer` set to the JSON
 /// text `value` (every place it is held, when held twice), added after the
-/// object's last member when it has none, or removed when `value` is None.
-/// Every other byte is kept, except the spacing between that object's
-/// members when one is removed. None when there is no object at `pointer`.
+/// object's last member when it has none, or removed (every place) when
+/// `value` is None, each with one comma next to it and the spacing between
+/// the two. Every other byte is kept. None when there is no object at
+/// `pointer`.
 pub fn set_member(text: &str, pointer: &str, key: &str, value: Option<&str>) -> Option<String> {
     let (start, _) = span(text, pointer)?;
     let (members, close) = members(text.as_bytes(), start)?;
@@ -49,16 +50,24 @@ pub fn set_member(text: &str, pointer: &str, key: &str, value: Option<&str>) -> 
         }
         None if held.is_empty() => out.push_str(text),
         None => {
-            let kept: Vec<&str> = members
-                .iter()
-                .filter(|m| m.key(text) != key)
-                .map(|m| &text[m.key.0..m.value.1])
-                .collect();
-            out.push_str(&text[..start]);
-            out.push('{');
-            out.push_str(&kept.join(","));
-            out.push('}');
-            out.push_str(&text[close + 1..]);
+            // A member before the last one kept goes with the comma after
+            // it, any other with the comma before it (none for the first),
+            // so no two take the same comma.
+            let last_kept = members.iter().rposition(|m| m.key(text) != key);
+            let mut from = 0;
+            for (i, m) in members.iter().enumerate() {
+                if m.key(text) != key {
+                    continue;
+                }
+                let (cut, to) = match (last_kept, m.comma) {
+                    (Some(kept), Some(comma)) if i < kept => (m.key.0, comma + 1),
+                    _ if i > 0 => (members[i - 1].comma?, m.value.1),
+                    _ => (m.key.0, m.value.1),
+                };
+                out.push_str(&text[from..cut]);
+                from = to;
+            }
+            out.push_str(&text[from..]);
         }
     }
     Some(out)
@@ -87,10 +96,12 @@ fn span(text: &str, pointer: &str) -> Option<(usize, usize)> {
     Some(at)
 }
 
-/// An object member: where its key and its value are.
+/// An object member: where its key and its value are, and the comma after
+/// it.
 struct Member {
     key: (usize, usize),
     value: (usize, usize),
+    comma: Option<usize>,
 }
 impl Member {
     fn key(&self, text: &str) -> String {
@@ -119,8 +130,9 @@ fn members(b: &[u8], at: usize) -> Option<(Vec<Member>, usize)> {
         }
         i = ws(b, i + 1);
         let value = (i, skip(b, i)?);
-        out.push(Member { key, value });
         i = ws(b, value.1);
+        let comma = (b.get(i) == Some(&b',')).then_some(i);
+        out.push(Member { key, value, comma });
         match b.get(i)? {
             b',' => i = ws(b, i + 1),
             b'}' => return Some((out, i)),
@@ -239,7 +251,7 @@ mod tests {
         let added = set_member(TEXT, "/ab", "f", Some("1")).unwrap();
         assert_eq!(added, TEXT.replace(r#""ab":{}"#, r#""ab":{"f":1}"#));
         let removed = set_member(r#"{"a":1, "t":"x" ,"b":2}"#, "", "t", None).unwrap();
-        assert_eq!(removed, r#"{"a":1,"b":2}"#);
+        assert_eq!(removed, r#"{"a":1, "b":2}"#);
         let removed = set_member(r#"[{"t":1}]"#, "/0", "t", None).unwrap();
         assert_eq!(removed, r#"[{}]"#);
         assert_eq!(
@@ -253,5 +265,50 @@ mod tests {
         // Not an object there: nothing.
         assert_eq!(set_member(TEXT, "/a", "t", Some("1")), None);
         assert_eq!(set_member(TEXT, "/z", "t", Some("1")), None);
+    }
+
+    /// `set_member` removing `t` at the top, checked as text, byte for byte,
+    /// and as JSON.
+    fn cleared(text: &str) -> String {
+        let out = set_member(text, "", "t", None).unwrap();
+        serde_json::from_str::<Value>(&out).unwrap_or_else(|e| panic!("{out:?}: {e}"));
+        out
+    }
+
+    #[test]
+    fn a_removal_keeps_every_other_byte() {
+        // Codex 271 finding 3: the member goes with one comma next to it and
+        // the spacing between the two; nothing else changes.
+        let first = "{\n  \"t\" : \"x\" ,\n\t\"a\":1,   \"b\" : [1, 2]\n}";
+        assert_eq!(cleared(first), "{\n  \n\t\"a\":1,   \"b\" : [1, 2]\n}");
+        let middle = "{ \"a\":1 ,\n  \"t\":\"x\"\n  ,  \"b\":2 }";
+        assert_eq!(cleared(middle), "{ \"a\":1 ,\n    \"b\":2 }");
+        let last = r#"{ "id":"p",   "type":"block", "content":{}, "t":"x" }"#;
+        assert_eq!(
+            cleared(last),
+            r#"{ "id":"p",   "type":"block", "content":{} }"#
+        );
+        let last = "{\n  \"a\": 1,\n  \"t\": \"x\"\n}";
+        assert_eq!(cleared(last), "{\n  \"a\": 1\n}");
+        assert_eq!(cleared("{ \"t\":1 }"), "{  }");
+        // Inside a nested object, the text around it untouched.
+        let nested = r#"[ {"a" :1,  "t":2 } , 3 ]"#;
+        let out = set_member(nested, "/0", "t", None).unwrap();
+        assert_eq!(out, r#"[ {"a" :1 } , 3 ]"#);
+    }
+
+    #[test]
+    fn a_key_held_twice_is_set_and_removed_everywhere() {
+        // Codex 271 finding 3: a shadowed copy must not come back as the name.
+        let twice = "{\"t\":\"shadow\", \"a\":1,\n \"t\" : \"live\" }";
+        let set = set_member(twice, "", "t", Some(r#""new""#)).unwrap();
+        assert_eq!(set, "{\"t\":\"new\", \"a\":1,\n \"t\" : \"new\" }");
+        assert_eq!(cleared(twice), r#"{ "a":1 }"#);
+        assert_eq!(
+            cleared(r#"{"t":1,"a":2,"t":3,"b":4,"t":5}"#),
+            r#"{"a":2,"b":4}"#
+        );
+        assert_eq!(cleared(r#"{ "t":1 , "t":2 }"#), "{   }");
+        assert_eq!(cleared(r#"{"t":1,"t":2}"#), "{}");
     }
 }
