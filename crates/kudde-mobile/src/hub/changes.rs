@@ -6,8 +6,12 @@
 
 use super::{Conn, HubCore};
 use herdr_proto::rpc::{CallError, Client, Stream, StreamItem};
-use kudde_changes::{Exec, Kind, List, Outcome, Reader, Step, diff_call, parse_diff};
+use kudde_changes::{
+    Base, Commit, CommitFiles, Commits, CommitsReader, CommitsStep, Exec, Kind, List, Outcome,
+    Reader, Step, commit_diff_call, commit_files_call, diff_call, parse_commit_files, parse_diff,
+};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -69,12 +73,72 @@ pub enum ChangesDiff {
     },
 }
 
+/// A commit of the branch not on the base (branch-commits).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ChangesCommit {
+    /// The full id, also the key for [`Changes::open_commit`].
+    pub id: String,
+    /// The first seven digits.
+    pub short: String,
+    /// Cut at 200 bytes.
+    pub subject: String,
+    /// Author time, seconds since the epoch.
+    pub time_s: i64,
+    /// Files changed against its first parent.
+    pub files: u64,
+    /// A merge commit: its files are shown against its first parent.
+    pub merge: bool,
+}
+
+/// The section below the uncommitted list.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum ChangesCommits {
+    /// "No main branch found. Looked for the remote's default, main and master."
+    NoBase,
+    /// "Could not find where this branch left <base>".
+    NoMergeBase { base: String },
+    /// "Commits not on <base> (<total>)" over the newest 50; none: "No
+    /// commits beyond <base>". More than listed: "Showing the newest 50
+    /// commits".
+    Listed {
+        base: String,
+        total: u64,
+        commits: Vec<ChangesCommit>,
+    },
+    /// "Could not read the changes", git's first error line.
+    Failed { line: Option<String> },
+}
+
+/// The open commit's files.
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum ChangesCommitFiles {
+    Reading,
+    Listed {
+        entries: Vec<ChangesEntry>,
+        /// "Showing the first 1,000 changed files".
+        capped: bool,
+    },
+    Failed {
+        line: Option<String>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ChangesView {
     pub list: ChangesList,
-    /// The open file's path and diff; None when the list shows.
+    /// The open file's path and diff; None when the list shows. With a
+    /// commit open, the file is that commit's.
     pub open: Option<String>,
     pub diff: Option<ChangesDiff>,
+    /// The branch's commits; None: no section (not read yet, not a
+    /// repository, no commit yet).
+    #[uniffi(default = None)]
+    pub commits: Option<ChangesCommits>,
+    /// The open commit's id and files; None when the list shows.
+    #[uniffi(default = None)]
+    pub commit: Option<String>,
+    #[uniffi(default = None)]
+    pub files: Option<ChangesCommitFiles>,
 }
 
 /// The folder to read: the foreground process's (the folder the title bar
@@ -136,6 +200,45 @@ fn list_of(o: &Option<Outcome<List>>) -> ChangesList {
     }
 }
 
+fn commit_of(c: &Commit) -> ChangesCommit {
+    ChangesCommit {
+        id: c.id.as_str().to_owned(),
+        short: c.id.short().to_owned(),
+        subject: c.subject.clone(),
+        time_s: c.time,
+        files: c.files,
+        merge: c.is_merge(),
+    }
+}
+
+fn commits_of(o: &Option<Outcome<Commits>>) -> Option<ChangesCommits> {
+    match o {
+        None | Some(Outcome::Ok(Commits::Unborn)) => None,
+        Some(Outcome::Ok(Commits::NoBase)) => Some(ChangesCommits::NoBase),
+        Some(Outcome::Ok(Commits::NoMergeBase { base })) => {
+            Some(ChangesCommits::NoMergeBase { base: base.clone() })
+        }
+        Some(Outcome::Ok(Commits::Listed {
+            base,
+            commits,
+            total,
+        })) => Some(ChangesCommits::Listed {
+            base: base.clone(),
+            total: *total,
+            commits: commits.iter().map(commit_of).collect(),
+        }),
+        Some(Outcome::NotARepo) => Some(ChangesCommits::Failed { line: None }),
+        Some(Outcome::Failed(line)) => Some(ChangesCommits::Failed { line: line.clone() }),
+    }
+}
+
+fn files_of(f: &CommitFiles) -> ChangesCommitFiles {
+    ChangesCommitFiles::Listed {
+        entries: f.entries.iter().map(entry_of).collect(),
+        capped: f.capped,
+    }
+}
+
 fn diff_of(o: Outcome<kudde_changes::Diff>) -> ChangesDiff {
     match o {
         Outcome::Ok(d) if d.is_empty() => ChangesDiff::NoLongerChanged,
@@ -180,6 +283,33 @@ struct Held {
     list: Option<Outcome<List>>,
     open: Option<String>,
     diff: Option<ChangesDiff>,
+    /// The section, read with the list.
+    commits: Option<Outcome<Commits>>,
+    /// The open commit's id and what its files show.
+    commit: Option<String>,
+    files: Option<ChangesCommitFiles>,
+    /// Commits whose files were read: they never change (design D4).
+    read: HashMap<String, (Commit, CommitFiles)>,
+}
+
+impl Held {
+    /// The listed commit `id`.
+    fn listed(&self, id: &str) -> Option<&Commit> {
+        match &self.commits {
+            Some(Outcome::Ok(Commits::Listed { commits, .. })) => {
+                commits.iter().find(|c| c.id.as_str() == id)
+            }
+            _ => None,
+        }
+    }
+
+    /// The repository's top, from the last list read.
+    fn top(&self) -> Option<String> {
+        match &self.list {
+            Some(Outcome::Ok(l)) => Some(l.top.clone()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -212,6 +342,9 @@ impl Changes {
             list: list_of(&h.list),
             open: h.open.clone(),
             diff: h.diff.clone(),
+            commits: commits_of(&h.commits),
+            commit: h.commit.clone(),
+            files: h.files.clone(),
         }
     }
 
@@ -276,12 +409,131 @@ impl Changes {
                 }
             }
         };
+        // The section, after the list and only for a repository: its failing
+        // leaves the list as it is.
+        let commits = match &outcome {
+            Outcome::Ok(list) => {
+                let unborn = matches!(list.base, Base::EmptyTree(_));
+                let mut reader = CommitsReader::new(&list.top, unborn);
+                let mut step = reader.start();
+                Some(loop {
+                    if self.has_left() {
+                        return self.view();
+                    }
+                    match step {
+                        CommitsStep::Run(call) => step = reader.feed(run(c, &call).await),
+                        CommitsStep::Done(o) => break o,
+                    }
+                })
+            }
+            _ => None,
+        };
         if self.has_left() {
             return self.view();
         }
-        self.held.lock().unwrap().list = Some(outcome);
-        self.fetch_open(c).await;
+        {
+            let mut h = self.held.lock().unwrap();
+            h.list = Some(outcome);
+            h.commits = commits;
+            // Keep what was read of the commits still listed, and the open one.
+            let keep: Vec<String> = match &h.commits {
+                Some(Outcome::Ok(Commits::Listed { commits, .. })) => {
+                    commits.iter().map(|c| c.id.as_str().to_owned()).collect()
+                }
+                _ => Vec::new(),
+            };
+            let open = h.commit.clone();
+            h.read
+                .retain(|id, _| keep.contains(id) || open.as_deref() == Some(id.as_str()));
+        }
+        if self.held.lock().unwrap().commit.is_some() {
+            self.retry_commit(c).await;
+        } else {
+            self.fetch_open(c).await;
+        }
         self.view()
+    }
+
+    /// With a commit open, reads again only what failed: its files, or the
+    /// open file's diff. What was read never changes (design D4).
+    async fn retry_commit(&self, c: &Client) {
+        let (id, files_failed, diff_failed) = {
+            let h = self.held.lock().unwrap();
+            let Some(id) = h.commit.clone() else { return };
+            (
+                id,
+                !matches!(h.files, Some(ChangesCommitFiles::Listed { .. })),
+                h.open.is_some() && matches!(h.diff, Some(ChangesDiff::Failed { .. }) | None),
+            )
+        };
+        if files_failed {
+            self.fetch_commit(c, &id).await;
+        } else if diff_failed {
+            self.fetch_commit_diff(c).await;
+        }
+    }
+
+    /// Reads the open commit `id`'s files, unless they were read.
+    async fn fetch_commit(&self, c: &Client, id: &str) {
+        let (call, commit) = {
+            let mut h = self.held.lock().unwrap();
+            if let Some((_, f)) = h.read.get(id) {
+                h.files = Some(files_of(f));
+                return;
+            }
+            let (Some(commit), Some(top)) = (h.listed(id).cloned(), h.top()) else {
+                h.files = Some(ChangesCommitFiles::Failed { line: None });
+                return;
+            };
+            (commit_files_call(&top, &commit), commit)
+        };
+        let got = parse_commit_files(run(c, &call).await);
+        let mut h = self.held.lock().unwrap();
+        // The person may have gone back, or to another commit, meanwhile.
+        let here = h.commit.as_deref() == Some(id);
+        match got {
+            Outcome::Ok(f) => {
+                if here {
+                    h.files = Some(files_of(&f));
+                }
+                h.read.insert(id.to_owned(), (commit, f));
+            }
+            Outcome::Failed(line) if here => {
+                h.files = Some(ChangesCommitFiles::Failed { line });
+            }
+            _ if here => h.files = Some(ChangesCommitFiles::Failed { line: None }),
+            _ => {}
+        }
+    }
+
+    /// Fetches the open file's diff in the open commit.
+    async fn fetch_commit_diff(&self, c: &Client) {
+        let call = {
+            let mut h = self.held.lock().unwrap();
+            let (Some(id), Some(path)) = (h.commit.clone(), h.open.clone()) else {
+                return;
+            };
+            let found = h.read.get(&id).and_then(|(commit, f)| {
+                let e = f.entries.iter().find(|e| e.path.display() == path)?;
+                Some((
+                    e.kind,
+                    h.top().and_then(|top| commit_diff_call(&top, commit, e)),
+                ))
+            });
+            match found {
+                Some((kind, Some(call))) => (id, path, kind, call),
+                _ => {
+                    h.diff = Some(ChangesDiff::Failed { line: None });
+                    return;
+                }
+            }
+        };
+        let (id, path, kind, call) = call;
+        let got = parse_diff(kind, run(c, &call).await);
+        let mut h = self.held.lock().unwrap();
+        if h.commit.as_deref() == Some(id.as_str()) && h.open.as_deref() == Some(path.as_str()) {
+            h.diff = Some(diff_of(got));
+        }
     }
 
     /// Fetches the open file's diff, or says it is no longer changed.
@@ -322,11 +574,42 @@ impl Changes {
             h.diff = path.as_ref().map(|_| ChangesDiff::Reading);
             h.open = path;
         }
-        if self.held.lock().unwrap().open.is_some() {
+        let (open, in_commit) = {
+            let h = self.held.lock().unwrap();
+            (h.open.is_some(), h.commit.is_some())
+        };
+        if open {
             match self.core.live_conn(&self.machine) {
+                Some(conn) if in_commit => self.fetch_commit_diff(&conn.client).await,
                 Some(conn) => self.fetch_open(&conn.client).await,
                 None => {
                     self.held.lock().unwrap().diff = Some(ChangesDiff::Failed { line: None });
+                }
+            }
+        }
+        self.view()
+    }
+
+    /// Opens a commit's files (None: back to the list), read once.
+    pub(crate) async fn open_commit_async(&self, id: Option<String>) -> ChangesView {
+        {
+            let mut h = self.held.lock().unwrap();
+            h.open = None;
+            h.diff = None;
+            h.files = id.as_ref().map(|_| ChangesCommitFiles::Reading);
+            h.commit = id.clone();
+        }
+        if let Some(id) = id {
+            let read = self.held.lock().unwrap().read.contains_key(&id);
+            match self.core.live_conn(&self.machine) {
+                _ if read => {
+                    let mut h = self.held.lock().unwrap();
+                    h.files = h.read.get(&id).map(|(_, f)| files_of(f));
+                }
+                Some(conn) => self.fetch_commit(&conn.client, &id).await,
+                None => {
+                    self.held.lock().unwrap().files =
+                        Some(ChangesCommitFiles::Failed { line: None });
                 }
             }
         }
@@ -410,6 +693,13 @@ impl Changes {
     pub fn open(&self, path: Option<String>) -> ChangesView {
         let core = self.core.clone();
         core.runtime().block_on(self.open_async(path))
+    }
+
+    /// Opens a commit's files, or with None goes back to the list. A
+    /// commit's files and diffs are read once. Blocks.
+    pub fn open_commit(&self, id: Option<String>) -> ChangesView {
+        let core = self.core.clone();
+        core.runtime().block_on(self.open_commit_async(id))
     }
 
     /// Waits up to `timeout_ms` for a reason to read again: a status, turn

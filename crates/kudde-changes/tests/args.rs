@@ -346,3 +346,311 @@ fn no_shape_writes_and_paths_follow_the_double_dash() {
         }
     }
 }
+
+// --- branch-commits (#52): the base, the commits, a commit's files and diffs ---
+
+use kudde_changes::commits::{COMMITS_MAX, LOCAL_BASES, REMOTE_HEAD};
+use kudde_changes::{Commit, Oid, RefName};
+
+const ID: &str = "1111111111111111111111111111111111111111";
+const P1: &str = "2222222222222222222222222222222222222222";
+const P2: &str = "3333333333333333333333333333333333333333";
+const ID256: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+
+fn oid(s: &str) -> Oid {
+    Oid::parse(s).expect(s)
+}
+
+fn commit(id: &str, parents: &[&str]) -> Commit {
+    Commit {
+        id: oid(id),
+        parents: parents.iter().map(|p| oid(p)).collect(),
+        time: 1_700_000_000,
+        subject: "subject".into(),
+        files: 1,
+    }
+}
+
+#[test]
+fn an_oid_is_full_lowercase_hex_only() {
+    assert_eq!(oid(ID).as_str(), ID);
+    assert_eq!(oid(ID256).as_str(), ID256);
+    assert_eq!(oid(ID).short(), "1111111");
+    for bad in [
+        "",
+        "HEAD",
+        "-n",
+        "--output=x",
+        &ID[..39],
+        &format!("{ID}0"),
+        &ID.to_uppercase().replace('1', "A"),
+        &format!("{}g", &ID[..39]),
+        &format!("{ID}\n"),
+        &format!("-{}", &ID[..39]),
+    ] {
+        assert_eq!(Oid::parse(bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        oid(ID).empty_tree().as_str(),
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    );
+    assert_eq!(
+        oid(ID256).empty_tree().as_str(),
+        "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+    );
+}
+
+#[test]
+fn a_base_ref_is_a_fixed_local_or_under_origin() {
+    assert_eq!(LOCAL_BASES, ["refs/heads/main", "refs/heads/master"]);
+    assert_eq!(REMOTE_HEAD, "refs/remotes/origin/HEAD");
+    assert_eq!(RefName::local(0).display(), "main");
+    assert_eq!(RefName::local(1).display(), "master");
+    let r = RefName::from_symref(b"refs/remotes/origin/main\n").unwrap();
+    assert_eq!(r.as_str(), "refs/remotes/origin/main");
+    assert_eq!(r.display(), "origin/main");
+    let r = RefName::from_symref(b"refs/remotes/origin/release/2.x\n").unwrap();
+    assert_eq!(r.display(), "origin/release/2.x");
+    for bad in [
+        &b""[..],
+        b"\n",
+        b"refs/heads/main\n",
+        b"refs/remotes/upstream/main\n",
+        b"refs/remotes/origin/\n",
+        b"refs/remotes/origin/HEAD\n",
+        b"-refs/remotes/origin/main\n",
+        b"refs/remotes/origin/ma in\n",
+        b"refs/remotes/origin/main\nrefs/remotes/origin/other\n",
+        b"refs/remotes/origin/ma\0in\n",
+        b"refs/remotes/origin/caf\xe9\n",
+    ] {
+        assert_eq!(RefName::from_symref(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn remote_head_reads_the_symbolic_ref_only() {
+    let c = one(Shape::RemoteHead, TOP);
+    assert_eq!(
+        args(&c),
+        ["symbolic-ref", "--quiet", "--", "refs/remotes/origin/HEAD"]
+    );
+    assert_eq!(c.cwd, TOP);
+    assert_eq!(c.timeout_s, 20);
+}
+
+#[test]
+fn verify_names_a_commit() {
+    for (r, want) in [
+        (RefName::local(0), "refs/heads/main^{commit}"),
+        (RefName::local(1), "refs/heads/master^{commit}"),
+        (
+            RefName::from_symref(b"refs/remotes/origin/trunk\n").unwrap(),
+            "refs/remotes/origin/trunk^{commit}",
+        ),
+    ] {
+        let c = one(Shape::Verify(&r), TOP);
+        assert_eq!(args(&c), ["rev-parse", "--verify", "--quiet", want, "--"]);
+        assert_eq!(c.timeout_s, 20);
+    }
+}
+
+#[test]
+fn merge_base_count_and_log() {
+    let b = oid(P1);
+    let c = one(Shape::MergeBase(&b), TOP);
+    assert_eq!(args(&c), ["merge-base", P1, "HEAD", "--"]);
+    assert_eq!(c.timeout_s, 30);
+    let range = format!("{P1}..HEAD");
+    let c = one(Shape::Count(&b), TOP);
+    assert_eq!(args(&c), ["rev-list", "--count", range.as_str(), "--"]);
+    assert_eq!(c.timeout_s, 30);
+    let c = one(Shape::Log(&b), TOP);
+    let max = format!("--max-count={}", COMMITS_MAX + 1);
+    assert_eq!(
+        args(&c),
+        [
+            "log",
+            "--no-show-signature",
+            "--no-renames",
+            "--diff-merges=first-parent",
+            "--root",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--shortstat",
+            "--format=%x00%H%x00%P%x00%at%x00%s",
+            max.as_str(),
+            range.as_str(),
+            "--"
+        ]
+    );
+    assert_eq!(c.timeout_s, 30);
+}
+
+#[test]
+fn commit_files_against_the_first_parent_or_the_empty_tree() {
+    let tree_args = |from: &str, to: &str| -> Vec<String> {
+        [
+            "diff-tree",
+            "-r",
+            "--raw",
+            "--numstat",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            from,
+            to,
+            "--",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let plain = commit(ID, &[P1]);
+    let merge = commit(ID, &[P1, P2]);
+    let root = commit(ID, &[]);
+    let root256 = commit(ID256, &[]);
+    for (c, from, to) in [
+        (&plain, P1, ID),
+        (&merge, P1, ID),
+        (&root, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", ID),
+        (
+            &root256,
+            "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+            ID256,
+        ),
+    ] {
+        let call = one(Shape::CommitFiles(c), TOP);
+        assert_eq!(args(&call), tree_args(from, to));
+        assert_eq!(call.timeout_s, 30);
+        assert_eq!(kudde_changes::commit_files_call(TOP, c), call);
+    }
+    assert!(merge.is_merge() && !plain.is_merge() && !root.is_merge());
+}
+
+#[test]
+fn a_commit_diff_puts_the_path_after_the_options() {
+    let c = commit(ID, &[P1, P2]);
+    for name in [
+        &b"src/main.rs"[..],
+        b"HEAD",
+        b"--output=x",
+        b":(glob)*",
+        b"-n",
+    ] {
+        let p = &paths(&[name])[0];
+        let call = one(Shape::CommitDiff(&c, p), TOP);
+        assert_eq!(
+            args(&call),
+            [
+                "diff",
+                P1,
+                ID,
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--submodule=short",
+                "--",
+                std::str::from_utf8(name).unwrap()
+            ]
+        );
+        assert_eq!(call.timeout_s, 30);
+    }
+    let bad = &paths(&[b"caf\xe9.txt"])[0];
+    assert!(build(Shape::CommitDiff(&c, bad), TOP).is_empty());
+}
+
+/// The owner's rule (3 December): the desk only reads. Every shape, old and
+/// new, runs a reading subcommand, holds no word that fetches, pushes,
+/// checks out, resets, collects garbage or writes a ref, and ends its
+/// options with `--`; the one `symbolic-ref` names a single ref, so it can
+/// never set one.
+#[test]
+fn every_shape_only_reads_and_never_fetches() {
+    let ps = paths(&[b"--output=x", b"a.txt"]);
+    let refs: Vec<&Path> = ps.iter().collect();
+    let r = RefName::local(0);
+    let b = oid(P1);
+    let plain = commit(ID, &[P1]);
+    let root = commit(ID, &[]);
+    let shapes = [
+        Shape::Top,
+        Shape::Head,
+        Shape::Status,
+        Shape::Counts(Base::Head),
+        Shape::NewFileCounts(&refs),
+        Shape::Diff(Base::Head, &ps[1]),
+        Shape::NewFile(&ps[1]),
+        Shape::RemoteHead,
+        Shape::Verify(&r),
+        Shape::MergeBase(&b),
+        Shape::Log(&b),
+        Shape::Count(&b),
+        Shape::CommitFiles(&plain),
+        Shape::CommitFiles(&root),
+        Shape::CommitDiff(&plain, &ps[0]),
+    ];
+    const READING: [&str; 9] = [
+        "rev-parse",
+        "status",
+        "diff",
+        "grep",
+        "symbolic-ref",
+        "merge-base",
+        "log",
+        "rev-list",
+        "diff-tree",
+    ];
+    const NEVER: [&str; 22] = [
+        "fetch",
+        "pull",
+        "push",
+        "checkout",
+        "switch",
+        "restore",
+        "reset",
+        "gc",
+        "maintenance",
+        "repack",
+        "prune",
+        "update-ref",
+        "update-index",
+        "commit",
+        "merge",
+        "rebase",
+        "stash",
+        "remote",
+        "--delete",
+        "-d",
+        "--write",
+        "--refresh",
+    ];
+    for s in shapes {
+        let calls = build(s, TOP);
+        assert!(!calls.is_empty(), "{s:?}");
+        for c in calls {
+            let a = args(&c);
+            assert!(READING.contains(&a[0]), "{s:?}: {}", a[0]);
+            let dd = a.iter().position(|x| *x == "--").expect("--");
+            for opt in &a[..dd] {
+                assert!(!NEVER.contains(opt), "{s:?}: {opt}");
+                assert!(!opt.starts_with("--output"), "{s:?}: {opt}");
+                assert!(!opt.starts_with("--write"), "{s:?}: {opt}");
+            }
+            if a[0] == "symbolic-ref" {
+                assert_eq!(a.len(), dd + 2, "reading form: one ref after --");
+                assert!(!a.contains(&"-d") && !a.contains(&"--delete"));
+            }
+            // Never a fetch, pull or push anywhere in the call, paths included
+            // only after `--` (where they are paths, not subcommands).
+            for w in ["fetch", "pull", "push"] {
+                assert!(!a[..dd].contains(&w), "{s:?}: {w}");
+            }
+            let p = c.params();
+            assert_eq!(p["env"]["GIT_OPTIONAL_LOCKS"], "0");
+            assert_eq!(p["env"]["GIT_NO_LAZY_FETCH"], "1");
+            assert!(p["line"].is_null(), "argv only, never a shell line");
+            assert_eq!(&c.argv[1..=PREFIX.len()], PREFIX);
+        }
+    }
+}

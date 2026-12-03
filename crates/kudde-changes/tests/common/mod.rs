@@ -5,7 +5,9 @@
 #![allow(dead_code)]
 
 use kudde_changes::{
-    Diff, Entry, Exec, List, Outcome, Reader, Step, call::ENV, diff_call, parse_diff,
+    Base, Call, Commit, CommitFiles, Commits, CommitsReader, CommitsStep, Diff, Entry, Exec, Kind,
+    List, Outcome, Reader, Step, call::ENV, commit_diff_call, commit_files_call, diff_call,
+    parse_commit_files, parse_diff,
 };
 use std::path::{Path as FsPath, PathBuf};
 use std::process::Command;
@@ -108,6 +110,168 @@ impl Repo {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "-m", msg]);
     }
+
+    /// Everything staged and committed with author time `t`; empty allowed.
+    pub fn commit_at(&self, msg: &str, t: i64) {
+        self.git(&["add", "-A"]);
+        let date = format!("@{t}");
+        self.git(&["commit", "-q", "--allow-empty", "-m", msg, "--date", &date]);
+    }
+
+    /// Runs git with `input` on stdin and asserts it succeeded.
+    pub fn git_stdin(&self, args: &[&str], input: &[u8]) -> String {
+        use std::io::Write;
+        let mut child = isolate(Command::new("git").current_dir(&self.dir))
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.org"])
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// A commit object written as given (a message holding a NUL, bytes
+    /// that are not UTF-8, a signature header), on top of HEAD's tree and
+    /// HEAD, made the branch's tip.
+    pub fn raw_commit(&self, branch: &str, headers: &[u8], message: &[u8]) -> String {
+        let tree = self.git(&["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+        let parent = self.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let mut body = format!(
+            "tree {tree}\nparent {parent}\nauthor Test <test@example.org> 1700000900 +0000\ncommitter Test <test@example.org> 1700000900 +0000\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(headers);
+        body.push(b'\n');
+        body.extend_from_slice(message);
+        let id = self
+            .git_stdin(
+                &[
+                    "hash-object",
+                    "-t",
+                    "commit",
+                    "-w",
+                    "--literally",
+                    "--stdin",
+                ],
+                &body,
+            )
+            .trim()
+            .to_owned();
+        self.git(&["update-ref", &format!("refs/heads/{branch}"), &id]);
+        id
+    }
+
+    /// `n` commits on `branch` (created from HEAD), each adding one file,
+    /// with author and committer times from `t0` up, through fast-import.
+    pub fn many_commits(&self, branch: &str, n: usize, t0: i64) {
+        let head = self.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let mut s = String::new();
+        for i in 1..=n {
+            let t = t0 + i as i64;
+            let msg = format!("commit {i}");
+            s += &format!(
+                "commit refs/heads/{branch}\nauthor Test <test@example.org> {t} +0000\ncommitter Test <test@example.org> {t} +0000\ndata {}\n{msg}\n",
+                msg.len()
+            );
+            if i == 1 {
+                s += &format!("from {head}\n");
+            }
+            let body = format!("{i}\n");
+            s += &format!(
+                "M 644 inline many/{i:04}.txt\ndata {}\n{body}\n",
+                body.len()
+            );
+        }
+        self.git_stdin(&["fast-import", "--quiet"], s.as_bytes());
+    }
+}
+
+/// The section's read after the list's, as the hub runs it, with the calls
+/// it made.
+pub fn commits_with(folder: &FsPath, extra: &[(&str, &str)]) -> (Outcome<Commits>, Vec<Call>) {
+    let l = match read_with(folder, extra) {
+        Outcome::Ok(l) => l,
+        other => panic!("read: {other:?}"),
+    };
+    let mut r = CommitsReader::new(&l.top, matches!(l.base, Base::EmptyTree(_)));
+    let mut step = r.start();
+    let mut calls = Vec::new();
+    loop {
+        match step {
+            CommitsStep::Run(c) => {
+                assert!(calls.len() < 20, "a read that does not end");
+                let got = run_with(&c, extra);
+                calls.push(c);
+                step = r.feed(got);
+            }
+            CommitsStep::Done(o) => return (o, calls),
+        }
+    }
+}
+
+pub fn commits(folder: &FsPath) -> Commits {
+    match commits_with(folder, &[]).0 {
+        Outcome::Ok(c) => c,
+        other => panic!("commits: {other:?}"),
+    }
+}
+
+/// The listed commits, newest first, and their total.
+pub fn listed(folder: &FsPath) -> (String, Vec<Commit>, u64) {
+    match commits(folder) {
+        Commits::Listed {
+            base,
+            commits,
+            total,
+        } => (base, commits, total),
+        other => panic!("not listed: {other:?}"),
+    }
+}
+
+pub fn subjects(cs: &[Commit]) -> Vec<&str> {
+    cs.iter().map(|c| c.subject.as_str()).collect()
+}
+
+pub fn commit_files(top: &str, c: &Commit) -> CommitFiles {
+    match parse_commit_files(run(&commit_files_call(top, c))) {
+        Outcome::Ok(f) => f,
+        other => panic!("files of {}: {other:?}", c.subject),
+    }
+}
+
+pub fn commit_entry<'a>(f: &'a CommitFiles, path: &str) -> &'a Entry {
+    f.entries
+        .iter()
+        .find(|e| e.path.as_bytes() == path.as_bytes())
+        .unwrap_or_else(|| panic!("{path} not in the commit"))
+}
+
+pub fn commit_diff(top: &str, c: &Commit, f: &CommitFiles, path: &str) -> Diff {
+    let e = commit_entry(f, path);
+    let call = commit_diff_call(top, c, e).expect("a diff call");
+    match parse_diff(e.kind, run(&call)) {
+        Outcome::Ok(d) => d,
+        other => panic!("diff {path}: {other:?}"),
+    }
+}
+
+/// A file of a commit: its path, kind and line counts.
+pub type FileRow = (String, Kind, Option<(u64, u64)>);
+
+pub fn kinds(f: &CommitFiles) -> Vec<FileRow> {
+    f.entries
+        .iter()
+        .map(|e| (e.path.display(), e.kind, e.counts))
+        .collect()
 }
 
 /// Runs a call as herdr-core's `machine.exec` would: argv as given, the

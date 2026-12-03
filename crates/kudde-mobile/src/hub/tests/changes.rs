@@ -4,11 +4,12 @@
 
 use super::*;
 use crate::hub::changes::{
-    Changes, ChangesDiff, ChangesEntry, ChangesList, ChangesView, exec_of, folder_of, wants_read,
+    Changes, ChangesCommit, ChangesCommitFiles, ChangesCommits, ChangesDiff, ChangesEntry,
+    ChangesList, ChangesView, exec_of, folder_of, wants_read,
 };
 use base64::Engine;
 use herdr_proto::rpc::CallError;
-use kudde_changes::{Base, Shape, build};
+use kudde_changes::{Base, Commit, Oid, RefName, Shape, build};
 use std::sync::Arc;
 
 const ADDR: &str = "t1";
@@ -65,12 +66,113 @@ impl Core {
             assert_eq!(req["params"]["argv"][11], "grep", "{req}");
             self.reply(&req, exec_out(out, 0)).await;
         }
+        self.serves_no_base().await;
+    }
+
+    /// The section's read in a repository with no base: no origin/HEAD, no
+    /// main, no master.
+    async fn serves_no_base(&mut self) {
+        self.exec(Shape::RemoteHead, TOP, b"", 1).await;
+        self.exec(Shape::Verify(&RefName::local(0)), TOP, b"", 1)
+            .await;
+        self.exec(Shape::Verify(&RefName::local(1)), TOP, b"", 1)
+            .await;
+    }
+
+    /// The section's read up to the log: origin/HEAD at origin/main.
+    async fn serves_base(&mut self) {
+        let origin = RefName::from_symref(b"refs/remotes/origin/main\n").unwrap();
+        self.exec(Shape::RemoteHead, TOP, b"refs/remotes/origin/main\n", 0)
+            .await;
+        let id = format!("{BASE}\n");
+        self.exec(Shape::Verify(&origin), TOP, id.as_bytes(), 0)
+            .await;
+        self.exec(Shape::MergeBase(&base()), TOP, id.as_bytes(), 0)
+            .await;
+    }
+
+    /// A whole read of a clean repository whose branch holds `log`.
+    async fn serves_read_with_log(&mut self, log: &[u8]) {
+        let req = self.expect("terminal.get").await;
+        self.reply(&req, terminal(TOP)).await;
+        self.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
+            .await;
+        self.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+        self.exec(Shape::Status, TOP, b"", 0).await;
+        self.serves_base().await;
+        self.exec(Shape::Log(&base()), TOP, log, 0).await;
     }
 
     /// No request arrives within 10 s (under the hub's 45 s dead-link limit).
     async fn quiet(&mut self) {
         let got = tokio::time::timeout(Duration::from_secs(10), self.request()).await;
         assert!(got.is_err(), "unexpected request: {:?}", got.unwrap());
+    }
+}
+
+const BASE: &str = "5555555555555555555555555555555555555555";
+
+fn base() -> Oid {
+    Oid::parse(BASE).unwrap()
+}
+
+/// A commit as the log prints it and as the hub reads it.
+struct Fixture {
+    id: String,
+    parents: Vec<String>,
+    time: i64,
+    subject: &'static str,
+    files: u64,
+}
+
+fn fixture(c: char, parents: &[char], time: i64, subject: &'static str, files: u64) -> Fixture {
+    Fixture {
+        id: c.to_string().repeat(40),
+        parents: parents.iter().map(|p| p.to_string().repeat(40)).collect(),
+        time,
+        subject,
+        files,
+    }
+}
+
+fn log_of(cs: &[Fixture]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for c in cs {
+        out.extend_from_slice(
+            format!(
+                "\0{}\0{}\0{}\0{}\n",
+                c.id,
+                c.parents.join(" "),
+                c.time,
+                c.subject
+            )
+            .as_bytes(),
+        );
+        if c.files > 0 {
+            out.extend_from_slice(format!("\n {} files changed\n", c.files).as_bytes());
+        }
+    }
+    out
+}
+
+fn shown(c: &Fixture) -> ChangesCommit {
+    ChangesCommit {
+        id: c.id.clone(),
+        short: c.id[..7].to_owned(),
+        subject: c.subject.to_owned(),
+        time_s: c.time,
+        files: c.files,
+        merge: c.parents.len() > 1,
+    }
+}
+
+fn commit_of(c: &Fixture) -> Commit {
+    Commit {
+        id: Oid::parse(&c.id).unwrap(),
+        parents: c.parents.iter().map(|p| Oid::parse(p).unwrap()).collect(),
+        time: c.time,
+        subject: c.subject.to_owned(),
+        files: c.files,
     }
 }
 
@@ -190,6 +292,9 @@ async fn opening_reads_the_list() {
             },
             open: None,
             diff: None,
+            commits: Some(ChangesCommits::NoBase),
+            commit: None,
+            files: None,
         }
     );
     core.quiet().await;
@@ -206,7 +311,11 @@ async fn no_git_on_the_desk_is_not_a_repository() {
     core.reply(&req, terminal(TOP)).await;
     let req = core.expect("machine.exec").await;
     core.refuse(&req, "spawn_failed", "spawn_failed").await;
-    assert_eq!(read.await.unwrap().list, ChangesList::NotARepo);
+    let v = read.await.unwrap();
+    assert_eq!(v.list, ChangesList::NotARepo);
+    // branch-commits: no section, and no call for it.
+    assert_eq!(v.commits, None);
+    core.quiet().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -264,6 +373,7 @@ async fn status_and_turn_events_ask_for_one_read() {
         .await;
     core.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
     core.exec(Shape::Status, TOP, b"", 0).await;
+    core.serves_no_base().await;
     read.await.unwrap();
     assert!(ch.wait_change_async(10_000).await);
     assert!(
@@ -358,6 +468,7 @@ async fn a_tracked_file_diffs_against_head() {
         0,
     )
     .await;
+    core.serves_no_base().await;
     let v = read.await.unwrap();
     assert_eq!(
         v.list,
@@ -516,4 +627,345 @@ async fn leaving_during_a_read_stops_its_calls() {
             capped: false
         }
     );
+}
+
+// --- branch-commits (#52) task 2.2: the section read on the existing
+// triggers, a commit's files and diffs read once ---
+
+fn three() -> Vec<Fixture> {
+    vec![
+        fixture('c', &['b', 'd'], 1_700_000_300, "Merge topic", 2),
+        fixture('b', &['a'], 1_700_000_200, "Style the nav", 2),
+        fixture('a', &['5'], 1_700_000_100, "Add the nav", 1),
+    ]
+}
+
+// Scenario: An agent that commits as it goes; the section is read with the
+// list, and again on the list's triggers.
+#[tokio::test(start_paused = true)]
+async fn the_section_is_read_with_the_list() {
+    let mut r = rig("ch-commits");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let cs = three();
+    core.serves_read_with_log(&log_of(&cs)).await;
+    let v = read.await.unwrap();
+    assert_eq!(
+        v.list,
+        ChangesList::Listed {
+            entries: vec![],
+            capped: false
+        }
+    );
+    assert_eq!(
+        v.commits,
+        Some(ChangesCommits::Listed {
+            base: "origin/main".into(),
+            total: 3,
+            commits: cs.iter().map(shown).collect(),
+        })
+    );
+    assert!(v.commits.as_ref().is_some_and(|c| matches!(c,
+        ChangesCommits::Listed { commits, .. } if commits[0].merge && !commits[1].merge)));
+    assert_eq!((v.commit, v.files), (None, None));
+    core.quiet().await;
+
+    // A turn: the list and the section are read again.
+    core.term_event("turn").await;
+    assert!(ch.wait_change_async(10_000).await);
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    let mut more = vec![fixture('e', &['c'], 1_700_000_400, "Document the nav", 1)];
+    more.extend(three());
+    core.serves_read_with_log(&log_of(&more)).await;
+    let v = read.await.unwrap();
+    let Some(ChangesCommits::Listed { total, commits, .. }) = v.commits else {
+        panic!("{v:?}")
+    };
+    assert_eq!((total, commits.len()), (4, 4));
+    core.quiet().await;
+}
+
+// Scenario: Many commits: 51 in the log asks for the count.
+#[tokio::test(start_paused = true)]
+async fn more_than_fifty_are_counted() {
+    let mut r = rig("ch-commits-many");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let cs: Vec<Fixture> = (0..51)
+        .map(|i| Fixture {
+            id: format!("{:040x}", i + 1),
+            parents: vec![format!("{:040x}", i + 2)],
+            time: 1_700_000_000 - i as i64,
+            subject: "work",
+            files: 1,
+        })
+        .collect();
+    core.serves_read_with_log(&log_of(&cs)).await;
+    core.exec(Shape::Count(&base()), TOP, b"300\n", 0).await;
+    let v = read.await.unwrap();
+    let Some(ChangesCommits::Listed { total, commits, .. }) = v.commits else {
+        panic!("{v:?}")
+    };
+    assert_eq!((total, commits.len()), (300, 50));
+    assert_eq!(commits[0].id, format!("{:040x}", 1));
+    core.quiet().await;
+}
+
+// Scenario: Shallow clone, and a section that fails: the list is unaffected.
+#[tokio::test(start_paused = true)]
+async fn the_section_failing_leaves_the_list() {
+    let mut r = rig("ch-commits-fail");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let req = core.expect("terminal.get").await;
+    core.reply(&req, terminal(TOP)).await;
+    core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
+        .await;
+    core.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+    core.exec(Shape::Status, TOP, b"?? notes.md\0", 0).await;
+    let req = core.expect("machine.exec").await;
+    core.reply(&req, exec_out(b"notes.md\x002\n", 0)).await;
+    let origin = RefName::from_symref(b"refs/remotes/origin/main\n").unwrap();
+    core.exec(Shape::RemoteHead, TOP, b"refs/remotes/origin/main\n", 0)
+        .await;
+    core.exec(
+        Shape::Verify(&origin),
+        TOP,
+        format!("{BASE}\n").as_bytes(),
+        0,
+    )
+    .await;
+    // Shallow: no merge base.
+    core.exec(Shape::MergeBase(&base()), TOP, b"", 1).await;
+    let v = read.await.unwrap();
+    assert_eq!(
+        v.commits,
+        Some(ChangesCommits::NoMergeBase {
+            base: "origin/main".into()
+        })
+    );
+    assert_eq!(
+        v.list,
+        ChangesList::Listed {
+            entries: vec![new_file("notes.md", 2)],
+            capped: false
+        }
+    );
+
+    // The log refused: the section fails with git's line, the list stays.
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    let req = core.expect("terminal.get").await;
+    core.reply(&req, terminal(TOP)).await;
+    core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
+        .await;
+    core.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+    core.exec(Shape::Status, TOP, b"", 0).await;
+    core.serves_base().await;
+    let req = core.expect("machine.exec").await;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    core.reply(
+        &req,
+        json!({"stdout": "", "stderr": b64.encode("fatal: bad object\n"),
+               "code": 128, "timed_out": false, "truncated": false}),
+    )
+    .await;
+    let v = read.await.unwrap();
+    assert_eq!(
+        v.commits,
+        Some(ChangesCommits::Failed {
+            line: Some("fatal: bad object".into())
+        })
+    );
+    assert_eq!(
+        v.list,
+        ChangesList::Listed {
+            entries: vec![],
+            capped: false
+        }
+    );
+    core.quiet().await;
+}
+
+/// Scenario: A commit's diff. A commit's files and diffs never change: each
+/// is read once, never again on a refresh (design D4).
+#[tokio::test(start_paused = true)]
+async fn a_commits_files_and_diffs_are_read_once() {
+    let mut r = rig("ch-commit-open");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let cs = three();
+    core.serves_read_with_log(&log_of(&cs)).await;
+    read.await.unwrap();
+
+    // The merge commit opens against its first parent.
+    let merge = commit_of(&cs[0]);
+    let c = ch.clone();
+    let id = cs[0].id.clone();
+    let open = spawn(async move { c.open_commit_async(Some(id)).await });
+    core.exec(
+        Shape::CommitFiles(&merge),
+        TOP,
+        b":100644 100644 aaa bbb M\0src/a.ts\0:000000 100644 000 ccc A\0src/b.ts\x002\t1\tsrc/a.ts\x004\t0\tsrc/b.ts\0",
+        0,
+    )
+    .await;
+    let v = open.await.unwrap();
+    assert_eq!(v.commit.as_deref(), Some(cs[0].id.as_str()));
+    assert_eq!((v.open.clone(), v.diff.clone()), (None, None));
+    let files = ChangesCommitFiles::Listed {
+        entries: vec![
+            ChangesEntry {
+                path: "src/a.ts".into(),
+                kind: "changed".into(),
+                added: Some(2),
+                removed: Some(1),
+                opens: true,
+            },
+            ChangesEntry {
+                path: "src/b.ts".into(),
+                kind: "added".into(),
+                added: Some(4),
+                removed: Some(0),
+                opens: true,
+            },
+        ],
+        capped: false,
+    };
+    assert_eq!(v.files, Some(files.clone()));
+    // The list and the section are kept under it.
+    assert!(matches!(v.commits, Some(ChangesCommits::Listed { .. })));
+
+    // A refresh reads the list and the section, not the commit's files.
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.serves_read_with_log(&log_of(&cs)).await;
+    let v = read.await.unwrap();
+    assert_eq!(v.files, Some(files.clone()));
+    core.quiet().await;
+
+    // A file in the commit opens its diff in that commit.
+    let path = kudde_changes::parse_status(b" M src/a.ts\0").remove(0).path;
+    let c = ch.clone();
+    let open = spawn(async move { c.open_async(Some("src/a.ts".into())).await });
+    let diff = b"diff --git a/src/a.ts b/src/a.ts\nindex aaa..bbb 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1,2 @@\n-old\n+new\n+more\n";
+    core.exec(Shape::CommitDiff(&merge, &path), TOP, diff, 0)
+        .await;
+    let v = open.await.unwrap();
+    assert_eq!(v.open.as_deref(), Some("src/a.ts"));
+    let Some(ChangesDiff::Lines { lines, headers, .. }) = v.diff.clone() else {
+        panic!("{v:?}")
+    };
+    assert_eq!((lines.len(), headers), (8, 4));
+
+    // A refresh does not fetch it again.
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.serves_read_with_log(&log_of(&cs)).await;
+    let again = read.await.unwrap();
+    assert_eq!(again.diff, v.diff);
+    core.quiet().await;
+
+    // Back: the commit's files, then the list; no call.
+    let v = ch.open_async(None).await;
+    assert_eq!((v.open, v.diff), (None, None));
+    assert_eq!(v.commit.as_deref(), Some(cs[0].id.as_str()));
+    let v = ch.open_commit_async(None).await;
+    assert_eq!((v.commit, v.files), (None, None));
+    // Opened again: from what was read.
+    let v = ch.open_commit_async(Some(cs[0].id.clone())).await;
+    assert_eq!(v.files, Some(files));
+    core.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_commit_read_is_read_again_on_retry() {
+    let mut r = rig("ch-commit-retry");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let cs = three();
+    core.serves_read_with_log(&log_of(&cs)).await;
+    read.await.unwrap();
+
+    let plain = commit_of(&cs[1]);
+    let c = ch.clone();
+    let id = cs[1].id.clone();
+    let open = spawn(async move { c.open_commit_async(Some(id)).await });
+    let req = core.expect("machine.exec").await;
+    assert_eq!(
+        req["params"],
+        build(Shape::CommitFiles(&plain), TOP).remove(0).params()
+    );
+    let b64 = base64::engine::general_purpose::STANDARD;
+    core.reply(
+        &req,
+        json!({"stdout": "", "stderr": b64.encode("fatal: unable to read tree\n"),
+               "code": 128, "timed_out": false, "truncated": false}),
+    )
+    .await;
+    assert_eq!(
+        open.await.unwrap().files,
+        Some(ChangesCommitFiles::Failed {
+            line: Some("fatal: unable to read tree".into())
+        })
+    );
+    // Retry reads again, the commit's files included.
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.serves_read_with_log(&log_of(&cs)).await;
+    core.exec(
+        Shape::CommitFiles(&plain),
+        TOP,
+        b":100644 100644 aaa bbb M\0src/a.ts\x001\t1\tsrc/a.ts\0",
+        0,
+    )
+    .await;
+    let v = read.await.unwrap();
+    assert!(
+        matches!(v.files, Some(ChangesCommitFiles::Listed { .. })),
+        "{v:?}"
+    );
+    core.quiet().await;
+
+    // A commit no longer listed does not open: no call.
+    let v = ch.open_commit_async(Some("9".repeat(40))).await;
+    assert_eq!(v.files, Some(ChangesCommitFiles::Failed { line: None }));
+    core.quiet().await;
+}
+
+/// Leaving during the section's read stops its calls, as for the list's.
+#[tokio::test(start_paused = true)]
+async fn leaving_during_the_sections_read_stops_its_calls() {
+    let mut r = rig("ch-commits-leave");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let req = core.expect("terminal.get").await;
+    core.reply(&req, terminal(TOP)).await;
+    core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
+        .await;
+    core.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+    core.exec(Shape::Status, TOP, b"", 0).await;
+    let remote = core.expect("machine.exec").await;
+    let c = ch.clone();
+    let leave = spawn(async move { c.leave_async().await });
+    while !ch.has_left() {
+        tokio::task::yield_now().await;
+    }
+    core.reply(&remote, exec_out(b"", 1)).await;
+    read.await.unwrap();
+    leave.await.unwrap();
+    core.quiet().await;
 }

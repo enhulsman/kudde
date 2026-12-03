@@ -1,6 +1,7 @@
 //! The fixed argument lists (design D2). [`build`] is the only way to make a
 //! [`Call`]; it takes a [`Shape`] and paths that came from the status output.
 
+use crate::commits::{Commit, Oid, RefName};
 use crate::{Base, Path};
 use serde_json::{Map, Value, json};
 
@@ -48,6 +49,20 @@ pub enum Shape<'a> {
     Diff(Base, &'a Path),
     /// An untracked file as all added.
     NewFile(&'a Path),
+    /// What `origin/HEAD` points at (branch-commits D1).
+    RemoteHead,
+    /// The commit a base ref names, if it exists.
+    Verify(&'a RefName),
+    /// Where HEAD left the base (D2).
+    MergeBase(&'a Oid),
+    /// The newest commits from the base to HEAD, one more than shown (D2).
+    Log(&'a Oid),
+    /// How many commits from the base to HEAD, when more than shown.
+    Count(&'a Oid),
+    /// A commit's files against its first parent (D3).
+    CommitFiles(&'a Commit),
+    /// One file's diff in a commit.
+    CommitDiff(&'a Commit, &'a Path),
 }
 
 /// One `machine.exec` call.
@@ -193,6 +208,81 @@ pub fn build(shape: Shape, cwd: &str) -> Vec<Call> {
                 calls.push(cur);
             }
             calls
+        }
+        Shape::RemoteHead => vec![call(
+            20,
+            &["symbolic-ref", "--quiet", "--", crate::commits::REMOTE_HEAD],
+        )],
+        Shape::Verify(r) => {
+            let rev = format!("{}^{{commit}}", r.as_str());
+            vec![call(20, &["rev-parse", "--verify", "--quiet", &rev, "--"])]
+        }
+        Shape::MergeBase(base) => vec![call(30, &["merge-base", base.as_str(), "HEAD", "--"])],
+        Shape::Log(base) => {
+            let max = format!("--max-count={}", crate::commits::COMMITS_MAX + 1);
+            let range = format!("{}..HEAD", base.as_str());
+            vec![call(
+                30,
+                &[
+                    "log",
+                    "--no-show-signature",
+                    "--no-renames",
+                    "--diff-merges=first-parent",
+                    "--root",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--shortstat",
+                    "--format=%x00%H%x00%P%x00%at%x00%s",
+                    &max,
+                    &range,
+                    "--",
+                ],
+            )]
+        }
+        Shape::Count(base) => {
+            let range = format!("{}..HEAD", base.as_str());
+            vec![call(30, &["rev-list", "--count", &range, "--"])]
+        }
+        Shape::CommitFiles(c) => {
+            let from = c.from();
+            vec![call(
+                30,
+                &[
+                    "diff-tree",
+                    "-r",
+                    "--raw",
+                    "--numstat",
+                    "-z",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    from.as_str(),
+                    c.id.as_str(),
+                    "--",
+                ],
+            )]
+        }
+        Shape::CommitDiff(c, path) => {
+            let from = c.from();
+            file_arg(path)
+                .map(|p| {
+                    call(
+                        30,
+                        &[
+                            "diff",
+                            from.as_str(),
+                            c.id.as_str(),
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--no-color",
+                            "--submodule=short",
+                            "--",
+                            p,
+                        ],
+                    )
+                })
+                .into_iter()
+                .collect()
         }
     }
 }

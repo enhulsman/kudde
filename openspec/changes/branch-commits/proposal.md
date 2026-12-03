@@ -24,7 +24,7 @@ Changes empty. Below "No changes since the last commit" (or below the
 uncommitted files) comes "Commits not on origin/main (3)", and tapping one
 shows its files and their diffs, read-only as everything on that screen.
 
-**New texts, word for word** (`TEXT PENDING` until approved):
+**New texts, word for word** (approved as written on 3 December):
 
 | Where | Text |
 |---|---|
