@@ -62,6 +62,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kudde.android.R
+import dev.kudde.android.ui.terminal.NameWithMark
 import dev.kudde.android.ui.setup.EmptyHome
 import dev.kudde.android.ui.setup.LockNoticeCard
 import dev.kudde.android.ui.setup.UnfinishedHome
@@ -437,7 +438,7 @@ internal fun NeedsYouCard(row: AgentRowUi, clock: State<Long>, onClick: () -> Un
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s12)) {
             ProgramMark(row.icon, size = CardMarkSize)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                BasicText(row.name, style = KuddeType.rowName.copy(color = c.fg), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                NameWithMark(row.name, row.muted, KuddeType.rowName.copy(color = c.fg), c.muted)
                 BasicText(row.lineTwo, style = KuddeType.secondary.copy(color = c.dimText), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             row.asOf?.let { Tag(it) }
@@ -499,11 +500,11 @@ internal fun AgentRow(row: AgentRowUi, clock: State<Long>, spin: Boolean, onClic
     ListRow(onClick, row.label, modifier) {
         ProgramMark(row.icon, size = MarkSize)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            BasicText(
+            NameWithMark(
                 row.name,
-                style = KuddeType.rowName.copy(color = if (row.attention == AgentAttention.IDLE) c.muted else c.fg),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                row.muted,
+                KuddeType.rowName.copy(color = if (row.attention == AgentAttention.IDLE) c.muted else c.fg),
+                c.muted,
             )
             BasicText(row.lineTwo, style = KuddeType.secondary.copy(color = c.dimText), maxLines = 1, overflow = TextOverflow.Ellipsis)
             row.progress?.let { ProgressBar(it) }

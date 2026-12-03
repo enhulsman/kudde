@@ -194,6 +194,10 @@ pub struct AgentRow {
     pub request_kind: Option<String>,
     /// Needs you or error: what the program asks, if it said.
     pub request: Option<String>,
+    /// Muted (mute-session): its terminal's `kudde.mute` label names the
+    /// process in front. A crossed bell after the name; left out of counts.
+    #[uniffi(default = false)]
+    pub muted: bool,
 }
 
 impl From<attention::Row> for AgentRow {
@@ -211,6 +215,7 @@ impl From<attention::Row> for AgentRow {
             program: r.program,
             request_kind: r.request_kind,
             request: r.request,
+            muted: r.muted,
         }
     }
 }
@@ -984,6 +989,60 @@ impl HubCore {
             .ok()?;
         let text = got.get("text")?.as_str()?;
         (!text.trim().is_empty()).then(|| text.to_owned())
+    }
+
+    /// "Mute alerts" and "Unmute alerts" (mute-session design D3): sets the
+    /// terminal's `kudde.mute` label to the process in front, its start read
+    /// through the chat's lookup (the pid alone when that gives none), or
+    /// removes the label.
+    pub(crate) async fn set_muted(
+        self: &Arc<Self>,
+        machine: &str,
+        address: &str,
+        muted: bool,
+    ) -> Result<(), HubError> {
+        use herdr_proto::mute;
+        let listed = self.state.lock().unwrap().list.get(machine).is_some();
+        if !listed {
+            return Err(HubError::NotFound {
+                name: machine.to_owned(),
+            });
+        }
+        let invalid = |detail: String| HubError::Invalid { detail };
+        let Some(conn) = self.live_conn(machine) else {
+            return Err(invalid(format!("{machine} is not connected")));
+        };
+        let params = if muted {
+            let pid = {
+                let st = self.state.lock().unwrap();
+                st.live.get(machine).and_then(|l| {
+                    l.terminals
+                        .iter()
+                        .find(|t| t["address"] == address)
+                        .and_then(mute::foreground_pid)
+                })
+            };
+            let Some(pid) = pid else {
+                return Err(invalid(format!("no process in front in {address}")));
+            };
+            let look = json!({"argv": ["sh", "-c", kudde_chat::locate::SCRIPT, "sh", pid.to_string()], "timeout": 20});
+            let start = conn
+                .client
+                .call_timeout("machine.exec", look, Duration::from_secs(30))
+                .await
+                .ok()
+                .as_ref()
+                .and_then(chat::exec_stdout)
+                .and_then(|out| kudde_chat::locate::parse_probe(&out).proc_start);
+            mute::set_params(address, pid, start)
+        } else {
+            mute::clear_params(address)
+        };
+        conn.client
+            .call("terminal.label", params)
+            .await
+            .map(|_| ())
+            .map_err(|e| invalid(format!("{machine} did not take the label: {e}")))
     }
 
     pub(crate) fn mark_seen(self: &Arc<Self>, machine: &str, address: &str) {

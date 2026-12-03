@@ -48,7 +48,11 @@ import dev.kudde.android.ui.chat.ChatRoute
 import dev.kudde.android.ui.chat.rememberChatVisit
 import dev.kudde.android.ui.spaces.TabOverviewRoute
 import java.util.concurrent.Executor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import dev.kudde.android.push.Muting
 import kotlinx.coroutines.flow.drop
 
 /**
@@ -240,6 +244,14 @@ fun AgentHost(
         )
         val openChanges: () -> Unit = { navigate { keeper.stack.push(AgentScreen.Changes) } }
         val rename = remember(ports) { renameDialogState(ports) }
+        // "Mute alerts" / "Unmute alerts" (mute-session): the desk's label off the main thread;
+        // a mute that took removes the agent's shown alert.
+        val muting = remember(ports) { Muting(ports::setMuted, app.alerts::removeShown) }
+        val onMute: ((Boolean) -> Unit)? = if (ui.muteOffered) {
+            { mute -> app.chatScope.launch { withContext(Dispatchers.IO) { muting.set(key, mute) } } }
+        } else {
+            null
+        }
         val openOverview: () -> Unit = {
             ui.map?.let { map -> navigate { keeper.stack.push(AgentScreen.Overview(map.spaceId, map.tabId)) } }
         }
@@ -290,6 +302,7 @@ fun AgentHost(
                             }
                         }) else null,
                         onChanges = openChanges,
+                        onMute = onMute,
                         onMap = openOverview,
                         hint = app.titleBarHint,
                         renderer = renderer,
@@ -299,7 +312,7 @@ fun AgentHost(
                 }
                 AgentScreen.Chat -> ChatRoute(
                     chat, app, ui.header, actions,
-                    onChanges = openChanges, map = ui.map, onMap = openOverview, hint = app.titleBarHint,
+                    onChanges = openChanges, onMute = onMute, map = ui.map, onMap = openOverview, hint = app.titleBarHint,
                     paneRename = ui.rename, rename = rename,
                 ) {
                     navigate {

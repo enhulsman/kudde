@@ -48,7 +48,7 @@ machine (today's "Mute alerts" in Machines) is too wide.
 
 ## Texts
 
-New texts, for approval (`TEXT PENDING` until approved).
+New texts, approved as written on 3 December.
 
 | Where | Text |
 |---|---|

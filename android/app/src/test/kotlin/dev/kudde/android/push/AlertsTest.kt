@@ -169,6 +169,16 @@ class AlertsTest {
         assertEquals(1, sink.posted.size)
     }
 
+    // mute-session, "An alert already shown": muting the agent removes it.
+    @Test
+    fun muteRemovesThatAgentsShownAlertOnly() {
+        push(alert("blocked"))
+        push(alert("done", terminal = "t4", at = NOW + 1), now = NOW + 1)
+        alerts.removeShown(AgentKey("workstation", "t3"))
+        assertEquals(listOf("agent:workstation/t3"), sink.cancelled.filter { it.startsWith("agent:") })
+        assertEquals(2, sink.posted.size)
+    }
+
     @Test
     fun aCanaryShowsNothingButCountsAsWord() {
         push("""{"v":1,"type":"canary","machine":"workstation","at":${NOW + 7}}""", now = NOW + 7)

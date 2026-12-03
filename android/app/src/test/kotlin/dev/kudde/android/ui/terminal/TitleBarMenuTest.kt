@@ -178,6 +178,62 @@ class TitleBarMenuTest {
         assertEquals(1, changes)
     }
 
+    // mute-session: "Mute alerts" beside Changes, "Unmute alerts" while muted; each is
+    // read as its words and, chosen, closes the menu and asks once for the other state.
+    private val mutes = mutableListOf<Boolean>()
+
+    private fun showAgent(muted: Boolean) {
+        session.attach(view)
+        session.listener.onState(TermState(TermPhase.Watching, 96u, 44u))
+        session.listener.onFrame(SessionFixture.frame(96, 44, wide = true, bottom = false))
+        val hub = if (muted) TitleBarFixtures.mutedHub else TitleBarFixtures.hub
+        val ui = terminalUi(hub, TitleBarFixtures.pricing, activity.resources)
+        activity.setContent {
+            KuddeTheme(dark = true) {
+                TerminalScreen(ui, session, screen, actions, TerminalInputHandle.None, composeFocus = false, onChat = {},
+                    onChanges = { changes++ }, onMute = { mutes += it }, onMap = {}, menuState = menu)
+            }
+        }
+        idle()
+    }
+
+    private fun menuWords() = semanticsNodes().filter { it.clickable() && it.texts().size == 1 }.map { it.texts().single() }
+
+    @Test
+    fun anAgentsMenuOffersMuteAlertsAfterChanges() {
+        showAgent(muted = false)
+        assertNull("not outside the menu", nodeSaying("Mute alerts"))
+        openMenu()
+        val words = menuWords()
+        assertTrue(words.toString(), words.indexOf("Changes") < words.indexOf("Mute alerts"))
+        assertNull(nodeSaying("Unmute alerts"))
+        val mute = nodeSaying("Mute alerts")!!
+        assertEquals("read as its words, nothing longer", emptyList<String>(), mute.descriptions())
+        assertTrue(mute.click())
+        idle()
+        assertEquals(listOf(true), mutes)
+        assertFalse("the menu closed", menu.open)
+        assertEquals(0, changes)
+    }
+
+    @Test
+    fun aMutedAgentsMenuOffersUnmuteAlerts() {
+        showAgent(muted = true)
+        openMenu()
+        assertNull(nodeSaying("Mute alerts"))
+        assertTrue(nodeSaying("Unmute alerts")!!.click())
+        idle()
+        assertEquals(listOf(false), mutes)
+    }
+
+    @Test
+    fun withoutMutingTheMenuHoldsChangesOnly() {
+        showTerminal()
+        openMenu()
+        assertNull(nodeSaying("Mute alerts"))
+        assertNull(nodeSaying("Unmute alerts"))
+    }
+
     @Test
     fun aTapOutsideClosesTheMenuAndSendsNothing() {
         showTerminal()

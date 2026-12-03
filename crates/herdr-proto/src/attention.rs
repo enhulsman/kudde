@@ -67,6 +67,9 @@ pub struct Row {
     pub request_kind: Option<String>,
     /// Needs you or error: the program's `msg`, shown under the heading.
     pub request: Option<String>,
+    /// Its terminal's `kudde.mute` label names the process in front
+    /// ([`crate::mute::matches_pid`]): no alerts, left out of the counts.
+    pub muted: bool,
 }
 
 /// A terminal with no status now ("Other terminals"): it never reported, or
@@ -421,6 +424,7 @@ fn row(machine: &str, address: &str, t: &Value, a: &Agent, pane: Option<&str>) -
         program: program_of(t),
         request_kind,
         request,
+        muted: crate::mute::matches_pid(t),
     }
 }
 

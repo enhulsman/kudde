@@ -59,6 +59,9 @@ object TitleBarFixtures {
         ),
     )
 
+    /** mute-session: the same desk with Pricing page copy muted. */
+    val mutedHub = hub.copy(agents = hub.agents.map { if (it.address == "t1") it.copy(muted = true) else it })
+
     /** The chat strips' headers and maps, as the render draws them. */
     val pricingHeader = TerminalHeader("Pricing page copy", ProgramIcon.Claude, "website / main · workstation")
     val pricingMap = TitleMap(

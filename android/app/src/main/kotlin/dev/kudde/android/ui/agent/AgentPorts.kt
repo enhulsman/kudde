@@ -15,6 +15,7 @@ import uniffi.kudde_mobile.RenameOutcome
 import uniffi.kudde_mobile.RenameTarget
 import uniffi.kudde_mobile.ChangesInterface
 import uniffi.kudde_mobile.ChatInterface
+import uniffi.kudde_mobile.HubException
 import uniffi.kudde_mobile.TerminalListener
 import uniffi.kudde_mobile.TerminalTheme
 import uniffi.kudde_mobile.TerminalViewInterface
@@ -37,8 +38,15 @@ interface AgentPorts {
 
     /** The platform's language detection, picking each answer's voice (read-aloud D3). */
     fun languages(context: Context): Languages = PlatformLanguages(context)
+
     /** Renames a space, tab or pane on [machine] (rename-from-phone). Blocks: call it off the main thread. */
     fun rename(machine: String, target: RenameTarget, name: String): RenameOutcome = RenameOutcome.NOT_CONNECTED
+
+    /**
+     * "Mute alerts" ([mute]) or "Unmute alerts" for [key]'s agent (mute-session): true
+     * when the desk took it. Blocks: call it off the main thread.
+     */
+    fun setMuted(key: AgentKey, mute: Boolean): Boolean = false
 }
 
 /** The rename dialog's state, renaming through [ports] off the main thread. */
@@ -62,6 +70,16 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
 
     override fun rename(machine: String, target: RenameTarget, name: String): RenameOutcome =
         app.hubHost.hub?.rename(machine, target, name) ?: RenameOutcome.NOT_CONNECTED
+    override fun setMuted(key: AgentKey, mute: Boolean): Boolean {
+        val hub = app.hubHost.hub ?: return false
+        return try {
+            hub.setMuted(key.machine, key.address, mute)
+            true
+        } catch (_: HubException) {
+            // No text approved for a refusal: the menu keeps offering the same item.
+            false
+        }
+    }
 
     override fun now(): Long = SystemClock.uptimeMillis()
 }

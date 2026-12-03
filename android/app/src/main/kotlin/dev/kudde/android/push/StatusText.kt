@@ -31,7 +31,8 @@ object StatusText {
             }
             return StatusLine(res.getString(title), null)
         }
-        val live = snapshot.agents.filter { it.machine in connected }
+        // A muted agent is left out (mute-session).
+        val live = snapshot.agents.filter { it.machine in connected && !it.muted }
         val needYou = live.count { it.attention == AgentAttention.NEEDS_YOU || it.attention == AgentAttention.ERROR }
         val done = live.count { it.attention == AgentAttention.DONE }
         val working = live.count { it.attention == AgentAttention.WORKING }

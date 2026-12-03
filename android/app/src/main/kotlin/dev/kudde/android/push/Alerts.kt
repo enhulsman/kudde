@@ -119,6 +119,9 @@ class Alerts(
         }
     }
 
+    /** Muting [key]'s agent (mute-session, "An alert already shown"): its shown alert goes. */
+    fun removeShown(key: AgentKey) = sink.cancel(agentTag(key.machine, key.address))
+
     private fun agentNote(push: Push, machine: String, terminal: String): AlertNote {
         val name = push.name?.takeIf { it.isNotBlank() } ?: terminal
         val open = AgentKey(machine, terminal)

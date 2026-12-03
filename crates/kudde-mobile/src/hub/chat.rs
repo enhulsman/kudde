@@ -375,7 +375,7 @@ impl Drop for Timed<'_> {
     }
 }
 
-fn exec_stdout(v: &Value) -> Option<String> {
+pub(crate) fn exec_stdout(v: &Value) -> Option<String> {
     let b = base64::engine::general_purpose::STANDARD
         .decode(v["stdout"].as_str()?)
         .ok()?;
