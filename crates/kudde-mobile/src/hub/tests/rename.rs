@@ -308,3 +308,170 @@ async fn an_other_terminal_is_named_by_its_pane() {
     );
     barrier(&r, &mut core).await;
 }
+
+// ---- fix round, Codex 253 ----
+
+fn pane(id: &str) -> RenameTarget {
+    RenameTarget::Pane { id: id.into() }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pane_replaced_by_another_node_is_gone() {
+    // Finding 1: after a conflict the desk holds a node of another type with
+    // the pane's id; it is no pane, so nothing is written a second time.
+    let mut r = rig("rename-not-a-block");
+    let mut core = desk_up(&mut r, vec![]).await;
+    let task = start(&r, pane("p-2"), "api");
+    let req = read(&mut core).await;
+    answer(&mut core, &req, doc(), 7).await;
+    let set = write(&mut core).await;
+    core.refuse(&set, "conflict", "version mismatch").await;
+    let mut replaced = doc();
+    replaced["spaces"][0]["tabs"][0]["root"]["children"][1] =
+        json!({"id": "p-2", "type": "future", "content": {"metadata": true}});
+    let req = read(&mut core).await;
+    answer(&mut core, &req, replaced, 8).await;
+    assert_eq!(task.await.unwrap(), RenameOutcome::Gone);
+    barrier(&r, &mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn numbers_are_written_back_as_read() {
+    // Finding 2: a number no `Value` holds exactly (beyond u64, more digits
+    // than an f64) goes back to the desk as the desk wrote it.
+    let mut r = rig("rename-raw");
+    let mut core = desk_up(&mut r, vec![]).await;
+    let task = start(&r, tab("tb-2"), "tests");
+    let req = read(&mut core).await;
+    let value = r#"{"format":3,"futureCounter":18446744073709551617,"ratio":0.1000000000000000055511151231257827,"spaces":[{"id":"sp-web","name":"website","tabs":[{"id":"tb-2","name":"","root":{"id":"p-3","type":"block","content":{"terminal":"t3"}}}]}]}"#;
+    let reply = format!(
+        r#"{{"jsonrpc":"2.0","id":{},"result":{{"value":{value},"version":7}}}}"#,
+        req["id"]
+    );
+    core.send(0, wire::DATA, reply.as_bytes()).await;
+    let (set, text) = core.request_text().await;
+    assert_eq!(set["method"], "doc.set", "{text}");
+    assert_eq!(set["params"]["version"], 7, "{text}");
+    let want = value.replace(r#""name":"","#, r#""name":"tests","#);
+    assert!(text.contains(&format!(r#""value":{want}"#)), "{text}");
+    assert!(
+        text.contains(r#""futureCounter":18446744073709551617,"#),
+        "{text}"
+    );
+    core.reply(&set, json!({"version": 8})).await;
+    assert_eq!(task.await.unwrap(), RenameOutcome::Renamed);
+    barrier(&r, &mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_without_a_version_writes_nothing() {
+    // Finding 5: no version from the read, no write.
+    let mut r = rig("rename-no-version");
+    let mut core = desk_up(&mut r, vec![]).await;
+    for version in [
+        None,
+        Some(json!(null)),
+        Some(json!("7")),
+        Some(json!({"n": 7})),
+    ] {
+        let task = start(&r, tab("tb-2"), "tests");
+        let req = read(&mut core).await;
+        let mut result = json!({"value": doc()});
+        if let Some(v) = &version {
+            result["version"] = v.clone();
+        }
+        core.reply(&req, result).await;
+        assert_eq!(task.await.unwrap(), RenameOutcome::Failed, "{version:?}");
+        barrier(&r, &mut core).await;
+    }
+}
+
+/// Whether the held desk offers Rename anywhere: (spaces, tabs, panes).
+fn offered(s: &HubSnapshot) -> (bool, bool, bool) {
+    let d = held(s);
+    let tabs = || d.spaces.iter().flat_map(|sp| &sp.tabs);
+    (
+        d.spaces.iter().any(|sp| sp.renamable),
+        tabs().any(|t| t.renamable),
+        tabs().flat_map(|t| &t.cells).any(|c| c.pane_id.is_some()),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn rename_is_offered_only_from_a_read_on_this_connection() {
+    // Finding 3: the held layout stays for browsing, but Rename is offered
+    // only while it came from a good read on the connection there is now.
+    const ALL: (bool, bool, bool) = (true, true, true);
+    const NONE: (bool, bool, bool) = (false, false, false);
+    let mut r = rig("rename-fresh");
+    let mut core = desk_up(&mut r, vec![]).await;
+    assert_eq!(offered(&r.hub.snapshot()), ALL);
+    // A refresh refused on the same connection.
+    core.event(1, "doc", "", json!({"name": "herdr-app"})).await;
+    let req = read(&mut core).await;
+    core.refuse(&req, "failed", "cannot read").await;
+    barrier(&r, &mut core).await;
+    let s = r.hub.snapshot();
+    assert_eq!(held(&s).spaces[0].name, "website");
+    assert_eq!(offered(&s), NONE);
+    // A good read offers it again.
+    core.event(2, "doc", "", json!({"name": "herdr-app"})).await;
+    let req = read(&mut core).await;
+    answer(&mut core, &req, doc(), 2).await;
+    r.until("offered again", |s| offered(s) == ALL).await;
+    barrier(&r, &mut core).await;
+    // Reconnected: connected before the new read lands.
+    r.dialer.fail(WS, Some(Fail::Unreachable));
+    core.exit(0, "");
+    r.until_state(WS, |s| matches!(s, MachineState::Unreachable { .. }))
+        .await;
+    r.dialer.fail(WS, None);
+    r.hub.retry();
+    let mut core = r.core().await;
+    core.serve_start = true;
+    core.connect("0.1.15", vec![]).await;
+    let req = read(&mut core).await;
+    let s = r.until_state(WS, connected).await;
+    assert_eq!(held(&s).spaces[0].name, "website");
+    assert_eq!(offered(&s), NONE);
+    // The new connection's read refused: still none.
+    core.refuse(&req, "failed", "cannot read").await;
+    barrier(&r, &mut core).await;
+    assert_eq!(offered(&r.hub.snapshot()), NONE);
+    // Its next good read offers it.
+    core.event(1, "doc", "", json!({"name": "herdr-app"})).await;
+    let req = read(&mut core).await;
+    answer(&mut core, &req, doc(), 3).await;
+    r.until("offered on the new connection", |s| offered(s) == ALL)
+        .await;
+    barrier(&r, &mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_pane_name_reaches_the_editor_whole() {
+    // Finding 4: the rename starts from the title as the desk holds it; only
+    // the name shown is cut.
+    let long = "Pricing page copy for the spring launch, with the new tiers, \
+                the annual discount and the FAQ"
+        .to_owned();
+    assert!(long.chars().count() > 80);
+    let mut r = rig("rename-long");
+    let mut core = connect(&mut r, vec![agent("t1", "Pricing page copy")]).await;
+    let mut d = doc();
+    d["spaces"][0]["tabs"][0]["root"]["children"][0]["title"] = json!(long);
+    ready(&mut r, &mut core, d).await;
+    let s = r
+        .until("t1 named by its pane", |s| {
+            s.agents
+                .iter()
+                .any(|row| row.address == "t1" && row.name.ends_with('…'))
+        })
+        .await;
+    assert_eq!(
+        held(&s).spaces[0].tabs[0].cells[0].title.as_deref(),
+        Some(long.as_str())
+    );
+    let row = s.agents.iter().find(|row| row.address == "t1").unwrap();
+    assert_eq!(row.name.chars().count(), 80, "{}", row.name);
+    barrier(&r, &mut core).await;
+}

@@ -276,7 +276,7 @@ impl HeldIds {
             if depth > MAX_DEPTH || !node.is_object() {
                 return;
             }
-            if node["content"].is_object()
+            if is_block(node)
                 && let Some(id) = node["id"].as_str()
             {
                 *panes.entry(id.to_owned()).or_default() += 1;
@@ -385,7 +385,7 @@ fn read_node(node: &Value, r: [f64; 4], depth: usize, cells: &mut Vec<DeskCell>)
         w,
         h,
         id: Some(text(node, "id"))
-            .filter(|id| !id.is_empty())
+            .filter(|id| !id.is_empty() && is_block(node))
             .map(str::to_owned),
         title: node["title"].as_str().map(str::to_owned),
     });
@@ -423,26 +423,50 @@ pub enum RenameTarget {
 /// removes it). Every other field and node is kept as read. None when the
 /// target is not in the document: nothing is to be written.
 pub fn set_name(doc: &Value, target: &RenameTarget, name: &str) -> Option<Value> {
-    let name = if name.trim().is_empty() { "" } else { name };
-    let pointer = match target {
-        RenameTarget::Space(id) => named_at(doc, id, false)?,
-        RenameTarget::Tab(id) => named_at(doc, id, true)?,
-        RenameTarget::Pane(id) => pane_at(doc, id)?,
-    };
+    let (pointer, key, name) = change(doc, target, name)?;
     let mut out = doc.clone();
     let node = out.pointer_mut(&pointer)?.as_object_mut()?;
-    match target {
-        RenameTarget::Pane(_) if name.is_empty() => {
-            node.remove("title");
-        }
-        RenameTarget::Pane(_) => {
-            node.insert("title".into(), name.into());
-        }
-        _ => {
-            node.insert("name".into(), name.into());
-        }
-    }
+    match name {
+        Some(name) => node.insert(key.into(), name.into()),
+        None => node.remove(key),
+    };
     Some(out)
+}
+
+/// [`set_name`] on the document's JSON text, as the core sent it: only the
+/// one field changes, every other byte is kept, so no number is rounded
+/// (D1). None when the text is not JSON or the target is not in it.
+pub fn set_name_text(text: &str, target: &RenameTarget, name: &str) -> Option<String> {
+    let doc: Value = serde_json::from_str(text).ok()?;
+    let (pointer, key, name) = change(&doc, target, name)?;
+    let name = name.map(|n| Value::from(n).to_string());
+    crate::json_text::set_member(text, &pointer, key, name.as_deref())
+}
+
+/// What a rename changes: the object's pointer, its key, and the name to set
+/// there (None: the key is removed, an empty pane name).
+fn change<'a>(
+    doc: &Value,
+    target: &RenameTarget,
+    name: &'a str,
+) -> Option<(String, &'static str, Option<&'a str>)> {
+    let name = if name.trim().is_empty() { "" } else { name };
+    Some(match target {
+        RenameTarget::Space(id) => (named_at(doc, id, false)?, "name", Some(name)),
+        RenameTarget::Tab(id) => (named_at(doc, id, true)?, "name", Some(name)),
+        RenameTarget::Pane(id) => (
+            pane_at(doc, id)?,
+            "title",
+            Some(name).filter(|n| !n.is_empty()),
+        ),
+    })
+}
+
+/// A pane: a `block` node with its `content`. Only a block's id is counted,
+/// offered and written (D1, D4); a node of another type, known or not, is
+/// walked for its children only.
+fn is_block(node: &Value) -> bool {
+    node["type"] == "block" && node["content"].is_object()
 }
 
 /// The pointer to the space (or tab) the desk reading calls `id`, when that
@@ -479,13 +503,13 @@ fn named_at(doc: &Value, id: &str, tab: bool) -> Option<String> {
     (holders == 1 && own(doc.pointer(&found)?)).then_some(found)
 }
 
-/// The pointer to the one pane (a node with `content`) whose `id` is `id`.
+/// The pointer to the one pane ([`is_block`]) whose `id` is `id`.
 fn pane_at(doc: &Value, id: &str) -> Option<String> {
     fn walk(node: &Value, at: String, id: &str, depth: usize, found: &mut Vec<String>) {
         if depth > MAX_DEPTH || !node.is_object() {
             return;
         }
-        if node["content"].is_object() && node["id"].as_str() == Some(id) {
+        if is_block(node) && node["id"].as_str() == Some(id) {
             found.push(at.clone());
         }
         for (k, child) in node["children"]

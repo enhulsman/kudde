@@ -210,17 +210,29 @@ pub(super) async fn read_layout_with(
         };
         // The start sheet retains its existing behavior even for a late read.
         live.places.spaces = Some(spaces);
-        if let Some((version, read, titles)) = read
-            && st
-                .desks
-                .get(&name)
-                .is_none_or(|held| version >= held.version)
-        {
-            st.tracker.set_pane_titles(&name, titles);
-            st.desks.insert(
-                name,
-                super::desk::HeldDesk::new(version, read, &live.terminals),
-            );
+        match read {
+            Some((version, read, titles))
+                if st
+                    .desks
+                    .get(&name)
+                    .is_none_or(|held| version >= held.version) =>
+            {
+                st.tracker.set_pane_titles(&name, titles);
+                // A read whose connection has since gone is not this
+                // connection's (rename-from-phone D4).
+                let fresh = !client.is_ended();
+                st.desks.insert(
+                    name,
+                    super::desk::HeldDesk::new(version, read, &live.terminals, fresh),
+                );
+            }
+            Some(_) => {}
+            // The read failed: the held layout stays, Rename is not offered.
+            None => {
+                if let Some(held) = st.desks.get_mut(&name) {
+                    held.fresh = false;
+                }
+            }
         }
     });
 }

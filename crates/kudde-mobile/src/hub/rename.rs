@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use herdr_proto::layout;
 use herdr_proto::rpc::CallError;
-use serde_json::json;
+use herdr_proto::{json_text, layout};
+use serde_json::{Value, json};
 
 use super::HubCore;
 use super::start::LAYOUT_DOC;
@@ -68,21 +68,30 @@ impl HubCore {
             self.note(&format!("{machine}: {what} {LAYOUT_DOC} to rename: {e}"));
             RenameOutcome::Failed
         };
+        // The document travels as the core's text, so nothing in it is
+        // rounded on its way back (D1).
+        let get = json!({"name": LAYOUT_DOC}).to_string();
         for _ in 0..TRIES {
-            let got = match conn
-                .client
-                .call("doc.get", json!({"name": LAYOUT_DOC}))
-                .await
-            {
+            let got = match conn.client.call_text("doc.get", &get).await {
                 Ok(got) => got,
                 Err(e) => return failed("reading", &e),
             };
-            let version = got["version"].as_u64().unwrap_or(0);
-            let Some(value) = layout::set_name(&got["value"], &target, &name) else {
+            // A write carries the version this read gave, or is not sent (D2).
+            let Some(version) = json_text::at(&got, "/version")
+                .filter(|v| v.starts_with(|c: char| c == '-' || c.is_ascii_digit()))
+            else {
+                self.note(&format!(
+                    "{machine}: reading {LAYOUT_DOC} to rename: no version"
+                ));
+                return RenameOutcome::Failed;
+            };
+            let value = json_text::at(&got, "/value").unwrap_or("null");
+            let Some(value) = layout::set_name_text(value, &target, &name) else {
                 return RenameOutcome::Gone;
             };
-            let set = json!({"name": LAYOUT_DOC, "value": value, "version": version});
-            match conn.client.call("doc.set", set).await {
+            let name_text = Value::from(LAYOUT_DOC);
+            let set = format!(r#"{{"name":{name_text},"value":{value},"version":{version}}}"#);
+            match conn.client.call_text("doc.set", &set).await {
                 Ok(_) => return RenameOutcome::Renamed,
                 Err(e) if e.kind() == Some("conflict") => {}
                 Err(e) => return failed("writing", &e),

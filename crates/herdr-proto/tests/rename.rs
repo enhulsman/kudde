@@ -2,7 +2,7 @@
 //! (rename-from-phone tasks 2.1, design D1, spaces spec "Panes, tabs and
 //! spaces can be renamed from the phone"), and the pane `title` read.
 
-use herdr_proto::layout::{RenameTarget, desk, pane_titles, set_name};
+use herdr_proto::layout::{RenameTarget, desk, pane_titles, set_name, set_name_text};
 use serde_json::{Value, json};
 
 /// A layout with fields and node types Kudde does not know, which a rename
@@ -385,4 +385,107 @@ fn only_ids_of_the_documents_own_are_renamable() {
         {"id": "a#2", "root": block("p3", "t3")}
     ]}]});
     renamable_matches_set_name(&d);
+}
+
+// ---- only a block is a pane (Codex 253, finding 1) ----
+
+#[test]
+fn only_a_block_is_a_pane() {
+    // A node of another type with an id and object content is no pane: it is
+    // not counted, offered or written, and its id does not make a block's id
+    // look held twice. A block inside an unknown container still is one
+    // (a_pane_inside_an_unknown_node_type_is_found).
+    let d = json!({"spaces": [{"id": "s", "tabs": [
+        {"id": "a", "root": {"id": "n-row", "type": "row", "children": [
+            {"id": "p-f", "type": "future", "content": {"terminal": "t8"}},
+            {"id": "p-g", "content": {"metadata": true}},
+            {"id": "p-1", "type": "block", "content": {"terminal": "t1"}},
+            {"id": "p-1", "type": "future", "content": {"metadata": true}}
+        ]}}
+    ]}]});
+    for id in ["p-f", "p-g"] {
+        assert_eq!(set_name(&d, &pane(id), "x"), None, "{id}");
+    }
+    let out = set_name(&d, &pane("p-1"), "x").unwrap();
+    only_changed(
+        &d,
+        &out,
+        "/spaces/0/tabs/0/root/children/2/title",
+        Some(json!("x")),
+    );
+    let read = desk(&d).unwrap();
+    let ids: Vec<_> = read.spaces[0].tabs[0]
+        .cells
+        .iter()
+        .map(|c| c.id.as_deref())
+        .collect();
+    assert_eq!(ids, [None, None, Some("p-1"), None]);
+    renamable_matches_set_name(&d);
+}
+
+// ---- the document's text kept as read (Codex 253, finding 2) ----
+
+/// A layout as a core sends it, with numbers no `f64` or `u64` holds exactly
+/// and spacing of its own.
+const TEXT: &str = r#"{"format":3,"futureCounter":18446744073709551617,"ratio":0.1000000000000000055511151231257827,"big":1E2,
+ "spaces":[{"id":"sp-web","name":"website","tabs":[
+  {"id":"tb-main","name":"main","root":{"id":"p-1","type":"block","title":"server","content":{"terminal":"t1"},"n":-0.0}},
+  {"id":"tb-2","name":"","root":{"id":"p-2","type":"block","content":{"terminal":"t2"}, "w": 1.50}}]}]}"#;
+
+#[test]
+fn a_rename_changes_only_its_field_in_the_text() {
+    let out = set_name_text(TEXT, &tab("tb-2"), "tests").unwrap();
+    assert_eq!(out, TEXT.replace(r#""name":"","#, r#""name":"tests","#));
+    let out = set_name_text(TEXT, &space("sp-web"), "site").unwrap();
+    assert_eq!(out, TEXT.replace(r#""name":"website""#, r#""name":"site""#));
+    // A pane without a title gets one after its last field.
+    let out = set_name_text(TEXT, &pane("p-2"), "logs").unwrap();
+    assert_eq!(
+        out,
+        TEXT.replace(r#""w": 1.50}"#, r#""w": 1.50,"title":"logs"}"#)
+    );
+    // An empty name removes a pane's title.
+    let out = set_name_text(TEXT, &pane("p-1"), " ").unwrap();
+    assert_eq!(out, TEXT.replace(r#""title":"server","#, ""));
+    // A name is written as a JSON string, whatever it holds.
+    let out = set_name_text(TEXT, &pane("p-1"), "a \"b\" \\ ü").unwrap();
+    assert_eq!(
+        out,
+        TEXT.replace(r#""title":"server""#, r#""title":"a \"b\" \\ ü""#)
+    );
+    // Nothing to write: a missing target, or text that is not JSON.
+    assert_eq!(set_name_text(TEXT, &pane("p-gone"), "x"), None);
+    assert_eq!(set_name_text("{\"spaces\":", &space("sp-web"), "x"), None);
+}
+
+#[test]
+fn the_text_edit_agrees_with_the_value_edit() {
+    // Every target of `doc()`, compact and pretty: the text written reads
+    // back as the value `set_name` gives.
+    let d = doc();
+    let targets = [
+        space("sp-web"),
+        space("sp-api"),
+        tab("tb-main"),
+        tab("tb-2"),
+        tab("tb-test"),
+        pane("p-1"),
+        pane("p-2"),
+        pane("p-3"),
+        pane("p-4"),
+        pane("p-5"),
+        pane("p-6"),
+        pane("p-gone"),
+        pane("n-row"),
+    ];
+    for text in [d.to_string(), serde_json::to_string_pretty(&d).unwrap()] {
+        for target in &targets {
+            for name in ["x", ""] {
+                let want = set_name(&d, target, name);
+                let got = set_name_text(&text, target, name)
+                    .map(|t| serde_json::from_str::<Value>(&t).unwrap());
+                assert_eq!(got, want, "{target:?} {name:?}");
+            }
+        }
+    }
 }

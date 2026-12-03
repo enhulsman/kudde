@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -54,6 +55,9 @@ import org.robolectric.annotation.GraphicsMode
 import uniffi.kudde_mobile.ChatFound
 import uniffi.kudde_mobile.ChatHealth
 import uniffi.kudde_mobile.ChatPoll
+import uniffi.kudde_mobile.DeskCellView
+import uniffi.kudde_mobile.DeskPaneView
+import uniffi.kudde_mobile.DeskTabView
 import uniffi.kudde_mobile.HubSnapshot
 import uniffi.kudde_mobile.RenameOutcome
 import uniffi.kudde_mobile.RenameTarget
@@ -220,6 +224,34 @@ class RenameScreenTest {
     fun renamingATabInTheOverview() {
         showOverview()
         renameBy(tabLine("2"), "Rename tab")
+        dialogShows("Rename tab", "", "Empty: the tab is called by its number.")
+        typeAndRename("docs")
+        assertEquals(listOf(RenameTarget.Tab("tb-2") to "docs"), calls)
+    }
+
+    @Test
+    fun anOpenOverviewMenuStaysWithItsTab() {
+        // Codex 253, finding 6: long press "2"; while its menu is open the desk
+        // closes "main", before it. Rename still renames "2", not the tab that
+        // took its place.
+        val three = DeskTabView("tb-3", "three", listOf(DeskCellView(DeskPaneView.Terminal("t6"), 0f, 0f, 1f, 1f, "p-7", null)), "three", true)
+        fun withTabs(vararg tabs: DeskTabView): HubSnapshot {
+            val m = hub.machines[0]
+            val spaces = listOf(RenameFixtures.WEBSITE.copy(tabs = tabs.toList()), RenameFixtures.API)
+            return hub.copy(machines = listOf(m.copy(desk = m.desk!!.copy(spaces = spaces))))
+        }
+        fun ui(s: HubSnapshot) = tabOverviewUi(s, agentsUi(s, 0L, res, { "" }), "workstation", "sp-web", "tb-3", spacesTexts(res))!!
+        val shown = mutableStateOf(ui(withTabs(RenameFixtures.MAIN, RenameFixtures.TWO, three)))
+        show { TabOverviewScreen(shown.value, mutableLongStateOf(0L), spin = false, onBack = {}, onTab = {}, onOpen = {}, rename = rename) }
+        assertTrue("a long press", tabLine("2").longClick())
+        BoundedFrames.step(2)
+        assertNotNull("the menu is open", menuItem("Rename tab"))
+        shown.value = ui(withTabs(RenameFixtures.TWO, three))
+        idle()
+        val item = menuItem("Rename tab")
+        assertNotNull("the menu is still open", item)
+        assertTrue(item!!.click())
+        idle()
         dialogShows("Rename tab", "", "Empty: the tab is called by its number.")
         typeAndRename("docs")
         assertEquals(listOf(RenameTarget.Tab("tb-2") to "docs"), calls)

@@ -90,6 +90,12 @@ impl Core {
     }
 
     async fn request(&mut self) -> Value {
+        self.request_text().await.0
+    }
+
+    /// The next request, and its text as the app sent it (a number a `Value`
+    /// cannot hold exactly shows as written).
+    async fn request_text(&mut self) -> (Value, String) {
         loop {
             let f = wire::read_frame(&mut self.r)
                 .await
@@ -103,7 +109,7 @@ impl Core {
                     self.send(0, wire::DATA, reply.to_string().as_bytes()).await;
                     continue;
                 }
-                return req;
+                return (req, String::from_utf8(f.payload).unwrap());
             }
         }
     }

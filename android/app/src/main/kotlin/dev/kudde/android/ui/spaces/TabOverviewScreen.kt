@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
@@ -126,7 +127,8 @@ fun TabOverviewScreen(
                     .padding(start = KuddeSpacing.s16, end = KuddeSpacing.s16, top = KuddeSpacing.s8, bottom = KuddeSpacing.s12),
                 horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s8),
             ) {
-                for (tab in ui.tabs) TabChip(tab, tab.id == ui.shown, rename::open) { onTab(tab.id) }
+                // Keyed by id: a chip's open menu stays with its tab when the desk adds or closes one before it.
+                for (tab in ui.tabs) key(tab.id) { TabChip(tab, tab.id == ui.shown, rename::open) { onTab(tab.id) } }
             }
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 val width = maxWidth - 32.dp

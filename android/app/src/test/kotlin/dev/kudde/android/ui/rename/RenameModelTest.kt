@@ -119,6 +119,20 @@ class RenameModelTest {
     }
 
     @Test
+    fun aLongPaneNameIsEditedWhole() {
+        // Codex 253, finding 4: the field starts from the name as the desk holds
+        // it, not the one cut for showing; unchanged is measured against it.
+        val long = "Pricing page copy for the spring launch, with the new tiers, the annual discount and the FAQ"
+        val ask = RenameAsk("workstation", RenameTarget.Pane("p-1"), RenameKind.Pane, long)
+        val state = RenameDialogState()
+        state.open(ask)
+        assertEquals(long, state.text.text)
+        assertFalse(state.canRename)
+        val (_, calls) = submit(RenameOutcome.RENAMED, ask = ask, typed = "p" + long.drop(1))
+        assertEquals(listOf(ask to "p" + long.drop(1)), calls)
+    }
+
+    @Test
     fun renamedSendsTheCleanedNameAndCloses() {
         // Scenario "Renaming a tab": "2" becomes "tests".
         val (state, calls) = submit(RenameOutcome.RENAMED)

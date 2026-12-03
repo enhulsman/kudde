@@ -8,6 +8,7 @@ pub mod attention;
 pub mod compat;
 pub mod events;
 pub mod handshake;
+pub mod json_text;
 pub mod layout;
 pub mod rpc;
 pub mod start;
