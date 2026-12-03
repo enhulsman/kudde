@@ -26,6 +26,7 @@ mod muting;
 mod questions;
 mod rename;
 mod screen;
+mod sessions;
 mod starting;
 #[cfg(feature = "vt")]
 mod term;

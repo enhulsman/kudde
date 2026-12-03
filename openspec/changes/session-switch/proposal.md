@@ -26,7 +26,7 @@ tapping one makes the agent itself resume it (the phone types `/resume`
 with the session's id, as you would at the desk), and the chat follows to
 that conversation as it does today after a resume at the desk.
 
-**New texts, word for word** (`TEXT PENDING` until approved):
+**New texts, word for word** (approved as written, 3 December):
 
 | Where | Text |
 |---|---|

@@ -15,7 +15,7 @@ One exec call, with the folder of the current log as its argument, lists
 the newest 20 session files by modification time and prints, per file, the
 id, the time, a title record if present, and the first user message cut
 to 200 bytes. No file is read past its first 64 KiB, except title records,
-found by a bounded scan of the file's last 64 KiB. The phone parses this as
+found by a bounded scan of the file's last 64 KiB (Codex: see D3). The phone parses this as
 untrusted text, like every other desk call.
 
 ### D2. Resume by the agent's own command
@@ -29,6 +29,14 @@ The phone never edits the session file or starts a process.
 Codex rollouts record their folder in the first record. The listing reads
 it to keep the same-folder rule. If `/resume <id>` is not taken inline by
 Codex (task 1.2), Codex has no switch in this change.
+
+A Codex rollout keeps no title, and its first user message sits some 170 to
+235 KiB in, after the instructions Codex writes first, so a 64 KiB read
+would leave every row "Untitled session". The title is therefore the
+session's last whole entry (`thread_name`) in `session_index.jsonl` in the
+Codex home, of which the last 1 MiB is read; without one, the first message
+is looked for in the rollout's first 512 KiB, about twice the largest
+offset seen, which bounds a listing at 10 MiB read.
 
 ## Risks
 

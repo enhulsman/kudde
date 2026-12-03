@@ -520,6 +520,13 @@ impl ChatCore {
             .map(|o| o.generation)
     }
 
+    /// The agent, session and log path shown, for the session list
+    /// (session-switch D1); none before a log exists.
+    pub fn shown_log(&self) -> Option<(Agent, String, String)> {
+        let o = self.log.as_ref()?;
+        Some((o.agent, o.session.clone(), o.path.clone()?))
+    }
+
     pub fn lookup(&self) -> Option<&Lookup> {
         self.lookup.as_ref()
     }

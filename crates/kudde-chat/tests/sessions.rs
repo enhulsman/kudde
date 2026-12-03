@@ -1,0 +1,752 @@
+//! Session-switch task 2.1: the listing script against scratch folders, and
+//! its parser (design D1, D3; spec "An agent's session can be switched from
+//! the chat"). Folders, ids and texts are invented.
+
+use kudde_chat::Agent;
+use kudde_chat::sessions::{self, Listing, MAX, Session};
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+const CURRENT: &str = "aaaaaaaa-1111-4111-8111-111111111111";
+
+/// An invented session id for `i`.
+fn id(i: u32) -> String {
+    format!("{i:08x}-0000-4000-8000-{i:012x}")
+}
+
+/// A scratch folder of its own, emptied.
+fn scratch(name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("sessions")
+        .join(name);
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Writes `lines` to `path`, last written `age` seconds before a fixed time.
+fn write(path: &Path, lines: &[String], age: u64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut body = lines.join("\n");
+    body.push('\n');
+    fs::write(path, body).unwrap();
+    touch(path, age);
+}
+
+const BASE: u64 = 1_800_000_000;
+
+fn touch(path: &Path, age: u64) {
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(BASE - age);
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+fn run(agent: Agent, log: &Path, current: &str) -> String {
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            sessions::SCRIPT,
+            "sh",
+            sessions::agent_arg(agent),
+            log.to_str().unwrap(),
+            current,
+        ])
+        .current_dir(log.parent().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn listed(agent: Agent, log: &Path, current: &str) -> Vec<Session> {
+    let out = run(agent, log, current);
+    match sessions::parse(&out) {
+        Some(Listing::Sessions(s)) => s,
+        other => panic!("{other:?} from {out}"),
+    }
+}
+
+// ---- Claude Code records, in the key order Claude Code writes them
+
+fn claude_user(text: &str) -> String {
+    format!(
+        r#"{{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"/work/website","sessionId":"{CURRENT}","version":"2.1.335","type":"user","message":{{"role":"user","content":{}}},"uuid":"u1"}}"#,
+        serde_json::to_string(text).unwrap()
+    )
+}
+
+fn claude_user_blocks(blocks: &str) -> String {
+    format!(
+        r#"{{"parentUuid":null,"isSidechain":false,"type":"user","message":{{"role":"user","content":{blocks}}},"uuid":"u2"}}"#
+    )
+}
+
+fn claude_meta(text: &str) -> String {
+    format!(
+        r#"{{"parentUuid":null,"isSidechain":false,"type":"user","message":{{"role":"user","content":{}}},"isMeta":true,"uuid":"u0"}}"#,
+        serde_json::to_string(text).unwrap()
+    )
+}
+
+fn claude_said(text: &str) -> String {
+    format!(
+        r#"{{"parentUuid":"u1","isSidechain":false,"type":"assistant","message":{{"id":"msg_1","role":"assistant","content":[{{"type":"text","text":{}}}]}},"uuid":"a1"}}"#,
+        serde_json::to_string(text).unwrap()
+    )
+}
+
+fn custom_title(title: &str, session: &str) -> String {
+    format!(
+        r#"{{"type":"custom-title","customTitle":{},"sessionId":"{session}"}}"#,
+        serde_json::to_string(title).unwrap()
+    )
+}
+
+fn snapshot() -> String {
+    r#"{"type":"file-history-snapshot","messageId":"m0","snapshot":{"trackedFileBackups":{}},"isSnapshotUpdate":false}"#.into()
+}
+
+/// A Claude Code project folder holding the current session's log.
+fn claude_folder(name: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch(name).join("projects").join("-work-website");
+    let current = dir.join(format!("{CURRENT}.jsonl"));
+    write(&current, &[claude_user("The session in front")], 0);
+    (dir, current)
+}
+
+#[test]
+fn claude_sessions_come_newest_first_without_the_current_one() {
+    let (dir, current) = claude_folder("claude-order");
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[claude_user("Oldest")],
+        300,
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(2))),
+        &[claude_user("Newest")],
+        10,
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(3))),
+        &[claude_user("Middle")],
+        100,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        [id(2), id(3), id(1)]
+    );
+    assert_eq!(got[0].modified, BASE - 10);
+    assert_eq!(got[0].first.as_deref(), Some("Newest"));
+    assert!(got.iter().all(|s| s.id != CURRENT));
+}
+
+#[test]
+fn a_renamed_session_shows_its_last_title() {
+    let (dir, current) = claude_folder("claude-title");
+    let other = id(7);
+    write(
+        &dir.join(format!("{other}.jsonl")),
+        &[
+            custom_title("first name", &other),
+            snapshot(),
+            claude_user("Fix the upload retry"),
+            claude_said("Done."),
+            custom_title("upload retry", &other),
+        ],
+        20,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].title.as_deref(), Some("upload retry"));
+    assert_eq!(got[0].first.as_deref(), Some("Fix the upload retry"));
+}
+
+#[test]
+fn a_title_written_only_at_the_start_of_a_long_log_is_found() {
+    // A title record in the first 64 KiB, none in the last 64 KiB.
+    let (dir, current) = claude_folder("claude-title-head");
+    let other = id(8);
+    let mut lines = vec![
+        custom_title("pricing page", &other),
+        claude_user("Draft the pricing page"),
+    ];
+    for _ in 0..200 {
+        lines.push(claude_said(&"Working through the copy. ".repeat(40)));
+    }
+    write(&dir.join(format!("{other}.jsonl")), &lines, 20);
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(got[0].title.as_deref(), Some("pricing page"));
+}
+
+#[test]
+fn the_first_message_is_the_persons_own() {
+    // Meta records, command wrappers and tool results are passed over.
+    let (dir, current) = claude_folder("claude-first");
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[
+            snapshot(),
+            claude_meta(
+                "Caveat: The messages below were generated by the user while running local commands.",
+            ),
+            claude_user(
+                "<command-name>/model</command-name>\n<command-message>model</command-message>",
+            ),
+            claude_user("<local-command-stdout>Set model</local-command-stdout>"),
+            claude_user("Add a health route\nwith a test"),
+            claude_user("A later message"),
+        ],
+        10,
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(2))),
+        &[claude_user_blocks(
+            r#"[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}},{"type":"text","text":"What is on this screen?"}]"#,
+        )],
+        20,
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(3))),
+        &[claude_user_blocks(
+            r#"[{"tool_use_id":"toolu_01","type":"tool_result","content":[{"type":"text","text":"tool output"}]}]"#,
+        )],
+        30,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(
+        got[0].first.as_deref(),
+        Some("Add a health route with a test"),
+        "one line"
+    );
+    assert_eq!(got[1].first.as_deref(), Some("What is on this screen?"));
+    assert_eq!(
+        got[2].first, None,
+        "a tool result is not the person's message"
+    );
+}
+
+#[test]
+fn a_session_with_no_title_or_message_is_listed_untitled() {
+    let (dir, current) = claude_folder("claude-untitled");
+    write(&dir.join(format!("{}.jsonl", id(1))), &[snapshot()], 10);
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].title.as_deref(), got[0].first.as_deref()),
+        (None, None)
+    );
+}
+
+#[test]
+fn the_first_message_is_cut_to_200_bytes_and_decoded() {
+    let (dir, current) = claude_folder("claude-cut");
+    let long = format!("Quote \"this\" and é then {}", "word ".repeat(10_000));
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[claude_user(&long)],
+        10,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    let first = got[0].first.clone().unwrap();
+    assert!(
+        first.starts_with("Quote \"this\" and é then word word"),
+        "{first}"
+    );
+    assert!(first.len() <= 200, "{}", first.len());
+    assert!(!first.contains('\u{fffd}'));
+}
+
+#[test]
+fn a_cut_inside_a_character_or_an_escape_leaves_no_debris() {
+    // 198 bytes of text, then a three-byte character the cut splits, and a
+    // message whose cut lands inside a \u escape.
+    let (dir, current) = claude_folder("claude-cut-char");
+    let split = format!("{}€ tail", "x".repeat(198));
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[claude_user(&split)],
+        10,
+    );
+    let escaped = format!(
+        r#"{{"type":"user","message":{{"role":"user","content":"{}{}"}},"uuid":"u3"}}"#,
+        "y".repeat(195),
+        "\\u00e9\\u00e9"
+    );
+    write(&dir.join(format!("{}.jsonl", id(2))), &[escaped], 20);
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(got[0].first.as_deref(), Some("x".repeat(198).as_str()));
+    assert_eq!(got[1].first.as_deref(), Some("y".repeat(195).as_str()));
+}
+
+#[test]
+fn control_characters_in_a_title_are_dropped() {
+    let (dir, current) = claude_folder("claude-controls");
+    let other = id(1);
+    write(
+        &dir.join(format!("{other}.jsonl")),
+        &[
+            custom_title("api\u{1b}[31m red\ttab\u{7}", &other),
+            claude_user("x"),
+        ],
+        10,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(got[0].title.as_deref(), Some("api[31m red tab"));
+}
+
+#[test]
+fn of_500_sessions_only_the_newest_20_are_listed() {
+    let (dir, current) = claude_folder("claude-500");
+    for i in 1..=500u32 {
+        let other = id(i);
+        write(
+            &dir.join(format!("{other}.jsonl")),
+            &[
+                custom_title(&format!("session {i}"), &other),
+                claude_user("x"),
+            ],
+            u64::from(i) * 10,
+        );
+    }
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(got.len(), MAX);
+    assert_eq!(
+        got.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        (1..=20).map(id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn only_session_files_are_listed_and_hostile_names_run_nothing() {
+    let (dir, current) = claude_folder("claude-hostile");
+    let marker = current.parent().unwrap().join("ran");
+    let names = [
+        "notes.jsonl".to_string(),
+        "$(touch ran).jsonl".to_string(),
+        "`touch ran`.jsonl".to_string(),
+        "-rf.jsonl".to_string(),
+        format!("{}\n{}.jsonl", id(5), id(6)),
+        format!("{} .jsonl", id(9)),
+        format!("agent-{}.jsonl", id(4)),
+        format!("{}.jsonl.bak", id(3)),
+    ];
+    for n in &names {
+        write(&dir.join(n), &[claude_user("not a session")], 10);
+    }
+    // A subagent's folder beside the logs.
+    write(
+        &dir.join(id(1))
+            .join("subagents")
+            .join(format!("{}.jsonl", id(2))),
+        &[claude_user("a subagent")],
+        5,
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[claude_user("The real one")],
+        20,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        [id(1)]
+    );
+    assert!(!marker.exists(), "a file name ran as a command");
+}
+
+#[test]
+fn a_huge_first_line_does_not_stop_the_listing() {
+    // 3 MB on one line before the first message: the message lies past the
+    // 64 KiB read, so the session is listed without one.
+    let (dir, current) = claude_folder("claude-huge");
+    let huge = format!(
+        r#"{{"type":"attachment","data":"{}"}}"#,
+        "A".repeat(3_000_000)
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[huge, claude_user("Past the read")],
+        10,
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(2))),
+        &[claude_user("Fine")],
+        20,
+    );
+    let out = run(Agent::Claude, &current, CURRENT);
+    assert!(out.len() < 8_000, "{} bytes printed", out.len());
+    let Some(Listing::Sessions(got)) = sessions::parse(&out) else {
+        panic!("{out}")
+    };
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].first, None);
+    assert_eq!(got[1].first.as_deref(), Some("Fine"));
+}
+
+#[test]
+fn a_current_log_that_is_gone_says_so() {
+    let dir = scratch("claude-gone");
+    let out = run(
+        Agent::Claude,
+        &dir.join(format!("{CURRENT}.jsonl")),
+        CURRENT,
+    );
+    assert_eq!(sessions::parse(&out), Some(Listing::Missing));
+}
+
+// ---- Codex rollouts
+
+fn meta(id: &str, cwd: &str) -> String {
+    format!(
+        r#"{{"timestamp":"2026-12-01T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{{"id":"{id}","timestamp":"2026-12-01T10:00:00.000Z","cwd":{},"originator":"codex-tui","cli_version":"0.173.0","source":"cli","base_instructions":{{"text":"{}"}}}}}}"#,
+        serde_json::to_string(cwd).unwrap(),
+        "Be helpful. ".repeat(200)
+    )
+}
+
+fn agents_md() -> String {
+    r##"{"timestamp":"2026-12-01T10:00:00.200Z","ordinal":2,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n\n<INSTRUCTIONS>rules</INSTRUCTIONS>"}]}}"##.into()
+}
+
+fn codex_user(text: &str) -> String {
+    format!(
+        r#"{{"timestamp":"2026-12-01T10:00:01.100Z","ordinal":4,"type":"event_msg","payload":{{"type":"item_completed","thread_id":"th","turn_id":"turn1","item":{{"type":"UserMessage","id":"i1","content":[{{"type":"text","text":{},"text_elements":[]}}]}}}}}}"#,
+        serde_json::to_string(text).unwrap()
+    )
+}
+
+/// A Codex sessions tree; the current rollout is in `/work/api`.
+fn codex_tree(name: &str) -> (PathBuf, PathBuf) {
+    let root = scratch(name).join("codex").join("sessions");
+    let current = root.join(format!(
+        "2026/12/03/rollout-2026-12-03T10-00-00-{CURRENT}.jsonl"
+    ));
+    write(
+        &current,
+        &[
+            meta(CURRENT, "/work/api"),
+            codex_user("The session in front"),
+        ],
+        0,
+    );
+    (root, current)
+}
+
+fn rollout(root: &Path, day: &str, id: &str) -> PathBuf {
+    root.join(format!(
+        "2026/{day}/rollout-2026-{}T09-00-00-{id}.jsonl",
+        day.replace('/', "-")
+    ))
+}
+
+#[test]
+fn codex_lists_rollouts_of_the_same_folder_only() {
+    let (root, current) = codex_tree("codex-folder");
+    write(
+        &rollout(&root, "12/02", &id(1)),
+        &[
+            meta(&id(1), "/work/api"),
+            agents_md(),
+            codex_user("Add a health route"),
+        ],
+        50,
+    );
+    write(
+        &rollout(&root, "11/30", &id(2)),
+        &[meta(&id(2), "/work/api"), codex_user("Older, same folder")],
+        500,
+    );
+    write(
+        &rollout(&root, "12/03", &id(3)),
+        &[meta(&id(3), "/work/website"), codex_user("Another folder")],
+        20,
+    );
+    write(
+        &rollout(&root, "12/03", &id(4)),
+        &[
+            meta(&id(4), "/work/api/client"),
+            codex_user("A child folder"),
+        ],
+        30,
+    );
+    write(
+        &rollout(&root, "12/01", &id(5)),
+        &[meta(&id(5), "/work/apiary"), codex_user("A longer name")],
+        40,
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        [id(1), id(2)]
+    );
+    assert_eq!(
+        got[0].first.as_deref(),
+        Some("Add a health route"),
+        "not the AGENTS.md record"
+    );
+    assert_eq!(got[0].title, None);
+    assert_eq!(got[0].modified, BASE - 50);
+}
+
+#[test]
+fn codex_lists_at_most_20() {
+    let (root, current) = codex_tree("codex-many");
+    for i in 1..=60u32 {
+        write(
+            &rollout(&root, "12/02", &id(i)),
+            &[meta(&id(i), "/work/api"), codex_user("x")],
+            u64::from(i) * 10,
+        );
+    }
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        (1..=20).map(id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn codex_ignores_files_that_are_not_rollouts() {
+    let (root, current) = codex_tree("codex-names");
+    let marker = current.parent().unwrap().join("ran");
+    write(
+        &root.join("2026/12/02/$(touch ran).jsonl"),
+        &[meta(&id(1), "/work/api")],
+        10,
+    );
+    write(
+        &root.join(format!("2026/12/02/rollout-x-{}.jsonl.tmp", id(2))),
+        &[meta(&id(2), "/work/api")],
+        10,
+    );
+    write(
+        &rollout(&root, "12/02", &id(3)),
+        &[meta(&id(3), "/work/api"), codex_user("Real")],
+        20,
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        [id(3)]
+    );
+    assert!(!marker.exists());
+}
+
+// ---- Codex titles: the session index, else the first message far in
+
+/// One entry of Codex's `session_index.jsonl`, in the key order Codex writes.
+fn index_entry(id: &str, name: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","thread_name":{},"updated_at":"2026-12-02T10:00:00.000000000Z"}}"#,
+        serde_json::to_string(name).unwrap()
+    )
+}
+
+/// The Codex home's `session_index.jsonl` beside `root` (its `sessions`).
+fn write_index(root: &Path, lines: &[String]) {
+    let path = root.parent().unwrap().join("session_index.jsonl");
+    write(&path, lines, 0);
+}
+
+/// Instruction records Codex writes before the first user message, about
+/// `bytes` long in all.
+fn preamble(bytes: usize) -> Vec<String> {
+    let chunk = "Follow the house rules for the api folder. ".repeat(200);
+    (0..bytes.div_ceil(chunk.len()))
+        .map(|i| {
+            format!(
+                r#"{{"timestamp":"2026-12-01T10:00:00.300Z","ordinal":{},"type":"response_item","payload":{{"type":"message","role":"developer","content":[{{"type":"input_text","text":"{chunk}"}}]}}}}"#,
+                i + 3
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_codex_title_comes_from_the_session_index() {
+    // The last entry for a session wins; the current session's and other
+    // sessions' entries name nobody listed.
+    let (root, current) = codex_tree("codex-index");
+    write(
+        &rollout(&root, "12/02", &id(1)),
+        &[meta(&id(1), "/work/api"), codex_user("Add a health route")],
+        50,
+    );
+    write(
+        &rollout(&root, "12/02", &id(2)),
+        &[meta(&id(2), "/work/api"), codex_user("Tidy the readme")],
+        60,
+    );
+    write_index(
+        &root,
+        &[
+            index_entry(&id(1), "Health route"),
+            index_entry(CURRENT, "The one in front"),
+            index_entry(&id(9), "Elsewhere"),
+            index_entry(&id(1), "Health route and tests"),
+        ],
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        [id(1), id(2)]
+    );
+    assert_eq!(got[0].title.as_deref(), Some("Health route and tests"));
+    assert_eq!(got[1].title, None);
+    assert_eq!(got[1].first.as_deref(), Some("Tidy the readme"));
+}
+
+#[test]
+fn a_codex_session_without_an_index_entry_shows_its_first_message_far_in() {
+    // Codex writes its instructions first: the person's message sits some
+    // 200 KiB into the rollout, past the 64 KiB a Claude Code log is read.
+    let (root, current) = codex_tree("codex-far");
+    let mut lines = vec![meta(&id(1), "/work/api")];
+    lines.extend(preamble(230 * 1024));
+    lines.push(codex_user("Rename the upload handler"));
+    write(&rollout(&root, "12/02", &id(1)), &lines, 50);
+    write_index(&root, &[index_entry(&id(7), "Another session")]);
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].title, None);
+    assert_eq!(got[0].first.as_deref(), Some("Rename the upload handler"));
+}
+
+#[test]
+fn a_codex_first_message_past_the_bound_stays_untitled() {
+    let (root, current) = codex_tree("codex-past");
+    let mut lines = vec![meta(&id(1), "/work/api")];
+    lines.extend(preamble(sessions::CODEX_FIRST_READ + 16 * 1024));
+    lines.push(codex_user("Too far in"));
+    write(&rollout(&root, "12/02", &id(1)), &lines, 50);
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].title.as_deref(), got[0].first.as_deref()),
+        (None, None)
+    );
+}
+
+#[test]
+fn a_malformed_index_line_is_skipped() {
+    // A line cut mid-write, one that is not JSON, and one that names the
+    // session only inside another's title: the whole entry before them wins.
+    let (root, current) = codex_tree("codex-index-bad");
+    write(
+        &rollout(&root, "12/02", &id(1)),
+        &[
+            meta(&id(1), "/work/api"),
+            codex_user("Draft the pricing page"),
+        ],
+        50,
+    );
+    write_index(
+        &root,
+        &[
+            index_entry(&id(1), "Pricing page"),
+            format!(r#"{{"id":"{}","thread_name":"Half writ"#, id(1)),
+            "not json at all".to_string(),
+            index_entry(
+                &id(8),
+                &format!(r#"{{"id":"{}","thread_name":"Hijack"}}"#, id(1)),
+            ),
+            format!(r#"{{"id":"{}","thread_name":42}}"#, id(1)),
+        ],
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].title.as_deref(), Some("Pricing page"));
+}
+
+// ---- the parser
+
+#[test]
+fn the_parser_wants_the_scripts_end() {
+    let a = id(1);
+    assert_eq!(
+        sessions::parse(&format!("session {a} 100\nfirst Hi\n")),
+        None,
+        "cut off"
+    );
+    assert_eq!(sessions::parse(""), None);
+    assert_eq!(
+        sessions::parse(&format!("session {a} 100\nfirst Hi\nend\n")),
+        Some(Listing::Sessions(vec![Session {
+            id: a.clone(),
+            modified: 100,
+            title: None,
+            first: Some("Hi".into()),
+        }]))
+    );
+}
+
+#[test]
+fn the_parser_drops_what_is_not_a_session() {
+    let a = id(1);
+    let out = format!(
+        "title before any session\nsession not-an-id 5\nfirst for the bad one\nsession {a} x\nsession {a} 7\ntitle  \nfirst   \nsession {CURRENT} 9 extra\nnoise\nend\n"
+    );
+    let Some(Listing::Sessions(got)) = sessions::parse(&out) else {
+        panic!()
+    };
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].id, CURRENT);
+    assert_eq!(
+        got[1],
+        Session {
+            id: a,
+            modified: 7,
+            title: None,
+            first: None
+        }
+    );
+}
+
+#[test]
+fn the_parser_keeps_20_newest_first() {
+    let mut out = String::new();
+    for i in 1..=30u32 {
+        out.push_str(&format!("session {} {}\n", id(i), i));
+    }
+    out.push_str("end\n");
+    let Some(Listing::Sessions(got)) = sessions::parse(&out) else {
+        panic!()
+    };
+    assert_eq!(got.len(), MAX);
+    assert_eq!(got[0].modified, 30);
+    assert_eq!(got[19].modified, 11);
+}
+
+#[test]
+fn session_ids_and_the_resume_text() {
+    assert!(sessions::is_session_id(CURRENT));
+    assert!(sessions::is_session_id(
+        "01a23cd1-99a7-7d22-bf3b-a10ff67699bb"
+    ));
+    assert!(!sessions::is_session_id(""));
+    assert!(!sessions::is_session_id(
+        "aaaaaaaa-1111-4111-8111-11111111111"
+    ));
+    assert!(!sessions::is_session_id(
+        "aaaaaaaa-1111-4111-8111-11111111111\n"
+    ));
+    assert!(!sessions::is_session_id(
+        "AAAAAAAA-1111-4111-8111-111111111111"
+    ));
+    assert!(!sessions::is_session_id(
+        "aaaaaaaa-1111-4111-8111-11111111111;"
+    ));
+    assert_eq!(
+        sessions::resume(CURRENT).as_deref(),
+        Some(format!("/resume {CURRENT}").as_str())
+    );
+    assert_eq!(sessions::resume("x; rm -rf ."), None);
+}

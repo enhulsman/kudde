@@ -16,6 +16,7 @@ use kudde_chat::locate::{self, Lookup};
 use kudde_chat::question::{self, Answer, Moved, Progress, Shape, State};
 use kudde_chat::send::{self, Refusal, Seen};
 use kudde_chat::sent::Display;
+use kudde_chat::sessions::{self, Listing};
 use kudde_chat::{Agent, Health, Image, Item, image, tail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -285,6 +286,28 @@ pub enum ChatSent {
     Unsure,
     /// Nothing was typed; the draft comes back.
     Refused { refusal: ChatRefusal },
+}
+
+/// One of the agent's other sessions in the folder (session-switch D1).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChatSession {
+    /// The id `/resume` takes.
+    pub id: String,
+    /// Its title (Claude Code's `/rename`), on one line; empty when none.
+    pub title: String,
+    /// The person's first message, on one line, cut; empty when none.
+    pub first: String,
+    /// When its file was last written, in seconds since the epoch.
+    pub modified: u64,
+}
+
+/// The sessions sheet's content.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatSessions {
+    /// Newest first, at most 20, the current one left out.
+    Listed { sessions: Vec<ChatSession> },
+    /// "Could not read the sessions: <reason>".
+    Failed { reason: String },
 }
 
 #[derive(uniffi::Object)]
@@ -1011,6 +1034,21 @@ impl Chat {
         })
     }
 
+    /// The agent's other sessions in the current session's folder
+    /// (session-switch D1). Blocks.
+    pub fn sessions(&self) -> ChatSessions {
+        let core = self.core.clone();
+        core.runtime().block_on(self.sessions_async())
+    }
+
+    /// Makes the agent resume session `id`: `/resume <id>` through the
+    /// chat's guarded send (session-switch D2). The draft is not touched.
+    /// Blocks.
+    pub fn switch_session(&self, id: String) -> ChatSent {
+        let core = self.core.clone();
+        core.runtime().block_on(self.switch_async(&id))
+    }
+
     /// Presses Enter once more for a message the agent left in its input
     /// box, after the same checks as a send, against the process and
     /// session it was typed into; true when pressed. Blocks.
@@ -1190,6 +1228,108 @@ fn plan_for(qs: &[question::Question], step: usize, g: &Given) -> Option<Planned
 }
 
 impl Chat {
+    /// [`Chat::sessions`]: the listing script on the desk for the log shown.
+    pub(crate) async fn sessions_async(&self) -> ChatSessions {
+        let failed = |reason: &str| ChatSessions::Failed {
+            reason: reason.into(),
+        };
+        let Some(conn) = self.core.live_conn(&self.machine) else {
+            return failed("not connected");
+        };
+        let Some((agent, session, path)) = self.state.lock().unwrap().shown_log() else {
+            return failed("the session has no log yet");
+        };
+        let argv = json!([
+            "sh",
+            "-c",
+            sessions::SCRIPT,
+            "sh",
+            sessions::agent_arg(agent),
+            path,
+            session
+        ]);
+        let got = match conn
+            .client
+            .call_timeout(
+                "machine.exec",
+                json!({"argv": argv, "timeout": 20}),
+                Duration::from_secs(30),
+            )
+            .await
+        {
+            Ok(got) => got,
+            Err(e) => return failed(&e.to_string()),
+        };
+        if got["truncated"] == true {
+            return failed("the output was cut");
+        }
+        if got["timed_out"] == true {
+            return failed("it took too long");
+        }
+        match exec_stdout(&got).as_deref().and_then(sessions::parse) {
+            Some(Listing::Sessions(list)) => ChatSessions::Listed {
+                sessions: list
+                    .into_iter()
+                    .filter(|s| s.id != session)
+                    .take(sessions::MAX)
+                    .map(|s| ChatSession {
+                        id: s.id,
+                        title: s.title.unwrap_or_default(),
+                        first: s.first.unwrap_or_default(),
+                        modified: s.modified,
+                    })
+                    .collect(),
+            },
+            Some(Listing::Missing) => failed("the log is gone"),
+            None => failed("unexpected output"),
+        }
+    }
+
+    /// [`Chat::switch_session`]: the send's checks, then `/resume <id>`
+    /// guarded by idle, so a turn that started since the list opened makes
+    /// the core refuse it; done has no guard in the core, as for any send.
+    pub(crate) async fn switch_async(&self, id: &str) -> ChatSent {
+        let no = |refusal: ChatRefusal| ChatSent::Refused { refusal };
+        let failed = |reason: &str| {
+            no(ChatRefusal::Failed {
+                reason: reason.into(),
+            })
+        };
+        let Some(text) = sessions::resume(id) else {
+            return failed("Not a session");
+        };
+        let Some(conn) = self.core.live_conn(&self.machine) else {
+            return failed("Not connected");
+        };
+        let c = conn.client;
+        let Some((agent, session)) = self.state.lock().unwrap().shown() else {
+            return no(ChatRefusal::Changed);
+        };
+        let seen_status = match self.check(&c).await {
+            Ok((t, start, l)) => match send::first_check(agent, &session, &seen(&t, start, &l)) {
+                Ok(_) => t.status,
+                Err(r) => return no(refusal(r)),
+            },
+            Err(e) => return failed(&e),
+        };
+        let mut params = json!({"terminal": self.address, "text": text});
+        if seen_status.as_deref() != Some("done") {
+            params["if"] = json!("idle");
+        }
+        match send_outcome(&c.call("terminal.send", params).await) {
+            sent @ (Sent::Typed | Sent::Unsure) => {
+                // A command: the next polls look the session up again.
+                self.state.lock().unwrap().sent(&text, Instant::now());
+                if sent == Sent::Typed {
+                    ChatSent::Typed
+                } else {
+                    ChatSent::Unsure
+                }
+            }
+            Sent::Refused(e) => failed(&e),
+        }
+    }
+
     /// One check of the send target: the terminal and a fresh lookup.
     async fn check(&self, c: &Client) -> Result<(Term, Option<u64>, Lookup), String> {
         let _t = self.timed("check");

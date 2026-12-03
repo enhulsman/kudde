@@ -6,14 +6,18 @@
 
 ## 2. Tests first, from the scenarios
 
-- [ ] 2.1 `kudde-chat`: listing script against scratch folders (titles, first message, untitled, 500 files, hostile names and huge lines, Codex folder filter); parser.
-- [ ] 2.2 `kudde-mobile`: the list call through the hub; the send uses the guarded path.
-- [ ] 2.3 Android: menu item enabled and dimmed; sheet rows, empty and error; draft kept; screenshots in both themes.
-- [ ] 2.4 Record the red runs before implementing.
+- [x] 2.1 `kudde-chat`: listing script against scratch folders (titles, first message, untitled, 500 files, hostile names and huge lines, Codex folder filter); parser. (`tests/sessions.rs`, 19 tests; 4 more for Codex titles, see 2.4.)
+- [x] 2.2 `kudde-mobile`: the list call through the hub; the send uses the guarded path. (`hub/tests/sessions.rs`, 13 tests.)
+- [x] 2.3 Android: menu item enabled and dimmed; sheet rows, empty and error; draft kept; screenshots in both themes. (`ChatSessionsTest`, 14 tests; `ChatSessionRouteTest`, 3 through the real route; `ChatScreenshotTest` scenes `sessions`, `sessions-empty`, `sessions-failed`, `menu-switch`, `menu-switch-working`, paper and graphite.)
+- [x] 2.4 Record the red runs before implementing.
+  - `cargo test -p kudde-chat --test sessions` (3 December): 19 of 19 failed, every one on the `todo!()` stubs of `sessions::parse`, `is_session_id` and `resume`.
+  - `cargo test -p kudde-mobile --lib hub::tests::sessions` (3 December): 13 of 13 failed, every one on the `todo!()` of `Chat::sessions_async` and `Chat::switch_async`.
+  - Codex titles (design D3), 4 tests added once the listing ran: an index entry wins, no entry falls back to a first message 230 KiB in, past the 512 KiB bound stays untitled, a malformed index line is skipped. Against the 64 KiB read (3 December): 3 of 4 failed (no title, no first message); the bound test passed, as nothing was read that far yet.
+  - `./gradlew :app:testDebugUnitTest --tests '*ChatSessionsTest' --tests '*ChatSessionRouteTest' --tests '*ChatScreenshotTest' -Proborazzi.test.verify=true` against the `TODO()` stubs (3 December): `ChatSessionsTest` 14 of 14 failed (12 on `TODO()`, the rest on the missing menu item and sheet), `ChatSessionRouteTest` 3 of 3 failed (no "Switch session" in the menu), `ChatScreenshotTest` the 5 new scenes failed on `TODO()`, its other 29 passed.
 
 ## 3. Implement and verify
 
-- [ ] 3.1 Rust listing call and UniFFI.
-- [ ] 3.2 Android menu, sheet and send.
-- [ ] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
+- [x] 3.1 Rust listing call and UniFFI. (3 December: `cargo test -p kudde-chat --test sessions` 23 of 23, `cargo test -p kudde-mobile --lib hub::tests::sessions` 13 of 13. Two fixes on the way: the Codex sessions root is cut at the last `/sessions/` of the path, not the first, so a home under another `sessions` folder is not scanned whole; and the hub tests' fake core now knows the listing script as a chat read, where it had answered it as the start sheet's. One test was wrong and is fixed: the cut-escape case wrote two literal "é" (199 bytes, no cut) where it meant two JSON `\u00e9` escapes cut at 200 bytes.)
+- [x] 3.2 Android menu, sheet and send. (3 December: `ChatSessionsTest` 14 of 14, `ChatSessionRouteTest` 3 of 3, the 5 scenes recorded and verified in both themes. The menu panel now refuses a tap on a dimmed item itself, not only the menu around it. Two tests were wrong and are fixed: they opened the title bar's menu in a bare activity, whose popup never lets the looper go idle (the Changes-only menu as well), so the run hung; they now show the menu's panel with the item the chat builds, as the screenshot test does, with every assertion kept.)
+- [x] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`. (3 December: kudde-chat all suites; kudde-mobile 266 lib tests, 329 with `vt`; clippy `-D warnings` with and without `vt`; fmt; Android 1553 unit tests with Roborazzi verify, no existing golden changed; debug APK built.)
 - [ ] 3.4 Phone check with a throwaway agent.

@@ -10,6 +10,7 @@ pub mod locate;
 pub mod question;
 pub mod send;
 pub mod sent;
+pub mod sessions;
 pub mod tail;
 
 use serde_json::Value;
