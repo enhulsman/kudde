@@ -26,6 +26,14 @@ fn op(operation: &str, content: &str) -> String {
     .to_string()
 }
 
+/// The person's prompt as Claude Code logs it.
+fn prompt(text: &str) -> String {
+    json!({"type": "user", "sessionId": SESSION, "uuid": "p1",
+           "timestamp": "2026-12-03T09:59:00.000Z",
+           "message": {"role": "user", "content": text}})
+    .to_string()
+}
+
 fn removed(content: &str) -> String {
     json!({"type": "queue-operation", "operation": "remove",
            "timestamp": "2026-12-03T10:00:00.000Z", "sessionId": SESSION,
@@ -248,7 +256,8 @@ async fn three_queued_come_back_in_order() {
 #[tokio::test(start_paused = true)]
 async fn the_agent_was_faster_and_the_recalled_prompt_is_cleared() {
     let mut r = rig("tb-faster");
-    let queued = [op("enqueue", "Run the tests")];
+    // The older prompt Up recalls is one the log holds (check 251).
+    let queued = [prompt("Explain the build"), op("enqueue", "Run the tests")];
     let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
     let got = spawn_take_back(&chat);
     serves_check(&mut core, "working", SESSION).await;
@@ -326,8 +335,9 @@ async fn another_queued_message_on_screen_presses_nothing() {
     let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
     let got = spawn_take_back(&chat);
     serves_check(&mut core, "working", SESSION).await;
-    serves_log(&mut core, end, &[]).await;
+    let end = serves_log(&mut core, end, &[]).await;
     serves_screen(&mut core, &hint(&["Check the docs"])).await;
+    serves_log(&mut core, end, &[]).await;
     assert_eq!(
         got.await.unwrap(),
         refused(ChatTakeBackRefusal::NotOnScreen)
@@ -405,8 +415,9 @@ async fn no_up_without_the_hint_on_screen() {
     let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
     let got = spawn_take_back(&chat);
     serves_check(&mut core, "working", SESSION).await;
-    serves_log(&mut core, end, &[]).await;
+    let end = serves_log(&mut core, end, &[]).await;
     serves_screen(&mut core, &empty()).await;
+    serves_log(&mut core, end, &[]).await;
     assert_eq!(
         got.await.unwrap(),
         refused(ChatTakeBackRefusal::NotOnScreen)
@@ -503,5 +514,65 @@ async fn not_connected_refuses_before_any_call() {
             }
         ),
         "{got:?}"
+    );
+}
+
+// ---- check 251
+
+#[tokio::test(start_paused = true)]
+async fn the_agent_taking_it_in_before_the_screen_read_shows_the_note() {
+    // The fresh read still saw it queued; the agent took it before the
+    // screen read, so neither queue nor hint shows. The log, read once
+    // more, says so: the existing note, nothing pressed.
+    let mut r = rig("tb-taken-late");
+    let queued = [op("enqueue", "Run the tests")];
+    let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
+    let got = spawn_take_back(&chat);
+    serves_check(&mut core, "working", SESSION).await;
+    let end = serves_log(&mut core, end, &[]).await;
+    serves_screen(&mut core, &empty()).await;
+    serves_log(&mut core, end, &[removed("Run the tests")]).await;
+    assert_eq!(got.await.unwrap(), ChatTakeBack::AlreadyTaken);
+    nothing_more(&mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_resumed_under_another_process_since_the_send_refuses() {
+    // The phone's send went to PID; the same session now runs under another
+    // process. The baseline is the send's target, not the process at the tap.
+    let mut r = rig("tb-resumed");
+    let queued = [op("enqueue", "Run the tests")];
+    let (mut core, chat, _) = open_chat(&mut r, Agent::Claude, &queued).await;
+    chat.sent_to_for_test(PID, Some(START), SESSION);
+    let got = spawn_take_back(&chat);
+    serves_process(&mut core, PID + 1, START + 7).await;
+    assert_eq!(got.await.unwrap(), refused(ChatTakeBackRefusal::Changed));
+    nothing_more(&mut core).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_process_the_send_went_to_may_take_it_back() {
+    let mut r = rig("tb-sent-to");
+    let queued = [op("enqueue", "Run the tests")];
+    let (mut core, chat, end) = open_chat(&mut r, Agent::Claude, &queued).await;
+    chat.sent_to_for_test(PID, Some(START), SESSION);
+    let got = spawn_take_back(&chat);
+    serves_check(&mut core, "working", SESSION).await;
+    let end = serves_log(&mut core, end, &[]).await;
+    serves_screen(&mut core, &hint(&["Run the tests"])).await;
+    serves_check(&mut core, "working", SESSION).await;
+    let up = takes_keys(&mut core, &["up"]).await;
+    core.reply(&up, json!({"turn": 3})).await;
+    serves_log(&mut core, end, &[op("popAll", "Run the tests")]).await;
+    serves_screen(&mut core, &screen(&[], &["❯ Run the tests"])).await;
+    serves_check(&mut core, "working", SESSION).await;
+    let clear = takes_keys(&mut core, &["ctrl+u"]).await;
+    core.reply(&clear, json!({"turn": 3})).await;
+    serves_screen(&mut core, &empty()).await;
+    assert_eq!(
+        got.await.unwrap(),
+        ChatTakeBack::Returned {
+            messages: vec!["Run the tests".into()]
+        }
     );
 }

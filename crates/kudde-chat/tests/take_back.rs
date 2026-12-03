@@ -241,6 +241,8 @@ struct Desk {
     events: Vec<String>,
     /// Screen reads left that still show the screen before the last keys.
     stale: Option<(String, usize)>,
+    /// The person's prompts the log holds (what Up may recall from them).
+    prompts: Vec<String>,
     // How this run goes wrong.
     agent_first: bool,
     typed_after_up: Option<String>,
@@ -271,6 +273,7 @@ impl Desk {
         Desk {
             queue: texts.iter().map(|t| t.to_string()).collect(),
             history: vec!["Explain the build".into()],
+            prompts: vec!["Explain the build".into()],
             ..Desk::default()
         }
     }
@@ -305,7 +308,9 @@ impl Desk {
     fn render(&self) -> String {
         let mut s: Vec<String> = vec!["● Running the build".into(), "  ⎿  Running…".into()];
         for q in &self.queue {
-            s.push(format!("❯ {}", q.lines().next().unwrap_or("")));
+            for (i, l) in q.lines().enumerate() {
+                s.push(format!("{}{l}", if i == 0 { "❯ " } else { "  " }));
+            }
         }
         if !self.queue.is_empty() {
             s.push("  Queued · ctrl+enter to send now".into());
@@ -466,6 +471,7 @@ impl Desk {
 fn run_with(desk: &mut Desk, queued: &[&str]) -> (Outcome, Duration) {
     let queued = queued.iter().map(|q| q.to_string()).collect();
     let (mut tb, mut next) = TakeBack::new(queued);
+    tb.recalls(desk.prompts.clone());
     // Each call takes this long at the desk.
     let call = Duration::from_millis(10);
     let mut now = Duration::ZERO;
@@ -543,6 +549,7 @@ fn the_agent_was_faster_and_the_older_prompt_up_recalled_is_cleared() {
     let mut desk = Desk::queued(&["Run the tests"]);
     desk.agent_first = true;
     desk.history = vec!["Explain the build\nand the tests".into()];
+    desk.prompts = desk.history.clone();
     let (got, _) = run(&mut desk);
     assert_eq!(got, Outcome::AlreadyTaken);
     assert_eq!(desk.input, "", "the recalled prompt is cleared");
@@ -911,4 +918,133 @@ fn the_log_is_read_again_until_the_record_comes_within_the_second() {
             after: Duration::ZERO
         }
     );
+}
+
+// ---- check 251
+
+#[test]
+fn a_line_break_typed_after_what_up_brought_back_is_not_cleared() {
+    // White space is not stripped: an empty further line is the owner's.
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.typed_same_line = Some("\n".into());
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
+    assert_eq!(desk.input, "Run the tests\n");
+}
+
+#[test]
+fn a_space_typed_inside_a_wrapped_line_is_not_cleared() {
+    let text = "Run the whole test suite and then tell me which ones fail";
+    let mut desk = Desk::queued(&[text]);
+    desk.typed_same_line = Some(" x".into());
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.input, format!("{text} x"));
+}
+
+#[test]
+fn a_paste_placeholder_of_another_size_is_not_cleared() {
+    let text = "Run the tests\nthen the linter\nthen report";
+    let mut desk = Desk::queued(&[text]);
+    desk.paste_shows = Some("[Pasted text #1 +5 lines]".into());
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
+}
+
+#[test]
+fn a_recalled_prompt_the_log_does_not_hold_is_not_cleared() {
+    // A History border alone proves nothing: only a prompt of this session,
+    // shown exactly, is what Up recalled.
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.agent_first = true;
+    desk.prompts.clear();
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.keys_pressed(), keys(&[&["up"]]));
+    assert_eq!(desk.input, "Explain the build");
+}
+
+#[test]
+fn a_recalled_prompt_with_text_typed_after_it_is_not_cleared() {
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.agent_first = true;
+    desk.typed_same_line = Some(" now".into());
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Unclean);
+    assert_eq!(desk.input, "Explain the build now");
+}
+
+#[test]
+fn a_shorter_message_queued_on_screen_does_not_authorise_up() {
+    let mut desk = Desk::queued(&["Run"]);
+    let (got, _) = run_with(&mut desk, &["Run the tests"]);
+    assert_eq!(got, Outcome::NotOnScreen);
+    assert!(desk.keys_pressed().is_empty());
+}
+
+#[test]
+fn only_a_visibly_cut_message_matches_its_start() {
+    let hint = format!("❯ {HINT}");
+    let q = vec!["Run the tests".to_string()];
+    let cut = screen_with(&["❯ Run the te…"], BOX_RULE, &[&hint]);
+    assert!(take_back::shows_queue(&cut, &q));
+    let short = screen_with(&["❯ Run the te"], BOX_RULE, &[&hint]);
+    assert!(!take_back::shows_queue(&short, &q));
+    let whole = screen_with(&["❯ Run the tests"], BOX_RULE, &[&hint]);
+    assert!(take_back::shows_queue(&whole, &q));
+}
+
+#[test]
+fn a_pop_all_of_a_text_not_queued_is_dropped() {
+    let mut desk = Desk::queued(&["Run the tests"]);
+    desk.before_pop = vec![record("popAll", Some("Something else"))];
+    let (got, _) = run(&mut desk);
+    assert_eq!(got, Outcome::Returned(vec!["Run the tests".into()]));
+    assert_eq!(desk.input, "");
+}
+
+#[test]
+fn a_record_in_a_reply_after_the_second_is_late() {
+    // The read began in time, its reply came after: the popAll is late, so
+    // what the box holds is not provably Up's and stays at the desk.
+    let (mut tb, _) = TakeBack::new(vec!["Run the tests".into()]);
+    let hint = screen_with(&["❯ Run the tests"], BOX_RULE, &[&format!("❯ {HINT}")]);
+    assert_eq!(
+        tb.screen(Ok(&hint), Duration::ZERO),
+        Do::Keys(vec!["up".into()])
+    );
+    tb.keys(true, Duration::ZERO);
+    let pop = record("popAll", Some("Run the tests")) + "\n";
+    let late = RECORD_WAIT + Duration::from_millis(1);
+    assert_eq!(
+        tb.log(Ok(&pop), late),
+        Do::Screen {
+            after: Duration::ZERO
+        }
+    );
+    let boxed = screen_with(&[], BOX_RULE, &["❯ Run the tests"]);
+    let mut now = late;
+    let got = loop {
+        now += GAP;
+        match tb.screen(Ok(&boxed), now) {
+            Do::Screen { .. } => continue,
+            other => break other,
+        }
+    };
+    assert_eq!(got, Do::Done(Outcome::Unclean));
+}
+
+#[test]
+fn a_joined_pop_all_returns_one_text_per_message() {
+    let mut desk = Desk::queued(&["first", "second"]);
+    desk.no_record = true;
+    desk.before_pop = vec![record("popAll", Some("first\nsecond"))];
+    let (got, _) = run(&mut desk);
+    assert_eq!(
+        got,
+        Outcome::Returned(vec!["first".into(), "second".into()])
+    );
+    assert_eq!(desk.input, "");
 }

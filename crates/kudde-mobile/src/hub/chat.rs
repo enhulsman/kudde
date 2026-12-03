@@ -2589,6 +2589,17 @@ impl Chat {
             },
             Err(e) => return failed(e),
         };
+        // The baseline is the process the phone's send went to, where it
+        // went to this session: a session resumed since under another
+        // process is not the one holding that message (check 251).
+        let sent_to = self.sent_to.lock().unwrap().clone();
+        let target = match sent_to.filter(|s| s.session == target.session) {
+            Some(s) if s.pid != target.pid || s.proc_start != target.proc_start => {
+                return refused(Refusal::Changed);
+            }
+            Some(s) => s,
+            None => target,
+        };
         // What the phone showed queued: the chat's last read.
         let shown = self.state.lock().unwrap().queued();
         let fresh = match self.read_new(&c).await {
@@ -2596,21 +2607,26 @@ impl Chat {
             Err(e) => return failed(e),
         };
         let queued = self.state.lock().unwrap().queued();
-        if queued.is_empty() {
-            // The agent took in what the phone showed queued (a `remove`,
-            // not an Up at the desk): the same note as just after Up.
-            let popped = take_back::queue_ops(&fresh)
-                .iter()
-                .any(|o| matches!(o, take_back::QueueOp::PopAll(_)));
-            if !shown.is_empty() && !popped {
-                return ChatTakeBack::AlreadyTaken;
-            }
+        // The agent took in what the phone showed queued (a `remove`, not an
+        // Up at the desk): the same note as just after Up.
+        if !shown.is_empty() && self.taken_in(&fresh) {
+            return ChatTakeBack::AlreadyTaken;
         }
+        let prompts = self.state.lock().unwrap().prompts();
         let began = tokio::time::Instant::now();
         let (mut tb, mut next) = take_back::TakeBack::new(queued);
+        tb.recalls(prompts);
         let mut pressed = false;
         loop {
             next = match next {
+                // The queue gone from the screen before Up: the log, read
+                // once more, says whether the agent took it in (check 251).
+                take_back::Do::Done(take_back::Outcome::NotOnScreen) if !pressed => {
+                    return match self.read_new(&c).await {
+                        Ok(more) if self.taken_in(&more) => ChatTakeBack::AlreadyTaken,
+                        _ => taken_back(take_back::Outcome::NotOnScreen),
+                    };
+                }
                 take_back::Do::Done(o) => return taken_back(o),
                 take_back::Do::Screen { after } => {
                     tokio::time::sleep(after).await;
@@ -2644,6 +2660,15 @@ impl Chat {
         }
     }
 
+    /// Nothing is queued any more and the log's new lines `fresh` took it in
+    /// (no `popAll`: not an Up at the desk).
+    fn taken_in(&self, fresh: &str) -> bool {
+        let popped = take_back::queue_ops(fresh)
+            .iter()
+            .any(|o| matches!(o, take_back::QueueOp::PopAll(_)));
+        !popped && self.state.lock().unwrap().queued().is_empty()
+    }
+
     /// Reads what the log gained into the chat (as a poll does) and gives
     /// those lines back.
     async fn read_new(&self, c: &Client) -> Result<String, String> {
@@ -2664,6 +2689,17 @@ impl Chat {
             }
         }
         Ok(text)
+    }
+
+    /// As if a send from the phone had gone to this process and session.
+    #[cfg(test)]
+    pub(crate) fn sent_to_for_test(&self, pid: i64, proc_start: Option<u64>, session: &str) {
+        *self.sent_to.lock().unwrap() = Some(send::Target {
+            agent: Agent::Claude,
+            pid,
+            proc_start,
+            session: session.into(),
+        });
     }
 
     /// Holds the log's call with no result as if the hook's record had

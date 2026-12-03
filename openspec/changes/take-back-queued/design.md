@@ -51,6 +51,34 @@ pressed. On the phone, no Enter and no send goes during a take-back, no
 Enter goes afterwards for a message a take-back left at the desk, and
 equal texts are matched once per queue entry.
 
+Check 251 (3 December), again without new texts: the box is compared
+with what Up brought back exactly, only padding at a line's end aside; a
+paste placeholder counts only when its size is the text's; queued messages
+on screen match exactly, or by their start only where the screen cut them
+with "…"; a `popAll` naming no queued message is dropped, one naming
+several gives each back on its own, and a record in a reply after the
+second is late. An older prompt under a "History" border is cleared only
+when it is exactly one of the person's prompts the log holds (the approved
+"agent was faster" scenario stays; one the log does not hold is left with
+the second note). The process baseline is the one the phone's send went
+to, where the phone sent to this session. A queue gone from the screen
+before Up reads the log once more: taken in shows the first note. On the
+phone, a take-back that ends with either note stops the automatic Enter
+for every pending message with the same text.
+
+Known limits, no extra handling:
+
+- Text typed at the desk in the short time between the box read and the
+  clearing keys is cleared with it (and an appended space at a line's end
+  is never visible on the screen).
+- A queued message containing "ctrl+enter to send now" is read as the
+  queue's own line, so the screen check may count it wrongly.
+- When the clearing keys land but their reply, or the confirming screen
+  read, fails, the text is gone from the desk and not in the phone's
+  draft; the second note shows.
+- The key call names no process: a check of the process and session goes
+  right before each one, and a change in between is not caught.
+
 ### D3. The look
 
 A queued Claude Code bubble is drawn dimmed. The newest queued bubble has

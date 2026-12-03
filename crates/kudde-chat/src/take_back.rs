@@ -53,9 +53,16 @@ pub fn input_box(screen: &str) -> Option<InputBox> {
     let first = first
         .strip_prefix('❯')
         .or_else(|| first.strip_prefix('>'))?;
-    let texts: Vec<String> = std::iter::once(first)
-        .chain(inside[1..].iter().copied())
-        .map(|l| l.trim().to_owned())
+    // The text as drawn: after the sign and its space, further lines after
+    // their indent; only the padding at a line's end is not the text's.
+    let first = first.strip_prefix([' ', '\u{a0}']).unwrap_or(first);
+    let indent = |l: &'_ str| -> String {
+        let l = l.strip_prefix(' ').unwrap_or(l);
+        l.strip_prefix(' ').unwrap_or(l).to_owned()
+    };
+    let texts: Vec<String> = std::iter::once(first.to_owned())
+        .chain(inside[1..].iter().map(|l| indent(l)))
+        .map(|l| l.trim_end().to_owned())
         .collect();
     // Exactly the hint: text the owner typed that only begins like it is text.
     if texts.len() == 1 && texts[0] == HINT {
@@ -119,9 +126,71 @@ pub fn queue_shown(screen: &str) -> Vec<String> {
     shown
 }
 
-/// White space taken out: a wrap or a line break is not part of the text.
-fn flat(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect()
+/// The words, one space apart: how the queue above the box draws a text
+/// (its line breaks and wraps as spaces).
+fn words(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The further lines a paste placeholder ("[Pasted text #1 +2 lines]")
+/// stands for; none for any other text.
+fn placeholder(s: &str) -> Option<usize> {
+    let rest = s.trim().strip_prefix("[Pasted text #")?;
+    let (n, rest) = rest.split_once(' ')?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let rest = rest.strip_prefix('+')?;
+    let rest = rest
+        .strip_suffix(" lines]")
+        .or_else(|| rest.strip_suffix(" line]"))?;
+    rest.parse().ok()
+}
+
+/// A placeholder of the same size as `text`: as many further lines.
+fn placeholder_for(shown: &str, text: &str) -> bool {
+    let further = text.matches('\n').count();
+    further > 0 && placeholder(shown) == Some(further)
+}
+
+/// Whether the box's `lines` (padding at their ends off) draw exactly
+/// `text`: each break between two lines is a line break of the text, or a
+/// wrap (nothing, or the spaces the wrap left at the line's end, and never
+/// onto an empty line). Only spaces at the very end may be missing.
+fn draws(lines: &[String], text: &str) -> bool {
+    let pad = |s: &str| s.chars().all(|c| c == ' ' || c == '\t');
+    let mut at: Vec<usize> = vec![0];
+    for (i, line) in lines.iter().enumerate() {
+        let last = i + 1 == lines.len();
+        let mut next: Vec<usize> = Vec::new();
+        for &p in &at {
+            let Some(after) = text[p..].strip_prefix(line.as_str()) else {
+                continue;
+            };
+            let end = p + line.len();
+            if last {
+                if pad(after) {
+                    return true;
+                }
+                continue;
+            }
+            let spaces = after.len() - after.trim_start_matches([' ', '\t']).len();
+            if text[end + spaces..].starts_with('\n') {
+                next.push(end + spaces + 1);
+            }
+            if !lines[i + 1].is_empty() {
+                next.push(end);
+                next.push(end + spaces);
+            }
+        }
+        next.sort_unstable();
+        next.dedup();
+        if next.is_empty() {
+            return false;
+        }
+        at = next;
+    }
+    false
 }
 
 /// A queued message as the screen shows it, without the desk's wrapping
@@ -138,18 +207,22 @@ fn shown_text(s: &str) -> String {
 }
 
 /// The screen shows `queued` (the log's texts, oldest first) and nothing
-/// else queued: one entry per message, in order, each its text or its start
-/// (a long one is cut, a multi-line one shows its first line or a paste
-/// placeholder).
+/// else queued: one entry per message, in order, each exactly its text, its
+/// start where the screen visibly cut it ("…"), or a paste placeholder of
+/// its size.
 pub fn shows_queue(screen: &str, queued: &[String]) -> bool {
     let shown = queue_shown(screen);
     shown.len() == queued.len()
         && shown.iter().zip(queued).all(|(s, q)| {
-            let s = flat(&shown_text(s));
-            let s = s.trim_end_matches('…');
-            let q = flat(&unwrap_sent(q));
+            let q = unwrap_sent(q);
+            let (s, m) = (words(&shown_text(s)), words(&q));
+            // Exactly the text, or its start where the screen cut it with
+            // an ellipsis, or a paste placeholder of its size.
+            let cut = s.strip_suffix('…').map(str::trim_end);
             !s.is_empty()
-                && (q.starts_with(s) || (s.starts_with("[Pastedtext#") && q.len() > s.len()))
+                && (s == m
+                    || cut.is_some_and(|c| !c.is_empty() && m.starts_with(c))
+                    || placeholder_for(&s, &q))
         })
 }
 
@@ -271,6 +344,17 @@ pub enum Outcome {
     Failed(String),
 }
 
+/// One queued message a `popAll` record gave back.
+#[derive(Clone, Debug)]
+struct Popped {
+    /// The message as the log held it queued (without the desk's wrapping):
+    /// what goes back to the phone.
+    own: String,
+    /// How the box may show it: the record's own text as well, wrapping and
+    /// all, when the record names this message alone.
+    raw: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     /// The screen must show the hint before Up.
@@ -296,7 +380,10 @@ pub struct TakeBack {
     /// Of those, the ones no record has accounted for yet: each `popAll`,
     /// `remove` or `dequeue` takes its own.
     waiting: Vec<String>,
-    popped: Vec<String>,
+    /// What the `popAll` records gave back, one per queued message.
+    popped: Vec<Popped>,
+    /// The person's prompts the log holds: what Up may recall instead.
+    prompts: Vec<String>,
     /// When the stage that waits on the desk began.
     since: Duration,
 }
@@ -311,6 +398,7 @@ impl TakeBack {
             waiting: queued.clone(),
             queued,
             popped: Vec::new(),
+            prompts: Vec::new(),
             since: Duration::ZERO,
         };
         let first = if none {
@@ -321,6 +409,12 @@ impl TakeBack {
             }
         };
         (tb, first)
+    }
+
+    /// The person's prompts the log holds: an older prompt Up recalls is
+    /// cleared only when the box shows exactly one of them.
+    pub fn recalls(&mut self, prompts: Vec<String>) {
+        self.prompts = prompts;
     }
 
     fn done(&mut self, o: Outcome) -> Do {
@@ -420,6 +514,15 @@ impl TakeBack {
         let Ok(text) = got else {
             return self.done(Outcome::Unclean);
         };
+        // A reply after the second is late, whenever its read began: its
+        // records count for nothing (the box then shows what stays).
+        if now.saturating_sub(self.since) >= RECORD_WAIT {
+            self.stage = Stage::Box;
+            self.since = now;
+            return Do::Screen {
+                after: Duration::ZERO,
+            };
+        }
         // Each record accounts for its own message, as the parser reads them.
         fn take(waiting: &mut Vec<String>, t: &str) {
             let t = unwrap_sent(t);
@@ -429,11 +532,16 @@ impl TakeBack {
         }
         for op in queue_ops(text) {
             match op {
+                // One text back per message it names; a record naming none
+                // is dropped.
                 QueueOp::PopAll(t) => {
                     if let Some(r) = popped_entries(&self.waiting, &t) {
-                        self.waiting.drain(r);
+                        let one = r.len() == 1;
+                        for own in self.waiting.drain(r) {
+                            let raw = one.then(|| t.clone());
+                            self.popped.push(Popped { own, raw });
+                        }
                     }
-                    self.popped.push(t);
                 }
                 QueueOp::Remove(t) => take(&mut self.waiting, &t),
                 // Queued after the check: Up takes it along.
@@ -457,33 +565,18 @@ impl TakeBack {
     }
 
     /// How many lines to clear when the box provably holds only what Up
-    /// brought back (design D1, D2; check 249); none otherwise, and then no
-    /// key goes. With `popAll`: the box shows exactly those texts in order
-    /// (white space aside: a long line wraps), or a paste placeholder for
-    /// one; a further line or a word typed after them is not Up's. Without:
-    /// only an older prompt Up recalled, under a "History" border.
+    /// brought back (design D1, D2; checks 249 and 251); none otherwise, and
+    /// then no key goes. With `popAll`: the box draws exactly those texts,
+    /// one after the other on lines of their own (only padding at a line's
+    /// end aside), or a paste placeholder of a text's size. Without: an older
+    /// prompt Up recalled, under a "History" border, drawn exactly as one of
+    /// the person's prompts the log holds.
     fn ours(&self, shown: &[String], recalled: bool) -> Option<usize> {
         if self.popped.is_empty() {
-            return recalled.then_some(shown.len());
+            let known = recalled && self.prompts.iter().any(|p| draws(shown, p));
+            return known.then_some(shown.len());
         }
-        if recalled {
-            return None;
-        }
-        let shown_flat = flat(&shown.join("\n"));
-        let mut rest = shown_flat.as_str();
-        for t in &self.popped {
-            let (raw, own) = (flat(t), flat(&unwrap_sent(t)));
-            if let Some(r) = rest.strip_prefix(raw.as_str()).filter(|_| !raw.is_empty()) {
-                rest = r;
-            } else if let Some(r) = rest.strip_prefix(own.as_str()).filter(|_| !own.is_empty()) {
-                rest = r;
-            } else if rest.starts_with("[Pastedtext#") && rest.contains(']') {
-                rest = &rest[rest.find(']')? + 1..];
-            } else {
-                return None;
-            }
-        }
-        if !rest.is_empty() {
+        if recalled || !holds(shown, &self.popped) {
             return None;
         }
         // A placeholder stands for more lines than it shows: extra presses on
@@ -491,7 +584,7 @@ impl TakeBack {
         let own_lines: usize = self
             .popped
             .iter()
-            .map(|t| t.split('\n').count().max(1))
+            .map(|p| p.own.split('\n').count().max(1))
             .sum();
         Some(shown.len().max(own_lines))
     }
@@ -500,7 +593,7 @@ impl TakeBack {
         let texts: Vec<String> = self
             .popped
             .iter()
-            .map(|t| unwrap_sent(t))
+            .map(|p| p.own.clone())
             .filter(|t| !t.is_empty())
             .collect();
         if texts.is_empty() {
@@ -509,4 +602,21 @@ impl TakeBack {
             Outcome::Returned(texts)
         }
     }
+}
+
+/// The box's `lines` hold exactly the `popped` messages in order, each on
+/// lines of its own: drawn as its text (the record's or the log's) or as a
+/// paste placeholder of its size.
+fn holds(lines: &[String], popped: &[Popped]) -> bool {
+    let Some((p, rest)) = popped.split_first() else {
+        return lines.is_empty();
+    };
+    if lines.first().is_some_and(|l| placeholder_for(l, &p.own)) && holds(&lines[1..], rest) {
+        return true;
+    }
+    (1..=lines.len()).any(|k| {
+        let mine = &lines[..k];
+        (draws(mine, &p.own) || p.raw.as_deref().is_some_and(|r| draws(mine, r)))
+            && holds(&lines[k..], rest)
+    })
 }

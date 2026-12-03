@@ -210,8 +210,10 @@ class ChatState {
         return true
     }
 
+    /** The queued messages, and any other with the same text: the desk box may hold that text now (check 251). */
     private fun holdBack() {
-        pending = pending.map { if (it.queued) it.copy(heldBack = true) else it }
+        val texts = pending.filter { it.queued }.map { it.text.trim() }.toSet()
+        pending = pending.map { if (it.queued || it.text.trim() in texts) it.copy(heldBack = true) else it }
     }
 
     /** What the desk answered a take-back (take-back-queued D1, D3). */

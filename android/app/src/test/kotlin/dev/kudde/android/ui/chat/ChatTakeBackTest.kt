@@ -317,6 +317,33 @@ class ChatTakeBackTest {
     }
 
     @Test
+    fun afterAnUncleanTakeBackNoEqualTextSendEntersTheTextAtTheDesk() {
+        // Check 251: the second "Then push it" never showed queued, but the desk box holds the same text.
+        val s = ChatState()
+        val first = s.sent("Then push it", 0, rows, "working", now = 0)
+        val second = s.sent("Then push it", 0, rows, "working", now = 0)
+        s.typed(first.id, now = 0)
+        s.typed(second.id, now = 0)
+        s.pending = followPending(s.pending, rows, "working", now = 1_000, claudeQueued(listOf("Then push it")))
+        assertTrue(s.takeBackStarted())
+        s.tookBack(ChatTakeBack.Unclean)
+        assertNull(s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
+    }
+
+    @Test
+    fun afterTheAgentWasFasterNoEqualTextSendEntersEither() {
+        val s = ChatState()
+        val first = s.sent("Then push it", 0, rows, "working", now = 0)
+        val second = s.sent("Then push it", 0, rows, "working", now = 0)
+        s.typed(first.id, now = 0)
+        s.typed(second.id, now = 0)
+        s.pending = followPending(s.pending, rows, "working", now = 1_000, claudeQueued(listOf("Then push it")))
+        s.takeBackStarted()
+        s.tookBack(ChatTakeBack.AlreadyTaken)
+        assertNull(s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
+    }
+
+    @Test
     fun noEnterGoesWhileATakeBackRuns() {
         val s = sent("Then push it")
         assertTrue(s.takeBackStarted())
