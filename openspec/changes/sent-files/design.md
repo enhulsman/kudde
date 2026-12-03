@@ -49,10 +49,28 @@ application/zip 9, image/gif 2, application/pdf 1. Delivered sizes: median
    cache and viewer (the viewer's swipe covers the item's images).
 5. **Video.** Platform `VideoView` with `MediaController` in a full-screen
    route, from the cached file (pick 1). No inline playback in the list.
-6. **Open with.** A `FileProvider` over the cache folder and
+6. **Markdown.** A `.md`/`text/markdown` file draws as a file row; a tap
+   opens a full-screen route titled with the file name that renders the
+   cached file with the chat's `ChatMarkdown`, decoded as UTF-8 with
+   replacement. A Markdown file over 1 MB opens with another app instead
+   (the renderer lays out the whole text at once).
+7. **What a tap does follows the type, not `display`.** `display:
+   "attach"` only changes how a file is drawn (a row); a tap on an image,
+   video or Markdown row still opens it in the app.
+8. **Open with.** A `FileProvider` over the cache folder and
    `ACTION_VIEW` with the media type and read permission; with no handler,
-   the toast text. The cache folder is the app's cache dir under
-   `sent-files/`, so Android may clear it (pick 2).
+   a notice with the approved text and a Save action. HTML is a file row
+   like any other: no web view in this change. The cache folder is the
+   app's cache dir under `sent-files/`, so Android may clear it (pick 2).
+9. **Save.** `ActivityResultContracts.CreateDocument(<media type>)` with
+   the file's name suggested, as `MachinesRoute` does for the export; the
+   bridge fetches the file into the cache first (same size check), then
+   the app copies the cached file to the chosen URI off the main thread.
+   No storage permission (minSdk 31, and the system dialog grants the
+   write). A missing media type falls back to
+   `application/octet-stream`. Chosen over a straight write into
+   Downloads through `MediaStore`: no folder name to pick, no name
+   clashes, and the person sees where it goes; the cost is one more step.
 
 ## Risks
 

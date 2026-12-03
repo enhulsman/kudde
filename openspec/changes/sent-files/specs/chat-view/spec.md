@@ -34,8 +34,8 @@ SHALL NOT be fetched. The item SHALL NOT show as a tool row.
 The phone SHALL fetch a sent file by its path when its thumbnail comes into
 view or its tile or row is tapped, in pieces when it is larger than one
 fetch carries, and SHALL keep it in the app's cache, keyed by session and
-the file's id (its path when there is none). It SHALL NOT write sent files
-to the phone's shared folders. Before fetching it SHALL compare the file's
+the file's id (its path when there is none). It SHALL NOT write a sent file
+outside the app's cache unless the person saves it. Before fetching it SHALL compare the file's
 current size with the size in the log: a differing size SHALL show
 "Changed since it was sent" and fetch nothing; a file gone from the
 machine and not in the cache SHALL show "No longer on the machine"; a file
@@ -58,13 +58,16 @@ fetch while it exists.
 - **WHEN** Ezra opens a video he played earlier in this app's life and the machine has deleted it
 - **THEN** the cached copy plays
 
-### Requirement: Videos play and other files open in another app
+### Requirement: Videos and Markdown show in the app, other files open in another app
 A tap on a video tile SHALL play the video full screen with play, pause and
 a seek bar; a video Android cannot play SHALL show "This video cannot play
-here". A tap on a file row SHALL offer the phone's apps that open the
-file's type; when there are none it SHALL show "No app on this phone opens
-this file". TalkBack SHALL read a tile or row as its name, its size and
-"sent by the agent".
+here". A tap on a Markdown file SHALL show it full screen, titled with the
+file's name, drawn as the chat draws an answer. What a tap does SHALL
+follow the file's type, also when the agent sent the files as attachments.
+A tap on any other file's row, HTML included, SHALL offer the phone's apps
+that open the file's type; when there are none it SHALL show "No app on
+this phone opens this file" with a Save action. TalkBack SHALL read a tile
+or row as its name, its size and "sent by the agent".
 
 #### Scenario: A PDF
 - **WHEN** Ezra taps a row for a PDF and the phone has a PDF reader
@@ -72,4 +75,44 @@ this file". TalkBack SHALL read a tile or row as its name, its size and
 
 #### Scenario: A zip with no app for it
 - **WHEN** Ezra taps a row for a zip and no app opens zips
-- **THEN** "No app on this phone opens this file" shows
+- **THEN** "No app on this phone opens this file" shows with a Save action
+
+#### Scenario: A Markdown file
+- **WHEN** Ezra taps a row for "notes.md"
+- **THEN** the file shows full screen under the title "notes.md", with its headings, lists and code drawn as in the chat
+
+#### Scenario: A Markdown file sent as an attachment
+- **WHEN** the agent sends "notes.md" with display "attach" and Ezra taps its row
+- **THEN** the file shows in the app, as for "render"
+
+#### Scenario: An HTML file
+- **WHEN** Ezra taps a row for "report.html"
+- **THEN** the phone's apps that open HTML are offered; the app shows no page of its own
+
+### Requirement: Every sent file can be saved to the phone
+Each delivered file SHALL offer "Save": at the top of the image viewer, the
+player and the Markdown view, and beside a file row. Save SHALL open
+Android's save dialog with the file's name filled in, fetch the file if it
+is not cached (with the same size check), and write it where the person
+chose. It SHALL show "Saved to the phone" when written and "Could not save
+the file" when the write fails; a file gone or changed on the machine SHALL
+show the row's text instead and write nothing. Cancelling the dialog SHALL
+show nothing. A file Claude Code did not deliver SHALL offer no Save. Save
+SHALL ask for no storage permission. TalkBack SHALL read each Save as
+"Save" and the file's name.
+
+#### Scenario: Saving a video
+- **WHEN** Ezra plays a video, taps Save and picks Downloads in the dialog
+- **THEN** the video is written to Downloads under its name and "Saved to the phone" shows
+
+#### Scenario: Saving a file that is gone
+- **WHEN** Ezra taps Save beside a row whose file is gone from the machine and was never fetched
+- **THEN** the row reads "No longer on the machine" and nothing is written
+
+#### Scenario: Cancelling
+- **WHEN** Ezra taps Save and backs out of the dialog
+- **THEN** nothing is written and no notice shows
+
+#### Scenario: A file that was not delivered
+- **WHEN** a row reads "Not delivered"
+- **THEN** it offers no Save
