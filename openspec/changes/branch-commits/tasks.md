@@ -31,3 +31,12 @@
 - Green for the 21 Changes hub tests in both mobile builds. The full unit runs had 260 and 323 passes respectively, two failures each in the SSH socket tests, and one ignored each. A follow-up integration run passed the three restricted-key tests and two password-setup tests. The other 25 password-setup tests could not open sockets in the sandbox.
 - Clippy with and without `vt` and `cargo fmt --check` passed.
 - Green, direct Robolectric/JUnit with rebuilt bindings and Roborazzi verification: 1,561 passed, including all 11 Changes commit screen tests. All 316 screenshot comparisons matched and no golden file changed. The required Gradle run remained blocked at wildcard IP discovery.
+
+## Fix round (Codex 283)
+
+- Red, `kudde-changes --test args`: 1 failed, 21 passed. A remote default whose name is not UTF-8 (1).
+- Red, `kudde-changes --test commits`: 2 failed, 31 passed. The same against real Git (1); a remote with only a `partialCloneFilter` passed the probe (1).
+- Red, `kudde-mobile --lib hub::tests::changes`: 4 failed, 20 passed. A new connection kept the old Git version (1); no probe before each history call, the commit's files and diff included (2, one the earlier old-Git test now expecting the probe before each call); a queued commit tap after the section went away opened a reading pane (1).
+- Added, green from the start: every history call carries the history guards, and the uncommitted list's calls do not (the args helper checked them only where present). The hub test helper now accepts the version read only just before the section's first call.
+- Green, under the build lock: `cargo test --workspace` 840 passed, `kudde-mobile --features vt` 358 passed, 1 ignored each; clippy with and without `vt` and `cargo fmt` clean; Gradle `testDebugUnitTest` with Roborazzi verify 1,561 passed, no golden changed.
+- Known limits in design.md D5: the interval between the probe and its call, row keys by position, the slow 8 MiB recovery.

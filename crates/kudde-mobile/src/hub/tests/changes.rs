@@ -40,7 +40,9 @@ impl Core {
     async fn exec(&mut self, shape: Shape<'_>, cwd: &str, stdout: &[u8], code: i32) {
         let mut req = self.expect("machine.exec").await;
         let version = build(Shape::Version, cwd).remove(0).params();
-        if !matches!(shape, Shape::Version) && req["params"] == version {
+        // The desk's Git is read once per connection, just before the
+        // section's first call (Codex 283: nowhere else).
+        if matches!(shape, Shape::RemoteHead) && req["params"] == version {
             self.reply(&req, exec_out(b"git version 2.56.0\n", 0)).await;
             req = self.expect("machine.exec").await;
         }
@@ -105,6 +107,54 @@ impl Core {
         self.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
         self.exec(Shape::Status, TOP, b"", 0).await;
         self.serves_base().await;
+        self.exec(log_shape(&base(), &head()), TOP, log, 0).await;
+    }
+
+    /// The partial-clone probe, answered as a full clone or as one whose
+    /// remote has only a filter (Codex 283).
+    async fn probe(&mut self, partial: bool) {
+        let req = self.expect("machine.exec").await;
+        assert_eq!(
+            req["params"],
+            build(Shape::PartialClone, TOP)[0].params(),
+            "{req}"
+        );
+        if partial {
+            self.reply(
+                &req,
+                exec_out(b"remote.origin.partialclonefilter\nblob:none\0", 0),
+            )
+            .await;
+        } else {
+            self.reply(&req, exec_out(b"", 1)).await;
+        }
+    }
+
+    /// The list's read of a clean repository, up to the section.
+    async fn serves_clean_list(&mut self) {
+        let req = self.expect("terminal.get").await;
+        self.reply(&req, terminal(TOP)).await;
+        self.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
+            .await;
+        self.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
+        self.exec(Shape::Status, TOP, b"", 0).await;
+    }
+
+    /// The section's read on a Git that does not guard lazy fetches, the
+    /// probe before each call (Codex 283).
+    async fn serves_old_section(&mut self, log: &[u8]) {
+        let origin = RefName::from_symref(b"refs/remotes/origin/main\n").unwrap();
+        let id = format!("{BASE}\n");
+        self.probe(false).await;
+        self.exec(Shape::RemoteHead, TOP, b"refs/remotes/origin/main\n", 0)
+            .await;
+        self.probe(false).await;
+        self.exec(Shape::Verify(&origin), TOP, id.as_bytes(), 0)
+            .await;
+        self.probe(false).await;
+        self.exec(Shape::MergeBase(&base(), &head()), TOP, id.as_bytes(), 0)
+            .await;
+        self.probe(false).await;
         self.exec(log_shape(&base(), &head()), TOP, log, 0).await;
     }
 
@@ -1027,7 +1077,14 @@ async fn old_git_skips_each_partial_repository_and_probes_the_desk_once() {
         core.reply(&req, exec_out(config, i32::from(config.is_empty())))
             .await;
         if config.is_empty() {
-            core.serves_no_base().await;
+            // The probe passed: it runs again before each later call.
+            core.exec(Shape::RemoteHead, TOP, b"", 1).await;
+            core.probe(false).await;
+            core.exec(Shape::Verify(&RefName::local(0)), TOP, b"", 1)
+                .await;
+            core.probe(false).await;
+            core.exec(Shape::Verify(&RefName::local(1)), TOP, b"", 1)
+                .await;
         }
         let view = read.await.unwrap();
         assert_eq!(
@@ -1133,4 +1190,123 @@ async fn a_late_worktree_diff_cannot_replace_the_commit_diff_of_the_same_path() 
 
     core.reply(&pending, exec_out(b"diff --git a/notes.md b/notes.md\nnew file mode 100644\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+worktree\n", 1)).await;
     assert_eq!(worktree.await.unwrap().diff, committed);
+}
+
+/// Codex 283: the desk's Git is read again on a new connection, so a desk
+/// replaced under the same name never inherits a trusted version.
+#[tokio::test(start_paused = true)]
+async fn a_new_connection_reads_the_desks_git_again() {
+    let mut r = rig("ch-version-conn");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    core.serves_clean_list().await;
+    core.exec(Shape::Version, TOP, b"git version 2.56.0\n", 0)
+        .await;
+    core.serves_no_base().await;
+    read.await.unwrap();
+
+    core.exit(0, "");
+    let mut core = r.core().await;
+    core.connect("0.1.15", vec![agent(ADDR, "blocked", 1)])
+        .await;
+    while r.hub.live_conn(WS).is_none() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let c = Arc::new(Changes::new(r.hub.clone(), WS.into(), ADDR.into()));
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    core.serves_clean_list().await;
+    let req = core.expect("machine.exec").await;
+    assert_eq!(req["params"], build(Shape::Version, TOP)[0].params());
+    core.reply(&req, exec_out(b"git version 2.45.0\n", 0)).await;
+    core.probe(true).await;
+    let v = read.await.unwrap();
+    assert_eq!(v.commits, None);
+    core.quiet().await;
+}
+
+/// Codex 283: on a Git that does not guard lazy fetches, the probe runs
+/// before every history call, a commit's files and a file's diff included;
+/// a partial clone found there stops the call.
+#[tokio::test(start_paused = true)]
+async fn old_git_probes_before_every_history_call() {
+    let mut r = rig("ch-probe-each");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    core.serves_clean_list().await;
+    core.exec(Shape::Version, TOP, b"git version 2.45.0\n", 0)
+        .await;
+    let cs = three();
+    core.serves_old_section(&log_of(&cs)).await;
+    let v = read.await.unwrap();
+    assert!(
+        matches!(v.commits, Some(ChangesCommits::Listed { .. })),
+        "{v:?}"
+    );
+
+    // The repository became a partial clone: the commit does not open.
+    let c = ch.clone();
+    let id = cs[1].id.clone();
+    let open = spawn(async move { c.open_commit_async(Some(id)).await });
+    core.probe(true).await;
+    let v = open.await.unwrap();
+    assert_eq!(v.files, Some(ChangesCommitFiles::Failed { line: None }));
+    core.quiet().await;
+
+    // Full again: the commit opens, then its file's diff meets a partial clone.
+    let plain = commit_of(&cs[1]);
+    let c = ch.clone();
+    let id = cs[1].id.clone();
+    let open = spawn(async move { c.open_commit_async(Some(id)).await });
+    core.probe(false).await;
+    core.exec(
+        Shape::CommitFiles(&plain),
+        TOP,
+        b":100644 100644 aaa bbb M\0src/a.ts\x001\t1\tsrc/a.ts\0",
+        0,
+    )
+    .await;
+    let v = open.await.unwrap();
+    assert!(
+        matches!(v.files, Some(ChangesCommitFiles::Listed { .. })),
+        "{v:?}"
+    );
+    let c = ch.clone();
+    let open = spawn(async move { c.open_async(Some("src/a.ts".into())).await });
+    core.probe(true).await;
+    let v = open.await.unwrap();
+    assert_eq!(v.diff, Some(ChangesDiff::Failed { line: None }));
+    core.quiet().await;
+}
+
+/// Codex 283: a commit tap queued from the last list does nothing once a
+/// refresh took the section away.
+#[tokio::test(start_paused = true)]
+async fn a_commit_tap_after_the_section_went_away_changes_nothing() {
+    let mut r = rig("ch-tap-absent");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    core.serves_clean_list().await;
+    core.exec(Shape::Version, TOP, b"git version 2.45.0\n", 0)
+        .await;
+    let cs = three();
+    core.serves_old_section(&log_of(&cs)).await;
+    read.await.unwrap();
+
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.serves_clean_list().await;
+    core.probe(true).await;
+    let absent = read.await.unwrap();
+    assert_eq!(absent.commits, None);
+
+    let v = ch.open_commit_async(Some(cs[0].id.clone())).await;
+    assert_eq!(v, absent);
+    core.quiet().await;
 }

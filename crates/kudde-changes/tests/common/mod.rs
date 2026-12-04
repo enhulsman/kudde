@@ -100,6 +100,20 @@ impl Repo {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    /// As [`Repo::git`], for arguments that are not UTF-8.
+    pub fn git_bytes(&self, args: &[&[u8]]) {
+        use std::os::unix::ffi::OsStrExt;
+        let out = isolate(Command::new("git").current_dir(&self.dir))
+            .args(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     pub fn write(&self, rel: &str, bytes: impl AsRef<[u8]>) {
         let p = self.dir.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

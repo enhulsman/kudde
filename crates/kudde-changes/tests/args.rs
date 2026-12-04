@@ -431,10 +431,35 @@ fn a_base_ref_is_a_fixed_local_or_under_origin() {
         b"refs/remotes/origin/ma in\n",
         b"refs/remotes/origin/main\nrefs/remotes/origin/other\n",
         b"refs/remotes/origin/ma\0in\n",
-        b"refs/remotes/origin/caf\xe9\n",
+        b"refs/remotes/origin/caf\xe9 x\n",
+        b"refs/remotes/origin/caf\xe9/.x\n",
     ] {
         assert_eq!(RefName::from_symref(bad), None, "{bad:?}");
     }
+}
+
+/// Codex 283: Git allows a ref name that is not UTF-8. The base is then read
+/// through `origin/HEAD` itself, so the name never reaches an argument; the
+/// heading shows it with the bytes replaced.
+#[test]
+fn a_default_branch_that_is_not_utf8_is_read_through_origin_head() {
+    let r = RefName::from_symref(b"refs/remotes/origin/caf\xe9\n").unwrap();
+    assert_eq!(r.as_str(), "refs/remotes/origin/HEAD");
+    assert_eq!(r.display(), "origin/caf\u{fffd}");
+    let c = one(Shape::Verify(&r), TOP);
+    assert_eq!(
+        args(&c),
+        [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/remotes/origin/HEAD^{commit}",
+            "--"
+        ]
+    );
+    // A UTF-8 name still names its own ref.
+    let r = RefName::from_symref(b"refs/remotes/origin/d\xc3\xa9v\n").unwrap();
+    assert_eq!(r.as_str(), "refs/remotes/origin/d\u{e9}v");
 }
 
 #[test]
@@ -690,6 +715,72 @@ fn every_shape_only_reads_and_never_fetches() {
             assert_eq!(p["env"]["GIT_NO_LAZY_FETCH"], "1");
             assert!(p["line"].is_null(), "argv only, never a shell line");
             assert_eq!(&c.argv[1..=PREFIX.len()], PREFIX);
+        }
+    }
+}
+
+/// Codex 283: `args` checks the history guards only on a call that has them;
+/// this says which calls must. Every call of the section and of a commit
+/// ignores replacements and grafts, cancels the order file and pins UTF-8;
+/// the uncommitted list's calls keep their earlier form.
+#[test]
+fn every_history_call_carries_the_history_guards() {
+    let ps = paths(&[b"a.txt"]);
+    let refs: Vec<&Path> = ps.iter().collect();
+    let r = RefName::local(0);
+    let b = oid(P1);
+    let head = oid(ID);
+    let plain = commit(ID, &[P1]);
+    let history = [
+        Shape::Version,
+        Shape::PartialClone,
+        Shape::RemoteHead,
+        Shape::Verify(&r),
+        Shape::MergeBase(&b, &head),
+        Shape::Log {
+            base: &b,
+            head: &head,
+            first_parent: true,
+            subjects: true,
+        },
+        Shape::Log {
+            base: &b,
+            head: &head,
+            first_parent: false,
+            subjects: false,
+        },
+        Shape::Count(&b, &head),
+        Shape::Subject(&head),
+        Shape::MergeStat(&plain),
+        Shape::CommitFiles(&plain),
+        Shape::CommitDiff(&plain, &ps[0]),
+    ];
+    let guards = [
+        "-c",
+        "diff.orderFile=/dev/null",
+        "-c",
+        "i18n.logOutputEncoding=UTF-8",
+    ];
+    for s in history {
+        for c in build(s, TOP) {
+            assert!(c.env().contains(&("GIT_NO_REPLACE_OBJECTS", "1")), "{s:?}");
+            assert!(c.env().contains(&("GIT_GRAFT_FILE", "/dev/null")), "{s:?}");
+            let after = &c.argv[1 + PREFIX.len()..];
+            assert_eq!(&after[..guards.len()], guards, "{s:?}");
+        }
+    }
+    for s in [
+        Shape::Top,
+        Shape::Head,
+        Shape::Status,
+        Shape::Counts(Base::Head),
+        Shape::NewFileCounts(&refs),
+        Shape::Diff(Base::Head, &ps[0]),
+        Shape::NewFile(&ps[0]),
+    ] {
+        for c in build(s, TOP) {
+            assert!(!c.env().contains(&("GIT_NO_REPLACE_OBJECTS", "1")), "{s:?}");
+            assert_ne!(c.argv[1 + PREFIX.len()], "-c", "{s:?}");
         }
     }
 }

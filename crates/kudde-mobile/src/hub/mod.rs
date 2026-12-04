@@ -388,7 +388,6 @@ pub(crate) struct HubCore {
     snapshots: watch::Sender<HubSnapshot>,
     /// Each machine's live connection, for terminal views to attach through.
     conns: Mutex<HashMap<String, watch::Sender<Option<Conn>>>>,
-    desk_git_versions: changes::DeskGitVersions,
     /// One `kudde-push` sync at a time per machine: a later one must not be
     /// overtaken by an earlier one still writing an older registration.
     push_syncs: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -405,6 +404,8 @@ pub(crate) struct Conn {
     pub epoch: u64,
     pub client: Client,
     pub sizes: watch::Receiver<Sizes>,
+    /// The desk's Git on this connection (branch-commits design D5).
+    pub git: changes::GitProbe,
 }
 
 fn sizes_of(lines: &EventLines) -> HashMap<String, (u16, u16)> {
@@ -637,7 +638,6 @@ impl HubCore {
             state: Mutex::new(state),
             snapshots: watch::channel(snapshot).0,
             conns: Mutex::new(HashMap::new()),
-            desk_git_versions: changes::DeskGitVersions::default(),
             push_syncs: Mutex::new(HashMap::new()),
         })
     }
@@ -1414,6 +1414,7 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
             epoch,
             client: client.clone(),
             sizes: sizes_rx,
+            git: Default::default(),
         },
     );
     let _guard = ConnGuard {

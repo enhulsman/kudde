@@ -146,42 +146,63 @@ pub fn full_repository(exec: Exec) -> bool {
 /// A ref the base may be: one of [`LOCAL_BASES`], or what `origin/HEAD`
 /// points at (always under `refs/remotes/origin/`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RefName(String);
+pub struct RefName {
+    /// The ref the call names.
+    arg: String,
+    /// The name it shows as, when not `arg`'s: a target that is not UTF-8,
+    /// read through `origin/HEAD` itself (Codex 283).
+    shown: Option<String>,
+}
 
 impl RefName {
     /// One of [`LOCAL_BASES`].
     pub fn local(i: usize) -> RefName {
-        RefName(LOCAL_BASES[i].to_owned())
+        RefName {
+            arg: LOCAL_BASES[i].to_owned(),
+            shown: None,
+        }
     }
 
     /// The `symbolic-ref` output, when it names a ref under
     /// `refs/remotes/origin/`: one line, printable, nothing git would read
-    /// as more than a ref name.
+    /// as more than a ref name. A name that is not UTF-8 never reaches an
+    /// argument: the base is then read through `origin/HEAD`.
     pub fn from_symref(out: &[u8]) -> Option<RefName> {
-        let name = std::str::from_utf8(out.strip_suffix(b"\n")?).ok()?;
-        let branch = name.strip_prefix(ORIGIN)?;
-        let plain = name.bytes().all(|b| {
+        let name = out.strip_suffix(b"\n")?;
+        let branch = name.strip_prefix(ORIGIN.as_bytes())?;
+        let plain = name.iter().all(|&b| {
             b > b' ' && b != 0x7f && !matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
         });
         let components = branch
-            .split('/')
-            .all(|c| !c.is_empty() && !c.starts_with('.') && !c.ends_with(".lock"));
-        (plain
+            .split(|&b| b == b'/')
+            .all(|c| !c.is_empty() && !c.starts_with(b".") && !c.ends_with(b".lock"));
+        let ok = plain
             && components
-            && name != REMOTE_HEAD
-            && !name.ends_with('.')
-            && !name.contains("..")
-            && !name.contains("@{"))
-        .then(|| RefName(name.to_owned()))
+            && name != REMOTE_HEAD.as_bytes()
+            && !name.ends_with(b".")
+            && !name.windows(2).any(|w| w == b".." || w == b"@{");
+        if !ok {
+            return None;
+        }
+        Some(match std::str::from_utf8(name) {
+            Ok(name) => RefName {
+                arg: name.to_owned(),
+                shown: None,
+            },
+            Err(_) => RefName {
+                arg: REMOTE_HEAD.to_owned(),
+                shown: Some(String::from_utf8_lossy(name).into_owned()),
+            },
+        })
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.arg
     }
 
     /// As the heading names it: `origin/main`, `main`, `master`.
     pub fn display(&self) -> String {
-        let n = &self.0;
+        let n = self.shown.as_deref().unwrap_or(&self.arg);
         n.strip_prefix("refs/remotes/")
             .or_else(|| n.strip_prefix("refs/heads/"))
             .unwrap_or(n)

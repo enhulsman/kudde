@@ -2547,6 +2547,7 @@ mod tests {
                 epoch: 1,
                 client,
                 sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+                git: Default::default(),
             };
             hub.conns.lock().unwrap().insert(
                 "workstation".into(),
@@ -2653,6 +2654,7 @@ mod tests {
                 epoch: 1,
                 client,
                 sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+                git: Default::default(),
             };
             hub.conns.lock().unwrap().insert(
                 "workstation".into(),

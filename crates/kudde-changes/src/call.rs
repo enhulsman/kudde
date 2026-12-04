@@ -265,7 +265,8 @@ pub fn build(shape: Shape, cwd: &str) -> Vec<Call> {
                 "--null",
                 "--get-regexp",
                 "--",
-                r"^(extensions\.partialclone|remote\..*\.promisor)$",
+                // Git 2.38 also takes a remote with only a filter as a promisor.
+                r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$",
             ],
         )],
         Shape::RemoteHead => vec![call(

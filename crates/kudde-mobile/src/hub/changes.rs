@@ -281,23 +281,10 @@ pub(crate) fn word(kind: Kind) -> &'static str {
     }
 }
 
-type VersionProbe = Arc<tokio::sync::OnceCell<Option<GitVersion>>>;
-
-/// Git can differ between desks. Share one probe per desk across all its
-/// Changes screens, including concurrent reads.
-#[derive(Default)]
-pub(super) struct DeskGitVersions(Mutex<HashMap<String, VersionProbe>>);
-
-impl DeskGitVersions {
-    fn for_machine(&self, machine: &str) -> VersionProbe {
-        self.0
-            .lock()
-            .unwrap()
-            .entry(machine.to_owned())
-            .or_default()
-            .clone()
-    }
-}
+/// The desk's Git, read once per connection and shared by all its Changes
+/// screens, concurrent reads included. A new connection reads it again, so a
+/// desk replaced under the same name never inherits it (Codex 283).
+pub(crate) type GitProbe = Arc<tokio::sync::OnceCell<Option<GitVersion>>>;
 
 /// What is held between calls.
 #[derive(Default)]
@@ -438,7 +425,7 @@ impl Changes {
         // The section, after the list and only for a repository: its failing
         // leaves the list as it is.
         let commits = match &outcome {
-            Outcome::Ok(list) => self.read_commits(c, list).await,
+            Outcome::Ok(list) => self.read_commits(&conn, list).await,
             _ => None,
         };
         if self.has_left() {
@@ -467,39 +454,58 @@ impl Changes {
                 .retain(|id, _| keep.contains(id) || open.as_deref() == Some(id.as_str()));
         }
         if self.held.lock().unwrap().commit.is_some() {
-            self.retry_commit(c).await;
+            self.retry_commit(&conn).await;
         } else {
             self.fetch_open(c).await;
         }
         self.view()
     }
 
-    async fn read_commits(&self, client: &Client, list: &List) -> Option<Outcome<Commits>> {
+    /// The desk's Git on `conn`.
+    async fn git_version(&self, conn: &Conn, top: &str) -> Option<GitVersion> {
+        *conn
+            .git
+            .get_or_init(|| async {
+                let call = build(Shape::Version, top).remove(0);
+                GitVersion::from_exec(run(&conn.client, &call).await)
+            })
+            .await
+    }
+
+    /// Whether a history call may run now (design D5): the desk's Git guards
+    /// lazy fetches itself, or the repository passes the partial-clone probe
+    /// just before the call (Codex 283: before every one, not once a read).
+    async fn may_read_history(&self, conn: &Conn, top: &str) -> bool {
+        if self
+            .git_version(conn, top)
+            .await
+            .is_some_and(GitVersion::guards_lazy_fetch)
+        {
+            return true;
+        }
+        if self.has_left() {
+            return false;
+        }
+        let call = build(Shape::PartialClone, top).remove(0);
+        full_repository(run(&conn.client, &call).await)
+    }
+
+    async fn read_commits(&self, conn: &Conn, list: &List) -> Option<Outcome<Commits>> {
         let head = list.head.clone()?;
         if self.has_left() {
             return None;
         }
-        let cached = self.core.desk_git_versions.for_machine(&self.machine);
-        let version = *cached
-            .get_or_init(|| async {
-                let call = build(Shape::Version, &list.top).remove(0);
-                GitVersion::from_exec(run(client, &call).await)
-            })
-            .await;
-        if self.has_left() {
-            return None;
-        }
-        if !version.is_some_and(GitVersion::guards_lazy_fetch) {
-            let call = build(Shape::PartialClone, &list.top).remove(0);
-            if !full_repository(run(client, &call).await) {
-                return None;
-            }
-        }
+        let version = self.git_version(conn, &list.top).await;
         let mut reader = CommitsReader::new(&list.top, Some(head), version);
         let mut step = reader.start();
         while !self.has_left() {
             match step {
-                CommitsStep::Run(call) => step = reader.feed(run(client, &call).await),
+                CommitsStep::Run(call) => {
+                    if !self.may_read_history(conn, &list.top).await || self.has_left() {
+                        return None;
+                    }
+                    step = reader.feed(run(&conn.client, &call).await);
+                }
                 CommitsStep::Done(outcome) => return Some(outcome),
             }
         }
@@ -508,7 +514,7 @@ impl Changes {
 
     /// With a commit open, reads again only what failed: its files, or the
     /// open file's diff. What was read never changes (design D4).
-    async fn retry_commit(&self, c: &Client) {
+    async fn retry_commit(&self, c: &Conn) {
         let (id, files_failed, diff_failed) = {
             let h = self.held.lock().unwrap();
             let Some(id) = h.commit.clone() else { return };
@@ -526,8 +532,8 @@ impl Changes {
     }
 
     /// Reads the open commit `id`'s files, unless they were read.
-    async fn fetch_commit(&self, c: &Client, id: &str) {
-        let (call, commit) = {
+    async fn fetch_commit(&self, c: &Conn, id: &str) {
+        let (call, commit, top) = {
             let mut h = self.held.lock().unwrap();
             if self.has_left() || h.commits.is_none() || h.commit.as_deref() != Some(id) {
                 return;
@@ -540,9 +546,16 @@ impl Changes {
                 h.files = Some(ChangesCommitFiles::Failed { line: None });
                 return;
             };
-            (commit_files_call(&top, &commit), commit)
+            (commit_files_call(&top, &commit), commit, top)
         };
-        let got = parse_commit_files(run(c, &call).await);
+        if !self.may_read_history(c, &top).await {
+            let mut h = self.held.lock().unwrap();
+            if !self.has_left() && h.commit.as_deref() == Some(id) {
+                h.files = Some(ChangesCommitFiles::Failed { line: None });
+            }
+            return;
+        }
+        let got = parse_commit_files(run(&c.client, &call).await);
         let mut h = self.held.lock().unwrap();
         // The person may have gone back, or to another commit, meanwhile.
         let here = !self.has_left() && h.commit.as_deref() == Some(id);
@@ -562,7 +575,7 @@ impl Changes {
     }
 
     /// Fetches the open file's diff in the open commit.
-    async fn fetch_commit_diff(&self, c: &Client) {
+    async fn fetch_commit_diff(&self, c: &Conn) {
         let call = {
             let mut h = self.held.lock().unwrap();
             if self.has_left() || h.commits.is_none() {
@@ -571,32 +584,37 @@ impl Changes {
             let (Some(id), Some(path)) = (h.commit.clone(), h.open.clone()) else {
                 return;
             };
+            let Some(top) = h.top() else {
+                h.diff = Some(ChangesDiff::Failed { line: None });
+                return;
+            };
             let found = h.read.get(&id).and_then(|(commit, f)| {
                 let e = f
                     .entries
                     .iter()
                     .find(|e| e.path.as_bytes() == path.as_bytes())?;
-                Some((
-                    e.kind,
-                    h.top().and_then(|top| commit_diff_call(&top, commit, e)),
-                ))
+                Some((e.kind, commit_diff_call(&top, commit, e)))
             });
             match found {
-                Some((kind, Some(call))) => (id, path, kind, call),
+                Some((kind, Some(call))) => (id, path, kind, call, top),
                 _ => {
                     h.diff = Some(ChangesDiff::Failed { line: None });
                     return;
                 }
             }
         };
-        let (id, path, kind, call) = call;
-        let got = parse_diff(kind, run(c, &call).await);
+        let (id, path, kind, call, top) = call;
+        let got = if self.may_read_history(c, &top).await {
+            diff_of(parse_diff(kind, run(&c.client, &call).await))
+        } else {
+            ChangesDiff::Failed { line: None }
+        };
         let mut h = self.held.lock().unwrap();
         if !self.has_left()
             && h.commit.as_deref() == Some(id.as_str())
             && h.open.as_deref() == Some(path.as_str())
         {
-            h.diff = Some(diff_of(got));
+            h.diff = Some(got);
         }
     }
 
@@ -654,7 +672,7 @@ impl Changes {
         };
         if open {
             match self.core.live_conn(&self.machine) {
-                Some(conn) if in_commit => self.fetch_commit_diff(&conn.client).await,
+                Some(conn) if in_commit => self.fetch_commit_diff(&conn).await,
                 Some(conn) => self.fetch_open(&conn.client).await,
                 None => {
                     self.held.lock().unwrap().diff = Some(ChangesDiff::Failed { line: None });
@@ -671,6 +689,12 @@ impl Changes {
         }
         {
             let mut h = self.held.lock().unwrap();
+            // A tap queued from a list whose section has since gone changes
+            // nothing (Codex 283).
+            if id.is_some() && h.commits.is_none() {
+                drop(h);
+                return self.view();
+            }
             h.open = None;
             h.diff = None;
             h.files = id.as_ref().map(|_| ChangesCommitFiles::Reading);
@@ -688,7 +712,7 @@ impl Changes {
                     let mut h = self.held.lock().unwrap();
                     h.files = h.read.get(&id).map(|(_, f)| files_of(f));
                 }
-                Some(conn) => self.fetch_commit(&conn.client, &id).await,
+                Some(conn) => self.fetch_commit(&conn, &id).await,
                 None => {
                     self.held.lock().unwrap().files =
                         Some(ChangesCommitFiles::Failed { line: None });

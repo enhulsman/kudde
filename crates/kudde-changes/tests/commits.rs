@@ -815,6 +815,59 @@ fn utf8_default_branch_is_used_before_local_main() {
     assert_eq!(listed(&r.dir).0, "origin/développement/日本語");
 }
 
+/// Codex 283: Git allows a default branch whose name is not UTF-8; it is
+/// still the base, read through `origin/HEAD`, before local main.
+#[test]
+fn a_default_branch_that_is_not_utf8_is_used_before_local_main() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("bytes-default");
+    let (_, r) = cloned(&s);
+    r.git(&["checkout", "-qb", "topic"]);
+    r.write("a.txt", "a\n");
+    r.commit_all("On topic");
+    let target: &[u8] = b"refs/remotes/origin/caf\xe9";
+    r.git_bytes(&[b"check-ref-format", target]);
+    r.git_bytes(&[b"update-ref", target, b"HEAD~1"]);
+    r.git_bytes(&[b"symbolic-ref", b"refs/remotes/origin/HEAD", target]);
+    // Local main moves on, so a fall back to it would list nothing.
+    r.git(&["branch", "-f", "main", "topic"]);
+    let (base, commits, total) = listed(&r.dir);
+    assert_eq!(base, "origin/caf\u{fffd}");
+    assert_eq!((subjects(&commits), total), (vec!["On topic"], 1));
+}
+
+/// Codex 283: every form Git reads as a promisor remote fails the probe,
+/// a filter alone included (Git 2.38 registers the remote from it).
+#[test]
+fn the_probe_refuses_every_promisor_form() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("promisor-forms");
+    let (_, r) = cloned(&s);
+    let probe = |r: &Repo| {
+        let call = build(Shape::PartialClone, &r.top()).remove(0);
+        kudde_changes::full_repository(run(&call))
+    };
+    assert!(probe(&r), "a full clone");
+    for (key, value) in [
+        ("remote.origin.promisor", "true"),
+        ("extensions.partialClone", "origin"),
+        ("remote.origin.partialCloneFilter", "blob:none"),
+        ("remote.origin.partialclonefilter", ""),
+        ("remote.other.partialclonefilter", "tree:0"),
+    ] {
+        r.git(&["config", key, value]);
+        assert!(!probe(&r), "{key}={value}");
+        r.git(&["config", "--unset-all", key]);
+        assert!(probe(&r), "after unsetting {key}");
+    }
+    r.git(&["config", "remote.origin.promisor", "false"]);
+    assert!(probe(&r), "promisor false");
+}
+
 #[test]
 fn replacement_refs_do_not_change_commit_metadata_or_diffs() {
     if !has_git() {
