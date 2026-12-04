@@ -29,6 +29,21 @@ the write can land just after a change. A mute then names a process that is
 gone (alerts never match it); an Unmute can clear a mute another phone wrote
 in that moment.
 
+Three more known limits, all narrow races on one person's desk (Codex 281):
+
+- A start the phone or the sender has not read yet matches any start. A
+  handled record kept with the PID alone (or one saved before records named
+  the process) is taken for a replacement that reuses the PID, with the same
+  state and turn, until a start is read; that one alert is lost.
+- A phone that showed a mute before its chat lookup read the start sends
+  Unmute (or Mute) with the PID alone. If another process reused the PID and
+  another phone muted it, the stale tap clears (or rewrites) that newer
+  label.
+- The sender looks at the terminal list once per chunk of events. A block or
+  finish and the Unmute in the same chunk are seen only unmuted, so that
+  muted turn alerts after the delay. Looking per event would undo the
+  labels-before-replay order that keeps a new phone from a muted alert.
+
 ### D3. The phone
 
 The terminal list carries the label; the menu item writes it with the

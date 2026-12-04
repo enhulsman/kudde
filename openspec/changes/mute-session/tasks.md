@@ -34,3 +34,8 @@
 - Workspace: 799 passed. Mobile with `vt`: 334 passed. Each run hit 27 SSH socket failures in the sandbox and had one ignored test. Clippy passed with and without `vt`, and formatting passed.
 - Gradle stopped before compilation. Direct Robolectric passed 1554 tests with fresh bindings, including 302 golden comparisons with zero pixel differences. The phone check in 3.4 remains open.
 - Rerun outside the sandbox under the build lock (4 December): `cargo test --workspace` 826 passed, kudde-mobile with VT 361 passed, 1 ignored each, no failures; Gradle `:app:testDebugUnitTest -Proborazzi.test.verify=true` 1,554 passed, no golden changed. The label write after the checks is a known limit in D2 (`terminal.label` takes no condition).
+
+## Recheck (Codex 281)
+
+- Findings 4 and 5 fixed; 6 correctly a known limit. 1, 2 and 3 partly fixed: the rest are races recorded as known limits in D2 (a start not yet read matches any start; a stale tap with the PID alone; a block and its Unmute in one chunk of events).
+- The two grace tests now also assert that no fresh delay starts at the Unmute.

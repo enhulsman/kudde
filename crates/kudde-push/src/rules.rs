@@ -921,6 +921,9 @@ mod tests {
         r.observe(&[agent_in("t1", "blocked", 0, 4242, MUTED)], 1_000);
         r.observe(&[agent_in("t1", "blocked", 0, 4242, None)], 2_000);
         assert!(r.due(1_000 + GRACE).is_empty());
+        // No fresh delay starts at the Unmute either.
+        assert_eq!(r.next_due(), None);
+        assert!(r.due(2_000 + GRACE).is_empty());
     }
 
     #[test]
@@ -930,6 +933,9 @@ mod tests {
         r.observe(&[agent_in("t1", "idle", 1, 4242, MUTED)], 1_000);
         r.observe(&[agent_in("t1", "idle", 1, 4242, None)], 2_000);
         assert!(r.due(1_000 + GRACE).is_empty());
+        // No fresh delay starts at the Unmute either.
+        assert_eq!(r.next_due(), None);
+        assert!(r.due(2_000 + GRACE).is_empty());
 
         r.observe(&[agent_in("t1", "working", 1, 4242, None)], 40_000);
         r.observe(&[agent_in("t1", "idle", 2, 4242, None)], 41_000);
