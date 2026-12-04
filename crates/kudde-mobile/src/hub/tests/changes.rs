@@ -1011,9 +1011,11 @@ async fn a_failed_commit_read_is_read_again_on_retry() {
     );
     core.quiet().await;
 
-    // A commit no longer listed does not open: no call.
+    // A commit no longer listed does not open, and changes nothing: no call
+    // (review 287c: no pane whose Retry can never work).
+    let before = ch.view();
     let v = ch.open_commit_async(Some("9".repeat(40))).await;
-    assert_eq!(v.files, Some(ChangesCommitFiles::Failed { line: None }));
+    assert_eq!(v, before);
     core.quiet().await;
 }
 
@@ -1308,5 +1310,61 @@ async fn a_commit_tap_after_the_section_went_away_changes_nothing() {
 
     let v = ch.open_commit_async(Some(cs[0].id.clone())).await;
     assert_eq!(v, absent);
+    core.quiet().await;
+}
+
+/// Review 287c: a tap queued from a list whose section has since failed
+/// changes nothing either.
+#[tokio::test(start_paused = true)]
+async fn a_commit_tap_after_the_section_failed_changes_nothing() {
+    let mut r = rig("ch-tap-failed");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let cs = three();
+    core.serves_read_with_log(&log_of(&cs)).await;
+    read.await.unwrap();
+
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.serves_clean_list().await;
+    core.serves_base().await;
+    core.exec(log_shape(&base(), &head()), TOP, b"", 128).await;
+    let failed = read.await.unwrap();
+    assert!(
+        matches!(failed.commits, Some(ChangesCommits::Failed { .. })),
+        "{failed:?}"
+    );
+
+    let v = ch.open_commit_async(Some(cs[0].id.clone())).await;
+    assert_eq!(v, failed);
+    core.quiet().await;
+}
+
+/// Review 287c: leaving while the probe before a commit's files runs stops
+/// the files' call.
+#[tokio::test(start_paused = true)]
+async fn leaving_during_the_probe_before_a_commit_stops_its_call() {
+    let mut r = rig("ch-probe-leave");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    core.serves_clean_list().await;
+    core.exec(Shape::Version, TOP, b"git version 2.45.0\n", 0)
+        .await;
+    let cs = three();
+    core.serves_old_section(&log_of(&cs)).await;
+    read.await.unwrap();
+
+    let c = ch.clone();
+    let id = cs[1].id.clone();
+    let open = spawn(async move { c.open_commit_async(Some(id)).await });
+    let probe = core.expect("machine.exec").await;
+    assert_eq!(probe["params"], build(Shape::PartialClone, TOP)[0].params());
+    ch.leave_async().await;
+    core.reply(&probe, exec_out(b"", 1)).await;
+    open.await.unwrap();
     core.quiet().await;
 }

@@ -76,19 +76,24 @@ output hits the 8 MiB transport cap, the reader gets metadata and stats
 separately from subjects. Each subject can then use its capped prefix without
 losing the next row.
 
-Known limits (Codex 283), all on one desk with that older Git or rare
-output:
+Known limits (Codex 283, review 287c):
 
-- The probe and the call are two processes: a repository made a partial
-  clone between them is read once without the guard.
-- A file row's key on the phone is its position in the list, so after a
-  refresh that adds or drops a file before it, the screen keeps its scroll
-  place by position rather than by file. The keys are unique, so nothing
-  collides.
+- On a desk with that older Git, the probe and the call are two processes:
+  a repository made a partial clone between them is read once without the
+  guard.
+- The desk's Git is read once per connection: a Git replaced on the desk by
+  an older one while the phone stays connected keeps the earlier reading
+  until the next connection.
+- On every desk, a file row's key on the phone is its position in the
+  list, so after a refresh that adds or drops a file before it, the screen
+  keeps its scroll place by position rather than by file. The keys are
+  unique, so nothing collides.
 - When the log hits the 8 MiB cap, each of up to 50 subjects is read on its
-  own with the usual 30 s limit: on a desk that answers slowly the section
-  can show "Reading" for many minutes (at most about 33), and the
-  uncommitted list waits with it on the first open.
+  own with the usual 30 s limit. On a desk that answers slowly the section
+  can show "Reading" for a long time, and the uncommitted list waits with
+  it on the first open: about half an hour at most with a newer Git, about
+  an hour on an older Git (a probe before each read), about two hours on
+  Git 2.25 to 2.30 (a stat read and its probe for each merge too).
 
 ## Risks
 

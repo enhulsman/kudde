@@ -548,7 +548,7 @@ impl Changes {
             };
             (commit_files_call(&top, &commit), commit, top)
         };
-        if !self.may_read_history(c, &top).await {
+        if !self.may_read_history(c, &top).await || self.has_left() {
             let mut h = self.held.lock().unwrap();
             if !self.has_left() && h.commit.as_deref() == Some(id) {
                 h.files = Some(ChangesCommitFiles::Failed { line: None });
@@ -604,7 +604,14 @@ impl Changes {
             }
         };
         let (id, path, kind, call, top) = call;
-        let got = if self.may_read_history(c, &top).await {
+        if self.has_left() {
+            return;
+        }
+        let allowed = self.may_read_history(c, &top).await;
+        if self.has_left() {
+            return;
+        }
+        let got = if allowed {
             diff_of(parse_diff(kind, run(&c.client, &call).await))
         } else {
             ChangesDiff::Failed { line: None }
@@ -689,9 +696,12 @@ impl Changes {
         }
         {
             let mut h = self.held.lock().unwrap();
-            // A tap queued from a list whose section has since gone changes
-            // nothing (Codex 283).
-            if id.is_some() && h.commits.is_none() {
+            // A tap queued from a list whose section has since gone, failed
+            // or dropped that commit changes nothing (Codex 283, review 287c).
+            if let Some(id) = id.as_deref()
+                && h.listed(id).is_none()
+                && !h.read.contains_key(id)
+            {
                 drop(h);
                 return self.view();
             }

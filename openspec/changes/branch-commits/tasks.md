@@ -40,3 +40,9 @@
 - Added, green from the start: every history call carries the history guards, and the uncommitted list's calls do not (the args helper checked them only where present). The hub test helper now accepts the version read only just before the section's first call.
 - Green, under the build lock: `cargo test --workspace` 840 passed, `kudde-mobile --features vt` 358 passed, 1 ignored each; clippy with and without `vt` and `cargo fmt` clean; Gradle `testDebugUnitTest` with Roborazzi verify 1,561 passed, no golden changed.
 - Known limits in design.md D5: the interval between the probe and its call, row keys by position, the slow 8 MiB recovery.
+
+## Follow-up (Claude review 287c, sign-off with low findings)
+
+- Red, `kudde-mobile --lib hub::tests::changes`: 3 failed, 23 passed. A tap on a commit after the section failed opened a pane whose Retry never works (1, and the earlier "no longer listed" check, which expected that failed pane, now expects the tap to change nothing); leaving during the probe before a commit's files still ran the call (1).
+- Fixed: a tap opens only a commit that is listed or already read; the commit's files and diff check leaving again after the probe.
+- D5's known limits reworded: the 8 MiB wait per Git version, the version read once per connection, and which limits apply on every desk.
