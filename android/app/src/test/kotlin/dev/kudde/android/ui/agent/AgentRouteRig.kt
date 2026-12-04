@@ -357,13 +357,18 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     @Volatile var listing: ChatSessions = ChatSessions.Listed(emptyList())
     @Volatile var switchAnswer: ChatSent = ChatSent.Typed
     val listed = AtomicInteger()
+    @Volatile var beforeListReturns: () -> Unit = {}
+    @Volatile var beforeSwitchReturns: () -> Unit = {}
     val switched = CopyOnWriteArrayList<String>()
     override fun sessions(): ChatSessions = io.call {
         listed.incrementAndGet()
+        beforeListReturns()
         listing
     }
-    override fun switchSession(id: String): ChatSent = io.call {
+    override fun cancelSessionSwitch() = Unit
+    override fun switchSession(id: String, opening: ULong): ChatSent = io.call {
         switched += id
+        beforeSwitchReturns()
         switchAnswer
     }
     fun answer(row: ChatRow) {

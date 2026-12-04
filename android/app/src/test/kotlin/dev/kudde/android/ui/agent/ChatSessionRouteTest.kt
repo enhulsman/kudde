@@ -27,6 +27,8 @@ import dev.kudde.android.ui.terminal.TerminalMetrics
 import dev.kudde.android.ui.theme.KuddeTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -36,6 +38,7 @@ import org.robolectric.Robolectric
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CountDownLatch
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatSent
 import uniffi.kudde_mobile.ChatSession
@@ -147,6 +150,47 @@ class ChatSessionRouteTest {
         tap("upload retry")
         rig.await("the refusal shows") { nodeSaying("This is a different session now") != null }
         assertEquals("Half a thought", fieldText())
+    }
+
+    @Test
+    fun leavingClosesTheSheetWhileTheListIsOutstanding() {
+        val release = CountDownLatch(1)
+        chat.beforeListReturns = { release.await() }
+        showChat()
+        try {
+            tap("More options")
+            tap("Switch session")
+            rig.await("the listing started") { chat.listed.get() == 1 }
+            rig.home.close()
+            rig.advanceBoth(500)
+            assertFalse(state.sessions.open)
+        } finally {
+            release.countDown()
+        }
+        rig.advanceBoth(300)
+        assertNull(state.sessions.listed)
+    }
+
+    @Test
+    fun aLateSwitchRefusalDoesNotChangeTheChatAfterLeaving() {
+        val release = CountDownLatch(1)
+        chat.listing = ChatSessions.Listed(listOf(ChatSession(other, "upload retry", "", 1_800_000_000u)))
+        chat.switchAnswer = ChatSent.Refused(ChatRefusal.Changed)
+        chat.beforeSwitchReturns = { release.await() }
+        showChat()
+        try {
+            tap("More options")
+            tap("Switch session")
+            rig.await("the list arrives") { semanticsNodes().any { "upload retry" in it.texts() } }
+            tap("upload retry")
+            rig.await("the switch started") { chat.switched.toList() == listOf(other) }
+            rig.home.close()
+            rig.advanceBoth(500)
+        } finally {
+            release.countDown()
+        }
+        rig.advanceBoth(300)
+        assertNull(state.refusal)
     }
 
     @Test

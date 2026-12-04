@@ -44,8 +44,10 @@ import dev.kudde.android.ui.terminal.TitleBarMenuItem
 import dev.kudde.android.ui.theme.KuddeScrim
 import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.KuddeType
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import uniffi.kudde_mobile.ChatFound
@@ -75,13 +77,16 @@ fun sessionsFailed(reason: String) = "Could not read the sessions: $reason"
  * nobody).
  */
 fun switchEnabled(poll: ChatPoll?, pending: List<Pending>, now: Long): Boolean {
-    if (poll == null || poll.status == "working" || poll.queued.isNotEmpty()) return false
-    return pending.none { it.state(now) == PendingState.Queued || it.state(now) == PendingState.Sending }
+    return poll != null && poll.status != "working" && !switchHasQueue(poll, pending, now)
 }
+
+internal fun switchHasQueue(poll: ChatPoll?, pending: List<Pending>, now: Long): Boolean =
+    poll?.queued?.isNotEmpty() == true ||
+        pending.any { it.state(now) == PendingState.Queued || it.state(now) == PendingState.Sending }
 
 /** The menu offers it while the chat shows an agent's log (Claude Code or Codex) and the agent runs. */
 fun switchOffered(poll: ChatPoll?): Boolean =
-    poll != null && poll.found == ChatFound.FOUND && !poll.exited && poll.agent in setOf("claude", "codex")
+    poll != null && poll.connected && poll.found == ChatFound.FOUND && !poll.exited && poll.agent in setOf("claude", "codex")
 
 /** The menu's "Switch session", dimmed with its note while the agent works; null when not offered. */
 fun switchMenuItem(poll: ChatPoll?, pending: List<Pending>, now: Long, onClick: () -> Unit): TitleBarMenuItem? {
@@ -102,7 +107,12 @@ private val dayMonthYear = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGL
 
 /** When a session was last written, in the phone's [zone]: "14:02" today, "Yesterday", "28 Nov", "28 Nov 2025" another year. */
 fun sessionWhen(modified: ULong, nowMs: Long, zone: ZoneId): String {
-    val at = Instant.ofEpochSecond(modified.toLong()).atZone(zone)
+    if (modified == 0uL || modified > Long.MAX_VALUE.toULong()) return ""
+    val at: ZonedDateTime = try {
+        Instant.ofEpochSecond(modified.toLong()).atZone(zone)
+    } catch (_: DateTimeException) {
+        return ""
+    }
     val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
     val day = at.toLocalDate()
     return when {
@@ -124,19 +134,20 @@ class SessionSheet {
     var openedAt = 0L
         private set
     var zone: ZoneId = ZoneId.systemDefault()
-    private var asked = 0
+    var revision = 0
+        private set
 
     /** Opens it, loading; the token names this opening's list for [took]. */
     fun show(nowMs: Long): Int {
         open = true
         listed = null
         openedAt = nowMs
-        return ++asked
+        return ++revision
     }
 
     /** The list for opening [token]; false (and dropped) when the sheet closed or opened again since. */
     fun took(token: Int, got: ChatSessions): Boolean {
-        if (!open || token != asked) return false
+        if (!open || token != revision) return false
         listed = got
         return true
     }
@@ -144,13 +155,13 @@ class SessionSheet {
     fun close() {
         open = false
         listed = null
-        asked++
+        revision++
     }
 }
 
 /** The sheet over the chat: the title, then a row per session, or why there is none. A pick closes it. */
 @Composable
-internal fun SessionsSheet(sheet: SessionSheet, onPick: (ChatSession) -> Unit) {
+internal fun SessionsSheet(sheet: SessionSheet, onPick: (ChatSession, ULong) -> Unit) {
     val c = KuddeTheme.colors
     val maxH = LocalConfiguration.current.screenHeightDp.dp * 0.62f
     Box(Modifier.fillMaxSize()) {
@@ -185,8 +196,10 @@ internal fun SessionsSheet(sheet: SessionSheet, onPick: (ChatSession) -> Unit) {
                     is ChatSessions.Listed ->
                         if (got.sessions.isEmpty()) Said(NO_SESSIONS)
                         else for (s in got.sessions) SessionRow(s, sheet) {
-                            sheet.close()
-                            onPick(s)
+                            if (sheet.open && sheet.listed === got) {
+                                sheet.close()
+                                onPick(s, got.opening)
+                            }
                         }
                 }
                 Spacer(Modifier.navigationBarsPadding().height(16.dp))

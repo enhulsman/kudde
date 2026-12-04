@@ -137,6 +137,18 @@ class ChatSessionsTest {
     }
 
     @Test
+    fun anOutOfRangeSessionTimeHasNoDate() {
+        assertEquals("", sessionWhen(ULong.MAX_VALUE / 2u, 0, ZoneOffset.UTC))
+        assertEquals("", sessionWhen(ULong.MAX_VALUE, 0, ZoneOffset.UTC))
+    }
+
+    @Test
+    fun aDisconnectedPollDoesNotOfferSessionSwitch() {
+        val disconnected = poll("idle").copy(status = "", canSend = false, connected = false)
+        assertFalse(switchOffered(disconnected))
+    }
+
+    @Test
     fun theDayFollowsThePhonesZone() {
         // 23:30 UTC on 2 December is 00:30 on 3 December in Amsterdam: today there.
         val now = LocalDateTime.of(2026, 12, 3, 10, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
@@ -188,7 +200,7 @@ class ChatSessionsTest {
                         onTerminal = {}, onPick = {}, onSend = {}, animate = false,
                         menuState = TitleBarMenuState(),
                         onSessions = { listAsked++ },
-                        onSwitchSession = { picked += it.id },
+                        onSwitchSession = { session, _ -> picked += session.id },
                     )
                 }
             }

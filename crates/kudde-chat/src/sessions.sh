@@ -1,0 +1,253 @@
+a=$1 cur=$2 sid=$3
+max=20 short=65536 far=524288 index_max=1048576 budget=10485760
+LC_ALL=C
+export LC_ALL
+
+# GNU stat reports the link itself by default. Keep the type check and
+# size from the same observation.
+regular_size() {
+    info=$(stat -c '%f %s' -- "$1") || return 1
+    case ${info%% *} in
+        8???) printf '%s\n' "${info#* }";;
+        *) return 1;;
+    esac
+}
+
+[ ! -L "$cur" ] || exit 1
+[ -e "$cur" ] || { echo missing; exit 0; }
+regular_size "$cur" > /dev/null && [ -r "$cur" ] || exit 1
+
+scratch=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+
+isid() {
+    case $1 in *[!0-9a-f-]*) return 1;; esac
+    case $1 in ????????-????-????-????-????????????) ;; *) return 1;; esac
+    case $1 in *-*-*-*-*-*) return 1;; esac
+    return 0
+}
+
+# GNU dd opens with O_NOFOLLOW. Its count and skip are bytes, including for
+# a short file or an interrupted read.
+read_window() {
+    dd status=none if="$1" iflag=nofollow,nonblock,fullblock bs=65536 skip="${2}B" count="${3}B"
+}
+
+# Match string tokens without mistaking a quoted key inside a message for
+# metadata. A Codex header may extend beyond the window after id and cwd.
+fields='
+BEGIN {
+    string = "\"([^\"\\\\[:cntrl:]]|\\\\([\"\\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*\""
+}
+function field(line, key, level,    depth, token, c) {
+    while (line != "") {
+        c = substr(line, 1, 1)
+        if (c == "\"") {
+            if (!match(line, "^" string)) return ""
+            token = substr(line, 1, RLENGTH)
+            line = substr(line, RLENGTH + 1)
+            if (depth == level && token == "\"" key "\"" && sub(/^[[:space:]]*:[[:space:]]*/, "", line)) {
+                if (match(line, "^" string)) return substr(line, 1, RLENGTH)
+                return ""
+            }
+            continue
+        }
+        if (c == "{" || c == "[") depth++
+        if (c == "}" || c == "]") depth--
+        line = substr(line, 2)
+    }
+    return ""
+}'
+folder() {
+    if [ "$a" = codex ]; then
+        awk "$fields"'
+            NR == 1 {
+                if (field($0, "type", 1) == "\"session_meta\"") {
+                    id = field($0, "id", 2)
+                    cwd = field($0, "cwd", 2)
+                    if (id != "" && cwd != "") print id, cwd
+                }
+                exit
+            }' "$scratch/head"
+    else
+        awk "$fields"'
+            /"cwd"[[:space:]]*:/ {
+                cwd = field($0, "cwd", 1)
+                if (cwd != "") { print cwd; exit }
+            }' "$scratch/head"
+    fi
+}
+
+first_message() {
+    awk -v a="$a" '
+    function first(t,    text) {
+        text = t
+        sub(/^([[:space:]]|\\[nrt])*/, "", text)
+        if (text == "" || text ~ /^"/ ||
+            text ~ /^(<command-(name|message|args)>|<local-command-(stdout|stderr|caveat)>|<system-reminder>|<environment_context>|<task-notification>|\[Request interrupted|# AGENTS\.md instructions)/) return 0
+        print "first " substr(t, 1, 200)
+        return 1
+    }
+    a == "claude" && index($0, "\"type\":\"user\"") && !index($0, "\"isMeta\":true") && !index($0, "\"isSidechain\":true") && !index($0, "\"type\":\"tool_result\"") {
+        k = "\"message\":{\"role\":\"user\",\"content\":"
+        m = index($0, k); if (!m) next
+        r = substr($0, m + length(k))
+        if (substr(r, 1, 1) == "\"") t = substr(r, 2)
+        else { k = "{\"type\":\"text\",\"text\":\""; i = index(r, k); if (!i) next; t = substr(r, i + length(k)) }
+        if (first(t)) exit
+    }
+    a == "codex" && index($0, "\"item\":{\"type\":\"UserMessage\"") {
+        r = substr($0, index($0, "\"item\":{\"type\":\"UserMessage\""))
+        i = index(r, "\"content\":["); if (!i) next
+        r = substr(r, i); k = "\"text\":\""; i = index(r, k); if (!i) next
+        if (first(substr(r, i + length(k)))) exit
+    }' "$1"
+}
+
+claude_title() {
+    awk "$fields"'
+        BEGIN { record = "^[[:space:]]*\\{[[:space:]]*\"type\":\"custom-title\",\"customTitle\":" string ",\"sessionId\":" string "\\}[[:space:]]*$" }
+        $0 ~ record {
+            t = field($0, "customTitle", 1)
+            if (t !~ /^\"([[:space:]]|\\[nrt])*\"$/) title = substr(t, 2, 200)
+        }
+        END { if (title != "") print "title " title }
+    ' "$1"
+}
+
+read_index() {
+    idx=$1
+    [ ! -L "$idx" ] && [ -e "$idx" ] || return 0
+    size=$(regular_size "$idx") || return 1
+    skip=$((size > index_max ? size - index_max : 0))
+    read_window "$idx" "$skip" "$index_max" > "$scratch/index" || return 1
+    budget=$((budget - $(wc -c < "$scratch/index")))
+    awk "$fields"'
+        BEGIN {
+            pair = string "[[:space:]]*:[[:space:]]*" string
+            record = "^[[:space:]]*\\{[[:space:]]*" pair "([[:space:]]*,[[:space:]]*" pair ")*[[:space:]]*\\}[[:space:]]*$"
+        }
+        $0 ~ record {
+            id = field($0, "id", 1)
+            t = field($0, "thread_name", 1)
+            if (id ~ /^\"[a-f0-9-]+\"$/ && t != "") {
+                if (t ~ /^\"([[:space:]]|\\[nrt]|\\u00(09|0[aAdD]|20))*\"$/) delete names[id]
+                else names[id] = substr(t, 2, 200)
+            }
+        }
+        END { for (id in names) print substr(id, 2, length(id) - 2), names[id] }
+    ' "$scratch/index" > "$scratch/names"
+}
+
+# Allow a short read at EOF and charge the actual bytes, including every
+# metadata probe. A depleted budget must not look like an empty listing.
+codex_read() {
+    room=$3
+    [ "$room" -le "$budget" ] || room=$budget
+    read_window "$1" "$2" "$room" > "$scratch/chunk" || return 1
+    bytes=$(wc -c < "$scratch/chunk") || return 1
+    budget=$((budget - bytes))
+}
+
+case $a in
+    claude)
+        read_window "$cur" 0 "$short" > "$scratch/head" || exit 1
+        want=$(folder) || exit 1
+        find "${cur%/*}" -maxdepth 1 -type f -name '*.jsonl' -printf '%T@ %p\0' > "$scratch/paths" || exit 1
+        ;;
+    codex)
+        case $cur in */sessions/*) ;; *) exit 1;; esac
+        home=${cur%/sessions/*}
+        codex_read "$cur" 0 "$short" || exit 1
+        mv -- "$scratch/chunk" "$scratch/head" || exit 1
+        want=$(folder) || exit 1
+        case $want in "\"$sid\" "*) want=${want#* };; *) exit 1;; esac
+        : > "$scratch/names"
+        read_index "$home/session_index.jsonl" || exit 1
+        find "$home/sessions" -type f -name 'rollout-*.jsonl' -printf '%T@ %p\0' > "$scratch/paths" || exit 1
+        ;;
+    *) exit 1;;
+esac
+
+# Keep filenames as NUL records through sorting, then escape just the two
+# bytes that would interfere with a POSIX shell line reader.
+sort -zrn "$scratch/paths" > "$scratch/sorted" || exit 1
+awk 'BEGIN { RS = "\0" } {
+    gsub(/\\/, "\\\\\\\\")
+    gsub(/\n/, "\\\\012")
+    print
+}' "$scratch/sorted" > "$scratch/lines" || exit 1
+
+n=0
+while IFS= read -r record; do
+    f=$(printf '%b_' "${record#* }")
+    f=${f%_}
+    b=${f##*/}
+    id=${b%.jsonl}
+    if [ "$a" = codex ]; then
+        id=${id#"${id%????????????????????????????????????}"}
+        case $b in rollout-*-"$id".jsonl) ;; *) continue;; esac
+    fi
+    [ "$id" != "$sid" ] && isid "$id" || continue
+
+    # A discovered regular file that vanished or changed type is a failure.
+    size=$(regular_size "$f") || exit 1
+    if [ "$a" = claude ]; then
+        read_window "$f" 0 "$short" > "$scratch/head" || exit 1
+        cwd=$(folder) || exit 1
+        # Older logs and initial records can omit cwd. A recorded folder
+        # takes precedence over Claude Code's project-directory key.
+        [ -z "$want" ] || [ -z "$cwd" ] || [ "$cwd" = "$want" ] || continue
+        skip=$((size > short ? size - short : 0))
+        if [ "$skip" -gt 0 ]; then
+            read_window "$f" "$skip" "$short" > "$scratch/tail" || exit 1
+            title=$(claude_title "$scratch/tail") || exit 1
+        else
+            title=
+        fi
+        [ -n "$title" ] || title=$(claude_title "$scratch/head") || exit 1
+        first=$(first_message "$scratch/head") || exit 1
+    else
+        # Most headers give id and cwd in the first few KiB, even when
+        # their last field is a large block of instructions.
+        codex_read "$f" 0 8192 || exit 1
+        mv -- "$scratch/chunk" "$scratch/head" || exit 1
+        consumed=$bytes
+        origin=$(folder) || exit 1
+        if [ -z "$origin" ] && [ "$consumed" -lt "$size" ]; then
+            codex_read "$f" "$consumed" "$((short - consumed))" || exit 1
+            consumed=$((consumed + bytes))
+            cat "$scratch/chunk" >> "$scratch/head" || exit 1
+            origin=$(folder) || exit 1
+        fi
+        if [ -z "$origin" ] && [ "$budget" -eq 0 ] && [ "$consumed" -lt "$size" ]; then
+            echo cut
+            exit 0
+        fi
+        [ "$origin" = "\"$id\" $want" ] || continue
+        title=$(awk -v id="$id" '$1 == id { print "title " substr($0, length(id) + 2); exit }' "$scratch/names") || exit 1
+        first=
+        if [ -z "$title" ]; then
+            first=$(first_message "$scratch/head") || exit 1
+            if [ -z "$first" ] && [ "$consumed" -lt "$size" ]; then
+                codex_read "$f" "$consumed" "$((far - consumed))" || exit 1
+                consumed=$((consumed + bytes))
+                cat "$scratch/chunk" >> "$scratch/head" || exit 1
+                first=$(first_message "$scratch/head") || exit 1
+                if [ -z "$first" ] && [ "$budget" -eq 0 ] && [ "$consumed" -lt "$far" ] && [ "$consumed" -lt "$size" ]; then
+                    echo cut
+                    exit 0
+                fi
+            fi
+        fi
+    fi
+    modified=${record%%.*}
+    case $modified in -*|'') modified=0;; esac
+    printf 'session %s %s\n' "$id" "$modified"
+    [ -z "$title" ] || printf '%s\n' "$title"
+    [ -z "$first" ] || printf '%s\n' "$first"
+    n=$((n + 1))
+    [ "$n" -lt "$max" ] || break
+done < "$scratch/lines"
+echo end

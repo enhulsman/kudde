@@ -36,6 +36,10 @@ that conversation as it does today after a resume at the desk.
 | Sheet, none found | No other sessions in this folder |
 | A row without a title or message | Untitled session |
 | Sheet, the list could not be read | Could not read the sessions: <reason> |
+| Sheet failure reasons | not connected, the session has no log yet, the output was cut, it took too long, the log is gone, unexpected output |
+| Sheet, the desk call failed | the desk did not answer |
+| Switch refused | Not a session, Not connected |
+| Row dates | 14:02, Yesterday, 28 Nov, 28 Nov 2025 |
 
 ## Why
 
@@ -46,8 +50,9 @@ terminal and using `/resume` there.
 
 - A desk call lists the agent's sessions for the terminal's folder:
   Claude Code's `~/.claude/projects/<folder>/*.jsonl`, Codex's rollouts
-  whose recorded folder is the same. Bounded: only the newest 20 files are
-  opened, and only their first records and title records are read.
+  whose recorded folder is the same. It checks candidate headers to find
+  the newest 20 matching sessions, then reads bounded windows for titles
+  and first messages.
 - Picking one sends `/resume <session id>` to the agent through the
   chat's normal guarded send. Claude Code 2.1.334 takes the id there
   (checked: `/resume [session ID or search term]`). Codex 0.172.0 has

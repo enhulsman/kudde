@@ -34,4 +34,5 @@ guarded send. The message box's text SHALL be kept.
 
 #### Scenario: Many sessions
 - **WHEN** the folder holds 500 session files
-- **THEN** only the newest 20 are opened and listed
+- **THEN** the newest 20 matching sessions are listed
+- **AND** files outside those rows are read only for bounded folder checks

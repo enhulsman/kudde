@@ -750,3 +750,333 @@ fn session_ids_and_the_resume_text() {
     );
     assert_eq!(sessions::resume("x; rm -rf ."), None);
 }
+
+#[test]
+fn claude_excludes_symlinks_and_logs_from_another_folder() {
+    let (dir, current) = claude_folder("claude-real-same-folder");
+    let other = dir.parent().unwrap().join("elsewhere.jsonl");
+    write(&other, &[claude_user("Linked log")], 1);
+    std::os::unix::fs::symlink(&other, dir.join(format!("{}.jsonl", id(1)))).unwrap();
+    write(
+        &dir.join(format!("{}.jsonl", id(2))),
+        &[claude_user("Another folder").replace("/work/website", "/work/docs")],
+        2,
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(3))),
+        &[claude_user("Same folder")],
+        3,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(got.into_iter().map(|s| s.id).collect::<Vec<_>>(), [id(3)]);
+}
+
+#[test]
+fn codex_ignores_a_symlinked_index_and_mismatched_metadata() {
+    let (root, current) = codex_tree("codex-real-index");
+    let index = root.parent().unwrap().join("index-copy.jsonl");
+    write(&index, &[index_entry(&id(1), "Linked title")], 0);
+    std::os::unix::fs::symlink(&index, root.parent().unwrap().join("session_index.jsonl")).unwrap();
+    for (file_id, meta_id) in [(1, 1), (2, 3)] {
+        write(
+            &rollout(&root, "12/02", &id(file_id)),
+            &[meta(&id(meta_id), "/work/api"), codex_user("Real message")],
+            u64::from(file_id),
+        );
+    }
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].id, id(1));
+    assert_eq!(got[0].title, None);
+    assert_eq!(got[0].first.as_deref(), Some("Real message"));
+}
+
+#[test]
+fn codex_filters_the_folder_before_cutting_off_newer_rollouts() {
+    let (root, current) = codex_tree("codex-filter-before-cutoff");
+    for i in 1..=201 {
+        write(
+            &rollout(&root, "12/02", &id(i)),
+            &[meta(&id(i), "/work/docs")],
+            i.into(),
+        );
+    }
+    write(
+        &rollout(&root, "12/02", &id(202)),
+        &[meta(&id(202), "/work/api"), codex_user("Same folder")],
+        202,
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(got.into_iter().map(|s| s.id).collect::<Vec<_>>(), [id(202)]);
+}
+
+#[test]
+fn rejects_ids_with_dashes_outside_uuid_separators() {
+    let malformed = "-aaaaaaa-1111-4111-8111-111111111111";
+    let (dir, current) = claude_folder("claude-uuid");
+    write(
+        &dir.join(format!("{malformed}.jsonl")),
+        &[claude_user("Ignore")],
+        1,
+    );
+    let out = run(Agent::Claude, &current, CURRENT);
+    assert!(!sessions::is_session_id(malformed));
+    assert!(!out.contains(malformed));
+}
+
+#[test]
+fn a_search_only_folder_fails_instead_of_listing_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, current) = claude_folder("claude-search-only");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o111)).unwrap();
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            sessions::SCRIPT,
+            "sh",
+            "claude",
+            current.to_str().unwrap(),
+            CURRENT,
+        ])
+        .output()
+        .unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!out.status.success() || !out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn an_unreadable_current_log_is_not_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_, current) = claude_folder("claude-unreadable");
+    fs::set_permissions(&current, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            sessions::SCRIPT,
+            "sh",
+            "claude",
+            current.to_str().unwrap(),
+            CURRENT,
+        ])
+        .output()
+        .unwrap();
+    assert_ne!(
+        sessions::parse(&String::from_utf8_lossy(&out.stdout)),
+        Some(Listing::Missing)
+    );
+    assert!(!out.status.success() || !out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_malformed_index_record_falls_back_to_the_real_message() {
+    let (root, current) = codex_tree("codex-index-invalid");
+    write(
+        &rollout(&root, "12/02", &id(1)),
+        &[
+            meta(&id(1), "/work/api"),
+            codex_user("Draft the pricing page"),
+        ],
+        50,
+    );
+    write_index(
+        &root,
+        &[format!(
+            r#"{{"id":"{}","thread_name":"Invalid", broken}}"#,
+            id(1)
+        )],
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(got[0].title, None);
+    assert_eq!(got[0].first.as_deref(), Some("Draft the pricing page"));
+}
+
+#[test]
+fn wrappers_do_not_hide_the_first_real_message() {
+    let (dir, current) = claude_folder("claude-many-wrappers");
+    let mut records = vec![claude_user("<local-command-stdout>Output</local-command-stdout>"); 6];
+    records.push(claude_user("<div> renders incorrectly"));
+    write(&dir.join(format!("{}.jsonl", id(1))), &records, 1);
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(got[0].first.as_deref(), Some("<div> renders incorrectly"));
+}
+
+#[test]
+fn invalid_mtimes_sort_after_valid_dates() {
+    let out = format!(
+        "session {} {}\nsession {} {BASE}\nend\n",
+        id(1),
+        u64::MAX,
+        id(2)
+    );
+    let Some(Listing::Sessions(got)) = sessions::parse(&out) else {
+        panic!("{out}")
+    };
+    assert_eq!(got[0].id, id(2));
+    assert_eq!(got[1].modified, 0);
+}
+
+fn tool_shim(dir: &Path, tool: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(tool);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn run_with_tools(agent: Agent, current: &Path, tools: &Path) -> std::process::Output {
+    let path = std::env::join_paths(
+        std::iter::once(tools.to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    Command::new("sh")
+        .args([
+            "-c",
+            sessions::SCRIPT,
+            "sh",
+            sessions::agent_arg(agent),
+            current.to_str().unwrap(),
+            CURRENT,
+        ])
+        .env("PATH", path)
+        .current_dir(tools)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_codex_index_is_read_once_for_the_whole_listing() {
+    let (root, current) = codex_tree("codex-index-once");
+    let tools = root.parent().unwrap().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for tool in ["tail", "dd"] {
+        tool_shim(
+            &tools,
+            tool,
+            &format!(
+                r#"
+for arg; do
+    case $arg in */session_index.jsonl) echo read >> index-reads; break;; esac
+done
+exec /usr/bin/{tool} "$@"
+"#
+            ),
+        );
+    }
+    let entries: Vec<_> = (1..=3)
+        .map(|i| {
+            write(
+                &rollout(&root, "12/02", &id(i)),
+                &[meta(&id(i), "/work/api")],
+                i.into(),
+            );
+            index_entry(&id(i), "Title from the index")
+        })
+        .collect();
+    write_index(&root, &entries);
+    let out = run_with_tools(Agent::Codex, &current, &tools);
+    assert!(out.status.success(), "{out:?}");
+    let Some(Listing::Sessions(got)) = sessions::parse(&String::from_utf8_lossy(&out.stdout))
+    else {
+        panic!("{out:?}")
+    };
+    assert_eq!(got.len(), 3);
+    assert!(
+        got.iter()
+            .all(|s| s.title.as_deref() == Some("Title from the index"))
+    );
+    assert_eq!(
+        fs::read_to_string(tools.join("index-reads")).unwrap(),
+        "read\n"
+    );
+}
+
+#[test]
+fn a_candidate_removed_after_enumeration_is_a_listing_failure() {
+    let (dir, current) = claude_folder("claude-disappeared");
+    let tools = dir.parent().unwrap().join("tools");
+    fs::create_dir(&tools).unwrap();
+    let candidate = dir.join(format!("{}.jsonl", id(1)));
+    write(&candidate, &[claude_user("Disappearing log")], 1);
+    fs::write(
+        tools.join("vanishes"),
+        candidate.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    for tool in ["ls", "find"] {
+        tool_shim(
+            &tools,
+            tool,
+            &format!(
+                r#"
+/usr/bin/{tool} "$@" > found || exit
+rm -f -- "$(cat vanishes)"
+cat found
+"#
+            ),
+        );
+    }
+    let out = run_with_tools(Agent::Claude, &current, &tools);
+    assert!(!candidate.exists());
+    assert!(!out.status.success() || !out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn the_codex_read_budget_includes_the_index_and_rollout_headers() {
+    let (root, current) = codex_tree("codex-byte-budget");
+    let tools = root.parent().unwrap().join("tools");
+    fs::create_dir(&tools).unwrap();
+    tool_shim(
+        &tools,
+        "dd",
+        r#"
+temp=$(mktemp) || exit 1
+trap 'rm -f -- "$temp"' EXIT
+/usr/bin/dd "$@" > "$temp" || exit 1
+wc -c < "$temp" >> bytes-read
+cat "$temp"
+"#,
+    );
+    write_index(&root, &["x".repeat(1_048_576)]);
+    let intro = preamble(499_000);
+    for i in 1..=20 {
+        let session = id(i);
+        let mut records = vec![meta(&session, "/work/api")];
+        records.extend(intro.iter().cloned());
+        records.push(codex_user("Near the end of the read window"));
+        write(&rollout(&root, "12/02", &session), &records, i.into());
+    }
+    let out = run_with_tools(Agent::Codex, &current, &tools);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        sessions::parse(&String::from_utf8_lossy(&out.stdout)),
+        Some(Listing::Cut)
+    );
+    let bytes = fs::read_to_string(tools.join("bytes-read")).unwrap();
+    assert_eq!(
+        bytes
+            .lines()
+            .map(|n| n.trim().parse::<usize>().unwrap())
+            .sum::<usize>(),
+        10 * 1024 * 1024
+    );
+}
+
+#[test]
+fn a_long_user_paste_starts_with_the_message_instead_of_its_transport_tag() {
+    let (dir, current) = claude_folder("claude-long-paste");
+    let message = format!("Fix the upload retry. {}", "Keep the details. ".repeat(20));
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[claude_user(&format!(
+            "<pasted_content id=\"1\">{message}</pasted_content>"
+        ))],
+        1,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert!(
+        got[0]
+            .first
+            .as_deref()
+            .is_some_and(|first| first.starts_with("Fix the upload retry."))
+    );
+}

@@ -4,134 +4,24 @@
 //!
 //! `sh -c SCRIPT sh <claude|codex> <current log> <current session id>`:
 //!
-//! - Claude Code: the `<id>.jsonl` files beside the current log, newest
-//!   first by modification time. A file whose name is not a session id is
-//!   passed over (subagent folders, other files, hostile names).
-//! - Codex: the rollouts under the `sessions` folder that holds the current
-//!   one, newest first; of the newest [`CODEX_SCAN`], those whose first
-//!   record names the same folder (`cwd`) as the current rollout's. Codex
-//!   keeps no title in the rollout: the title is the session's last whole
-//!   entry in `session_index.jsonl` in the Codex home (the folder holding
-//!   `sessions`), of which the last 1 MiB is read. Without one, the first
-//!   message is looked for in the rollout's first [`CODEX_FIRST_READ`]
-//!   bytes, as Codex writes its instructions before it.
-//!
-//! Only the newest [`MAX`] sessions other than the current one are read; a
-//! Claude Code log not past its first 64 KiB, except its last 64 KiB for its
-//! title (`custom-title`, written by `/rename`, again over the session).
-//! Prints per session `session <id> <mtime>`, then `title <text>` and up to
-//! five `first <text>` candidates for the first message: raw JSON string
-//! content, cut to 200 bytes, which [`parse`] decodes. Ends with `end`;
-//! `missing` when the current log is gone.
+//! Claude Code logs are checked against the project folder. Codex rollouts
+//! are filtered by their recorded folder and id before the row count is
+//! applied. The desk reads the index tail once and charges all Codex reads
+//! to one byte budget. See session-switch D1–D3.
 
 use crate::Agent;
 
 /// The most sessions listed, the current one not counted.
 pub const MAX: usize = 20;
 
-/// The most Codex rollouts whose first record is read for its folder.
-pub const CODEX_SCAN: usize = 200;
-
-/// How far into a Codex rollout its first user message is looked for: the
-/// script's `far`. Codex writes some 170 to 235 KiB of instructions first.
+/// How far into a Codex rollout its first user message is looked for.
 pub const CODEX_FIRST_READ: usize = 512 * 1024;
 
-/// No apostrophes inside: the awk programs are single-quoted shell.
-pub const SCRIPT: &str = r#"a=$1; cur=$2; sid=$3; max=20; scan=200; head=65536; far=524288; ix=1048576
-[ -r "$cur" ] || { echo missing; exit 0; }
-LC_ALL=C; export LC_ALL
-# A session id: 36 hex digits and dashes.
-isid() {
-  case $1 in *[!0-9a-f-]*|'') return 1;; esac
-  [ ${#1} -eq 36 ]
-}
-# The raw JSON string after the key $2 in the first record of file $1.
-firstkey() {
-  head -c $head "$1" | head -n 1 | awk -v key="$2" '
-    { i = index($0, key); if (!i) exit
-      s = substr($0, i + length(key), 4096)
-      for (j = 1; j <= length(s); j++) {
-        c = substr(s, j, 1)
-        if (c == "\\") { j++; continue }
-        if (c == "\"") { print substr(s, 1, j - 1); exit }
-      } }'
-}
-# The first message candidates in the first $2 bytes of file $1.
-firsts() {
-  head -c $2 "$1" | awk -v a="$a" '
-    a == "claude" && index($0, "\"type\":\"user\"") && !index($0, "\"isMeta\":true") && !index($0, "\"isSidechain\":true") && !index($0, "\"type\":\"tool_result\"") {
-      k = "\"message\":{\"role\":\"user\",\"content\":"
-      m = index($0, k); if (!m) next
-      r = substr($0, m + length(k))
-      if (substr(r, 1, 1) == "\"") t = substr(r, 2, 200)
-      else { k = "{\"type\":\"text\",\"text\":\""; i = index(r, k); if (!i) next; t = substr(r, i + length(k), 200) }
-      print "first " t; if (++n == 5) exit
-    }
-    a == "codex" && index($0, "\"item\":{\"type\":\"UserMessage\"") {
-      r = substr($0, index($0, "\"item\":{\"type\":\"UserMessage\""))
-      i = index(r, "\"content\":["); if (!i) next
-      r = substr(r, i); k = "\"text\":\""; i = index(r, k); if (!i) next
-      print "first " substr(r, i + length(k), 200); if (++n == 5) exit
-    }'
-}
-# The last title record of a Claude Code log $1: its last 64 KiB, else its first.
-title() {
-  prog='BEGIN { k = "{\"type\":\"custom-title\",\"customTitle\":\"" } index($0, k) == 1 { t = substr($0, length(k) + 1, 200) } END { if (t != "") print "title " t }'
-  t=$(tail -c $head "$1" | awk "$prog")
-  [ -n "$t" ] || t=$(head -c $head "$1" | awk "$prog")
-  [ -z "$t" ] || printf '%s\n' "$t"
-}
-# The thread name of Codex session $1: its last whole entry in the last
-# $ix bytes of the session index, as Codex writes it (id first).
-ctitle() {
-  [ -f "$idx" ] || return 0
-  k="{\"id\":\"$1\",\"thread_name\":\""
-  tail -c $ix "$idx" | grep -F "$k" | awk -v k="$k" '
-    index($0, k) == 1 && substr($0, length($0)) == "}" {
-      r = substr($0, length(k) + 1, 4096)
-      for (j = 1; j <= length(r); j++) {
-        c = substr(r, j, 1)
-        if (c == "\\") { j++; continue }
-        if (c == "\"") { t = substr(r, 1, j - 1); break }
-      } }
-    END { if (t != "") print "title " substr(t, 1, 200) }'
-}
-one() {
-  echo "session $2 $(stat -c %Y "$1" 2>/dev/null || echo 0)"
-  if [ "$a" = claude ]; then
-    title "$1"
-    firsts "$1" $head
-  else
-    t=$(ctitle "$2")
-    if [ -n "$t" ]; then printf '%s\n' "$t"; else firsts "$1" $far; fi
-  fi
-}
-n=0
-if [ "$a" = claude ]; then
-  dir=${cur%/*}
-  ls -t "$dir" 2>/dev/null | while IFS= read -r f; do
-    id=${f%.jsonl}
-    [ "$id.jsonl" = "$f" ] && isid "$id" && [ "$id" != "$sid" ] && [ -f "$dir/$f" ] || continue
-    one "$dir/$f" "$id"
-    n=$((n + 1)); [ $n -lt $max ] || break
-  done
-elif [ "$a" = codex ]; then
-  case $cur in */sessions/*) ;; *) echo end; exit 0;; esac
-  root=${cur%/sessions/*}/sessions
-  idx=${cur%/sessions/*}/session_index.jsonl
-  want=$(firstkey "$cur" '"cwd":"')
-  find "$root" -type f -name 'rollout-*.jsonl' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n $scan | while IFS= read -r l; do
-    f=${l#* }
-    b=${f##*/}; id=${b%.jsonl}; id=${id#"${id%????????????????????????????????????}"}
-    case $b in rollout-*-"$id".jsonl) ;; *) continue;; esac
-    isid "$id" && [ "$id" != "$sid" ] && [ -f "$f" ] || continue
-    [ -n "$want" ] && [ "$(firstkey "$f" '"cwd":"')" = "$want" ] || continue
-    one "$f" "$id"
-    n=$((n + 1)); [ $n -lt $max ] || break
-  done
-fi
-echo end
-"#;
+/// Run on the desk as `sh -c SCRIPT sh <agent> <current log> <session id>`.
+pub const SCRIPT: &str = include_str!("sessions.sh");
+
+// The latest year we display is 9999. Treat wider desk values as unknown.
+const MAX_MODIFIED: u64 = 253_402_300_799;
 
 /// One session the sheet lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +42,8 @@ pub enum Listing {
     Sessions(Vec<Session>),
     /// The current log is gone.
     Missing,
+    /// The listing exhausted its read budget.
+    Cut,
 }
 
 /// The script's first argument for `agent`.
@@ -175,6 +67,7 @@ pub fn parse(out: &str) -> Option<Listing> {
         let (k, v) = line.split_once(' ').unwrap_or((line, ""));
         match k {
             "missing" if sessions.is_empty() && !open => return Some(Listing::Missing),
+            "cut" => return Some(Listing::Cut),
             "end" => {
                 ended = true;
                 break;
@@ -188,7 +81,11 @@ pub fn parse(out: &str) -> Option<Listing> {
                 {
                     sessions.push(Session {
                         id: id.to_owned(),
-                        modified,
+                        modified: if modified <= MAX_MODIFIED {
+                            modified
+                        } else {
+                            0
+                        },
                         title: None,
                         first: None,
                     });
@@ -216,12 +113,13 @@ pub fn parse(out: &str) -> Option<Listing> {
     Some(Listing::Sessions(sessions))
 }
 
-/// A session id as both agents write it: 36 characters of lowercase hex
-/// digits and dashes.
+/// A canonical lowercase UUID, as written by both agents.
 pub fn is_session_id(s: &str) -> bool {
     s.len() == 36
-        && s.bytes()
-            .all(|b| b == b'-' || b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
 }
 
 /// The text the phone types to switch to session `id`; none for anything
@@ -230,15 +128,17 @@ pub fn resume(id: &str) -> Option<String> {
     is_session_id(id).then(|| format!("/resume {id}"))
 }
 
-/// The person's own first message from a candidate: none for what the
-/// agent wrapped (a command, its output, a notification) or an interrupt.
+/// Strip the transport's paste or send wrapper after the script has
+/// selected a user message.
 fn persons(text: &str) -> Option<String> {
-    let t = crate::unwrap_sent(text);
-    let t = t.trim();
-    if t.is_empty() || t.starts_with('<') || t.starts_with("[Request interrupted") {
-        return None;
-    }
-    Some(one_line(t)).filter(|t| !t.is_empty())
+    let unwrapped = crate::unwrap_sent(text);
+    // The byte cutoff can leave the opening transport tag without its end.
+    let first = unwrapped
+        .strip_prefix("<pasted_content id=\"")
+        .or_else(|| unwrapped.strip_prefix("<hc from=\""))
+        .and_then(|tag| tag.split_once("\">"))
+        .map_or(unwrapped.as_str(), |(_, body)| body);
+    Some(one_line(first)).filter(|t| !t.is_empty())
 }
 
 /// Whitespace runs as one space, control characters left out, trimmed.

@@ -21,3 +21,16 @@
 - [x] 3.2 Android menu, sheet and send. (3 December: `ChatSessionsTest` 14 of 14, `ChatSessionRouteTest` 3 of 3, the 5 scenes recorded and verified in both themes. The menu panel now refuses a tap on a dimmed item itself, not only the menu around it. Two tests were wrong and are fixed: they opened the title bar's menu in a bare activity, whose popup never lets the looper go idle (the Changes-only menu as well), so the run hung; they now show the menu's panel with the item the chat builds, as the screenshot test does, with every assertion kept.)
 - [x] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`. (3 December: kudde-chat all suites; kudde-mobile 266 lib tests, 329 with `vt`; clippy `-D warnings` with and without `vt`; fmt; Android 1553 unit tests with Roborazzi verify, no existing golden changed; debug APK built.)
 - [ ] 3.4 Phone check with a throwaway agent.
+
+## Fix round (Codex 263)
+
+- Red before implementation, 4 December: the first `kudde-chat --test sessions` run had 9 failures and 23 passes (findings 3, 4, 5, 8, 9, 10). The focused mobile hub run had 8 failures and 13 passes (approved failure text and findings 1, 2, 6, 8).
+- The script red run with read-count instrumentation had 10 failures and 24 passes. The disappearance fixture initially passed because the tool shim could delete the candidate after the script opened it. The fixture now deletes before releasing the enumerated records.
+- Gradle stopped before tests with the shared cache read-only. With a writable cache, Gradle still stopped before tests because it could not determine a usable wildcard IP.
+- The corrected disappearance fixture failed on its own (0 passed, 1 failed).
+- Direct Robolectric/JUnit under the lock reproduced 4 failures and 17 passes (findings 6, 7, 10). The unsigned limit in the new date fixture uses Kotlin’s `ULong.MAX_VALUE`.
+- The successful switch fixtures now open the sheet and use its token. The changed-session assertion now expects the owner's "Not a session" refusal. The done-agent test still requires an unguarded send and now serves the second status read.
+- Green: 36 listing tests, 22 session-switch hub tests, and 55 focused direct Android tests including the chat screenshots. The instrumented Codex fixture stopped at exactly 10 MiB. Both failed-sheet goldens matched and no golden changed.
+- Full Rust: `kudde-chat` 272 passed. `kudde-mobile` 278 passed without VT and 341 with VT, with 27 socket-related failures and one ignored test in each run. Both Clippy runs with warnings denied and the format check passed.
+- A long paste had a separate red run (0 passed, 1 failed): the first-message byte cutoff left the transport tag with no closing tag.
+- Full direct Robolectric/JUnit rerun: 1,557 passed and all 308 Roborazzi comparisons matched. The first run failed the Changes row swipe test once. The baseline group and the isolated patched suite passed. The requested Gradle run remains blocked at startup by sandbox socket restrictions. The phone check remains open.

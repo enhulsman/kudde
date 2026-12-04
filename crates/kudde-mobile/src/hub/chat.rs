@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 /// Fetched images kept for scrolling back and forth; dropped all at once past this.
 const IMAGE_CACHE: usize = 48_000_000;
@@ -230,6 +231,8 @@ pub struct ChatPoll {
     /// The terminal's status: "working", "idle", "done", "blocked", ...
     /// (empty when not looked at).
     pub status: String,
+    #[uniffi(default = true)]
+    pub connected: bool,
     pub health: ChatHealth,
     /// A read that failed, shown over the chat until one succeeds.
     pub problem: String,
@@ -305,9 +308,32 @@ pub struct ChatSession {
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ChatSessions {
     /// Newest first, at most 20, the current one left out.
-    Listed { sessions: Vec<ChatSession> },
+    Listed {
+        sessions: Vec<ChatSession>,
+        #[uniffi(default = 0)]
+        opening: u64,
+    },
     /// "Could not read the sessions: <reason>".
     Failed { reason: String },
+}
+
+type SessionOrigin = (Agent, String, String, i64);
+
+struct SessionOffer {
+    origin: SessionOrigin,
+    ids: Vec<String>,
+}
+
+struct SessionSwitch {
+    opening: watch::Sender<u64>,
+    offer: Option<SessionOffer>,
+}
+
+impl SessionSwitch {
+    fn invalidate(&mut self) {
+        self.offer = None;
+        self.opening.send_modify(|opening| *opening += 1);
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -317,6 +343,7 @@ pub struct Chat {
     address: String,
     state: Mutex<ChatCore>,
     process: Mutex<Option<AgentProcess>>,
+    session_switch: Mutex<SessionSwitch>,
     /// Fetched images by key, for scrolling back and forth.
     images: Mutex<HashMap<String, Vec<u8>>>,
     /// Codex image files by path, with the file time they were read at.
@@ -352,6 +379,10 @@ impl Chat {
             address,
             state: Mutex::new(ChatCore::new()),
             process: Mutex::new(None),
+            session_switch: Mutex::new(SessionSwitch {
+                opening: watch::channel(0).0,
+                offer: None,
+            }),
             images: Mutex::new(HashMap::new()),
             files: Mutex::new(HashMap::new()),
             events: tokio::sync::Mutex::new(None),
@@ -900,6 +931,7 @@ impl Chat {
     /// in the background): it makes no reads until polled again, and then
     /// looks up and reads only what was written since (design D12).
     pub fn leave(&self) {
+        self.cancel_session_switch();
         self.state.lock().unwrap().leave();
     }
 
@@ -1044,9 +1076,14 @@ impl Chat {
     /// Makes the agent resume session `id`: `/resume <id>` through the
     /// chat's guarded send (session-switch D2). The draft is not touched.
     /// Blocks.
-    pub fn switch_session(&self, id: String) -> ChatSent {
+    pub fn switch_session(&self, id: String, opening: u64) -> ChatSent {
         let core = self.core.clone();
-        core.runtime().block_on(self.switch_async(&id))
+        core.runtime().block_on(self.switch_async(&id, opening))
+    }
+
+    /// Discards an open sheet and cancels its request when leaving the chat.
+    pub fn cancel_session_switch(&self) {
+        self.session_switch.lock().unwrap().invalidate();
     }
 
     /// Presses Enter once more for a message the agent left in its input
@@ -1236,29 +1273,36 @@ impl Chat {
         let Some(conn) = self.core.live_conn(&self.machine) else {
             return failed("not connected");
         };
-        let Some((agent, session, path)) = self.state.lock().unwrap().shown_log() else {
+        let mut cancelled = {
+            let mut switching = self.session_switch.lock().unwrap();
+            switching.invalidate();
+            switching.opening.subscribe()
+        };
+        let opening = *cancelled.borrow();
+        let Some(origin) = self.state.lock().unwrap().shown_log() else {
             return failed("the session has no log yet");
         };
+        let (agent, session, path, _) = &origin;
         let argv = json!([
             "sh",
             "-c",
             sessions::SCRIPT,
             "sh",
-            sessions::agent_arg(agent),
+            sessions::agent_arg(*agent),
             path,
             session
         ]);
-        let got = match conn
-            .client
-            .call_timeout(
+        let got = tokio::select! {
+            biased;
+            _ = cancelled.changed() => return failed("unexpected output"),
+            result = conn.client.call_timeout(
                 "machine.exec",
                 json!({"argv": argv, "timeout": 20}),
                 Duration::from_secs(30),
-            )
-            .await
-        {
-            Ok(got) => got,
-            Err(e) => return failed(&e.to_string()),
+            ) => match result {
+                Ok(got) => got,
+                Err(_) => return failed("the desk did not answer"),
+            }
         };
         if got["truncated"] == true {
             return failed("the output was cut");
@@ -1266,59 +1310,104 @@ impl Chat {
         if got["timed_out"] == true {
             return failed("it took too long");
         }
-        match exec_stdout(&got).as_deref().and_then(sessions::parse) {
-            Some(Listing::Sessions(list)) => ChatSessions::Listed {
-                sessions: list
-                    .into_iter()
-                    .filter(|s| s.id != session)
-                    .take(sessions::MAX)
-                    .map(|s| ChatSession {
-                        id: s.id,
-                        title: s.title.unwrap_or_default(),
-                        first: s.first.unwrap_or_default(),
-                        modified: s.modified,
-                    })
-                    .collect(),
-            },
-            Some(Listing::Missing) => failed("the log is gone"),
-            None => failed("unexpected output"),
+        if got["code"].as_i64() != Some(0) || got["stderr"].as_str() != Some("") {
+            return failed("unexpected output");
         }
+        let list = match exec_stdout(&got).as_deref().and_then(sessions::parse) {
+            Some(Listing::Sessions(list)) => list,
+            Some(Listing::Missing) => return failed("the log is gone"),
+            Some(Listing::Cut) => return failed("the output was cut"),
+            None => return failed("unexpected output"),
+        };
+        let sessions: Vec<_> = list
+            .into_iter()
+            .filter(|s| &s.id != session)
+            .map(|s| ChatSession {
+                id: s.id,
+                title: s.title.unwrap_or_default(),
+                first: s.first.unwrap_or_default(),
+                modified: s.modified,
+            })
+            .collect();
+        let mut switching = self.session_switch.lock().unwrap();
+        if *switching.opening.borrow() != opening {
+            return failed("unexpected output");
+        }
+        switching.offer = Some(SessionOffer {
+            origin,
+            ids: sessions.iter().map(|s| s.id.clone()).collect(),
+        });
+        ChatSessions::Listed { sessions, opening }
     }
 
-    /// [`Chat::switch_session`]: the send's checks, then `/resume <id>`
-    /// guarded by idle, so a turn that started since the list opened makes
-    /// the core refuse it; done has no guard in the core, as for any send.
-    pub(crate) async fn switch_async(&self, id: &str) -> ChatSent {
+    /// Validate and consume the offered row before sending the command.
+    pub(crate) async fn switch_async(&self, id: &str, opening: u64) -> ChatSent {
         let no = |refusal: ChatRefusal| ChatSent::Refused { refusal };
         let failed = |reason: &str| {
             no(ChatRefusal::Failed {
                 reason: reason.into(),
             })
         };
+        let stale = || failed("Not a session");
         let Some(text) = sessions::resume(id) else {
-            return failed("Not a session");
+            return stale();
         };
         let Some(conn) = self.core.live_conn(&self.machine) else {
             return failed("Not connected");
         };
-        let c = conn.client;
-        let Some((agent, session)) = self.state.lock().unwrap().shown() else {
-            return no(ChatRefusal::Changed);
+        let (offer, mut cancelled) = {
+            let mut switching = self.session_switch.lock().unwrap();
+            if *switching.opening.borrow() != opening
+                || !switching
+                    .offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.ids.iter().any(|offered| offered == id))
+            {
+                return stale();
+            }
+            (
+                switching.offer.take().unwrap(),
+                switching.opening.subscribe(),
+            )
         };
-        let seen_status = match self.check(&c).await {
-            Ok((t, start, l)) => match send::first_check(agent, &session, &seen(&t, start, &l)) {
-                Ok(_) => t.status,
-                Err(r) => return no(refusal(r)),
-            },
-            Err(e) => return failed(&e),
+        let validate = || {
+            let state = self.state.lock().unwrap();
+            if state.shown_log().as_ref() != Some(&offer.origin) {
+                Err(stale())
+            } else if state.has_queued() {
+                Err(no(ChatRefusal::Waiting))
+            } else {
+                Ok(())
+            }
         };
-        let mut params = json!({"terminal": self.address, "text": text});
-        if seen_status.as_deref() != Some("done") {
-            params["if"] = json!("idle");
+        if let Err(refused) = validate() {
+            return refused;
         }
-        match send_outcome(&c.call("terminal.send", params).await) {
+        let c = conn.client;
+        let (agent, session, _, pid) = &offer.origin;
+        let params = tokio::select! {
+            biased;
+            _ = cancelled.changed() => return stale(),
+            result = self.switch_params(&c, *agent, session, *pid, &text) => match result {
+                Ok(params) => params,
+                Err(ChatRefusal::Changed) => return stale(),
+                Err(refused) => return no(refused),
+            }
+        };
+        if let Err(refused) = validate() {
+            return refused;
+        }
+        let result = tokio::select! {
+            biased;
+            _ = cancelled.changed() => return stale(),
+            result = c.call("terminal.send", params) => result
+        };
+        let switching = self.session_switch.lock().unwrap();
+        if *switching.opening.borrow() != opening {
+            return stale();
+        }
+        match send_outcome(&result) {
             sent @ (Sent::Typed | Sent::Unsure) => {
-                // A command: the next polls look the session up again.
                 self.state.lock().unwrap().sent(&text, Instant::now());
                 if sent == Sent::Typed {
                     ChatSent::Typed
@@ -1328,6 +1417,46 @@ impl Chat {
             }
             Sent::Refused(e) => failed(&e),
         }
+    }
+
+    async fn switch_params(
+        &self,
+        c: &Client,
+        agent: Agent,
+        session: &str,
+        pid: i64,
+        text: &str,
+    ) -> Result<Value, ChatRefusal> {
+        let (t, start, lookup) = self
+            .check(c)
+            .await
+            .map_err(|reason| ChatRefusal::Failed { reason })?;
+        let target =
+            send::first_check(agent, session, &seen(&t, start, &lookup)).map_err(refusal)?;
+        if target.pid != pid {
+            return Err(ChatRefusal::Changed);
+        }
+        let mut params = json!({"terminal": self.address, "text": text});
+        if t.status.as_deref() != Some("done") {
+            params["if"] = json!("idle");
+            return Ok(params);
+        }
+        let latest = c
+            .call("terminal.get", json!({"terminal": self.address}))
+            .await
+            .map(|value| term_of(&value))
+            .map_err(|_| ChatRefusal::Failed {
+                reason: "Not connected".into(),
+            })?;
+        if latest.agent != Some(agent) || latest.pid != Some(pid) {
+            return Err(ChatRefusal::Changed);
+        }
+        match latest.status.as_deref() {
+            Some("idle") => params["if"] = json!("idle"),
+            Some("done") => {}
+            _ => return Err(ChatRefusal::Waiting),
+        }
+        Ok(params)
     }
 
     /// One check of the send target: the terminal and a fresh lookup.
@@ -2477,6 +2606,7 @@ impl Chat {
             title: v.title.unwrap_or_default(),
             version: v.version.unwrap_or_default(),
             status: status.to_owned(),
+            connected: self.core.live_conn(&self.machine).is_some(),
             health,
             problem: v.problem.unwrap_or_default(),
             exited: v.exited,

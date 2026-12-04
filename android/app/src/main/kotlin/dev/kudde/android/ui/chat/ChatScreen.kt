@@ -180,7 +180,7 @@ fun ChatScreen(
     /** "Switch session" in the title bar's menu: opens the sheet and asks for the list; null leaves it out. */
     onSessions: (() -> Unit)? = null,
     /** A session picked in the sheet: the hub resumes it. */
-    onSwitchSession: (ChatSession) -> Unit = {},
+    onSwitchSession: (ChatSession, ULong) -> Unit = { _, _ -> },
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
