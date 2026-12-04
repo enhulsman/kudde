@@ -58,6 +58,91 @@ impl Oid {
     }
 }
 
+/// Capabilities of the desk's Git, from `git version`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GitVersion(u32, u32, u32);
+
+impl GitVersion {
+    pub fn from_exec(exec: Exec) -> Option<Self> {
+        let (out, cut) = check(exec, false, &[0]).ok()?;
+        if cut {
+            return None;
+        }
+        let line = std::str::from_utf8(&out).ok()?.trim();
+        let version = line
+            .strip_prefix("git version ")?
+            .split_ascii_whitespace()
+            .next()?;
+        let mut parts = version.splitn(3, '.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        let patch = parts.next()?;
+        let end = patch
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(patch.len());
+        let release = &patch[end..];
+        // Git for Windows and distro builds append a vendor suffix. A Git
+        // prerelease or a development snapshot does not prove the fix is present.
+        if !release.is_empty()
+            && !release
+                .strip_prefix(".windows.")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            && !release.starts_with("-ubuntu")
+            && !release.starts_with("-Ubuntu")
+            && !release.starts_with("-debian")
+        {
+            return None;
+        }
+        Some(Self(major, minor, patch[..end].parse().ok()?))
+    }
+
+    /// The diff prefetch path also has to honor GIT_NO_LAZY_FETCH.
+    pub fn guards_lazy_fetch(self) -> bool {
+        let Self(major, minor, patch) = self;
+        if major != 2 {
+            return major > 2;
+        }
+        match minor {
+            0..=38 => false,
+            39 | 43 => patch >= 4,
+            40 | 42 => patch >= 2,
+            41 | 44 | 45 => patch >= 1,
+            _ => true,
+        }
+    }
+
+    pub fn has_first_parent_diff(self) -> bool {
+        self >= Self(2, 31, 0)
+    }
+}
+
+/// A failed or truncated config probe cannot rule out a partial clone.
+pub fn full_repository(exec: Exec) -> bool {
+    let Ok((code, out, false)) = ran(exec, &[0, 1]) else {
+        return false;
+    };
+    if code == 1 {
+        return out.is_empty();
+    }
+    let Some(records) = out.strip_suffix(b"\0") else {
+        return false;
+    };
+    records.split(|&b| b == 0).all(|record| {
+        let Ok(line) = std::str::from_utf8(record) else {
+            return false;
+        };
+        let Some((key, value)) = line.split_once('\n') else {
+            return false;
+        };
+        key.starts_with("remote.")
+            && key.ends_with(".promisor")
+            && matches!(
+                value.to_ascii_lowercase().as_str(),
+                "false" | "no" | "off" | "0" | ""
+            )
+    })
+}
+
 /// A ref the base may be: one of [`LOCAL_BASES`], or what `origin/HEAD`
 /// points at (always under `refs/remotes/origin/`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,9 +161,18 @@ impl RefName {
         let name = std::str::from_utf8(out.strip_suffix(b"\n")?).ok()?;
         let branch = name.strip_prefix(ORIGIN)?;
         let plain = name.bytes().all(|b| {
-            b.is_ascii_graphic() && !matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+            b > b' ' && b != 0x7f && !matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
         });
-        (plain && !branch.is_empty() && name != REMOTE_HEAD).then(|| RefName(name.to_owned()))
+        let components = branch
+            .split('/')
+            .all(|c| !c.is_empty() && !c.starts_with('.') && !c.ends_with(".lock"));
+        (plain
+            && components
+            && name != REMOTE_HEAD
+            && !name.ends_with('.')
+            && !name.contains("..")
+            && !name.contains("@{"))
+        .then(|| RefName(name.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -154,7 +248,11 @@ enum Stage {
     /// [`LOCAL_BASES`]`[i]`.
     Verify(Option<usize>, RefName),
     MergeBase,
-    Log,
+    Log {
+        subjects: bool,
+    },
+    Subject(usize),
+    MergeStat(usize),
     Count,
     Done,
 }
@@ -162,7 +260,9 @@ enum Stage {
 /// One read of the section, from the repository's top.
 pub struct CommitsReader {
     top: String,
-    unborn: bool,
+    head: Option<Oid>,
+    first_parent: bool,
+    more: bool,
     stage: Stage,
     /// The base as the heading names it, and its commit.
     base: Option<(String, Oid)>,
@@ -190,11 +290,13 @@ fn ran(exec: Exec, ok: &[i32]) -> Checked<(i32, Vec<u8>, bool)> {
 }
 
 impl CommitsReader {
-    /// `unborn`: the list read found no first commit.
-    pub fn new(top: &str, unborn: bool) -> CommitsReader {
+    /// `head` is the snapshot from the uncommitted list's HEAD read.
+    pub fn new(top: &str, head: Option<Oid>, version: Option<GitVersion>) -> CommitsReader {
         CommitsReader {
             top: top.to_owned(),
-            unborn,
+            head,
+            first_parent: version.is_some_and(GitVersion::has_first_parent_diff),
+            more: false,
             stage: Stage::RemoteHead,
             base: None,
             commits: Vec::new(),
@@ -208,7 +310,7 @@ impl CommitsReader {
 
     /// The first call; with no first commit, no call and no section.
     pub fn start(&mut self) -> CommitsStep {
-        if self.unborn {
+        if self.head.is_none() {
             self.stage = Stage::Done;
             return CommitsStep::Done(Outcome::Ok(Commits::Unborn));
         }
@@ -243,6 +345,45 @@ impl CommitsReader {
             .ok_or(Outcome::Failed(None))
     }
 
+    fn head_id(&self) -> Checked<Oid> {
+        self.head.clone().ok_or(Outcome::Failed(None))
+    }
+
+    fn log(&mut self, subjects: bool) -> Checked<CommitsStep> {
+        let base = self.base_id()?;
+        let head = self.head_id()?;
+        Ok(self.run(
+            Stage::Log { subjects },
+            Shape::Log {
+                base: &base,
+                head: &head,
+                first_parent: self.first_parent,
+                subjects,
+            },
+        ))
+    }
+
+    fn after_subjects(&mut self, start: usize) -> Checked<CommitsStep> {
+        if !self.first_parent
+            && let Some(offset) = self.commits[start..].iter().position(Commit::is_merge)
+        {
+            let at = start + offset;
+            let commit = self.commits[at].clone();
+            return Ok(self.run(Stage::MergeStat(at), Shape::MergeStat(&commit)));
+        }
+        if self.more {
+            let base = self.base_id()?;
+            let head = self.head_id()?;
+            return Ok(self.run(Stage::Count, Shape::Count(&base, &head)));
+        }
+        Err(self.listed(self.commits.len() as u64))
+    }
+
+    fn read_subject(&mut self, at: usize) -> CommitsStep {
+        let id = self.commits[at].id.clone();
+        self.run(Stage::Subject(at), Shape::Subject(&id))
+    }
+
     fn advance(&mut self, exec: Exec) -> Checked<CommitsStep> {
         match std::mem::replace(&mut self.stage, Stage::Done) {
             Stage::RemoteHead => {
@@ -259,7 +400,8 @@ impl CommitsReader {
                 }
                 let id = Oid::from_out(&out).ok_or(Outcome::Failed(None))?;
                 self.base = Some((r.display(), id.clone()));
-                Ok(self.run(Stage::MergeBase, Shape::MergeBase(&id)))
+                let head = self.head_id()?;
+                Ok(self.run(Stage::MergeBase, Shape::MergeBase(&id, &head)))
             }
             Stage::MergeBase => {
                 let (code, out, _) = ran(exec, &[0, 1])?;
@@ -268,25 +410,44 @@ impl CommitsReader {
                     return Err(Outcome::Ok(Commits::NoMergeBase { base }));
                 }
                 Oid::from_out(&out).ok_or(Outcome::Failed(None))?;
-                let id = self.base_id()?;
-                Ok(self.run(Stage::Log, Shape::Log(&id)))
+                self.log(true)
             }
-            Stage::Log => {
+            Stage::Log { subjects } => {
                 let (_, out, truncated) = ran(exec, &[0])?;
-                let mut commits = parse_log(&out);
-                // The last record of a cut output may be cut itself.
-                if truncated {
-                    commits.pop();
+                // Git's pretty-format bound counts columns, so combining marks can
+                // still fill the transport buffer. Re-read just the metadata and
+                // then read each subject in its own bounded call in that case.
+                if truncated && subjects {
+                    return self.log(false);
                 }
-                let more = truncated || commits.len() > COMMITS_MAX;
+                let mut commits = Vec::new();
+                if truncated || !parse_log_into(&out, &mut commits) {
+                    return Err(Outcome::Failed(None));
+                }
+                self.more = commits.len() > COMMITS_MAX;
                 commits.truncate(COMMITS_MAX);
                 self.commits = commits;
-                if more {
-                    let id = self.base_id()?;
-                    return Ok(self.run(Stage::Count, Shape::Count(&id)));
+                if !subjects && !self.commits.is_empty() {
+                    return Ok(self.read_subject(0));
                 }
-                let total = self.commits.len() as u64;
-                Err(self.listed(total))
+                self.after_subjects(0)
+            }
+            Stage::Subject(at) => {
+                let (_, out, _) = ran(exec, &[0])?;
+                let subject = out.split(|&b| b == b'\n').next().unwrap_or_default();
+                self.commits[at].subject = cut_subject(subject);
+                if at + 1 < self.commits.len() {
+                    return Ok(self.read_subject(at + 1));
+                }
+                self.after_subjects(0)
+            }
+            Stage::MergeStat(at) => {
+                let (_, out, truncated) = ran(exec, &[0])?;
+                if truncated {
+                    return Err(Outcome::Failed(None));
+                }
+                self.commits[at].files = files_of(&out);
+                self.after_subjects(at + 1)
             }
             Stage::Count => {
                 let (_, out, _) = ran(exec, &[0])?;
@@ -294,7 +455,10 @@ impl CommitsReader {
                     .ok()
                     .and_then(|s| s.trim().parse::<u64>().ok())
                     .ok_or(Outcome::Failed(None))?;
-                Err(self.listed(total.max(self.commits.len() as u64)))
+                if total < self.commits.len() as u64 {
+                    return Err(Outcome::Failed(None));
+                }
+                Err(self.listed(total))
             }
             Stage::Done => Err(Outcome::Failed(None)),
         }
@@ -311,6 +475,7 @@ impl CommitsReader {
 
 /// A subject cut at [`SUBJECT_MAX`] bytes, on a character boundary.
 fn cut_subject(bytes: &[u8]) -> String {
+    let bytes = &bytes[..bytes.len().min(SUBJECT_MAX + 3)];
     let mut s = String::from_utf8_lossy(bytes).into_owned();
     if s.len() > SUBJECT_MAX {
         let mut at = SUBJECT_MAX;
@@ -340,15 +505,22 @@ fn files_of(stat: &[u8]) -> u64 {
 /// stay apart; a record that does not parse ends the list.
 pub fn parse_log(out: &[u8]) -> Vec<Commit> {
     let mut commits = Vec::new();
+    parse_log_into(out, &mut commits);
+    commits
+}
+
+fn parse_log_into(out: &[u8], commits: &mut Vec<Commit>) -> bool {
     let mut fields = out.split(|&b| b == 0);
     if fields.next() != Some(&[][..]) {
-        return commits;
+        return false;
     }
-    while let (Some(id), Some(parents), Some(time), Some(rest)) =
-        (fields.next(), fields.next(), fields.next(), fields.next())
-    {
+    while let Some(id) = fields.next() {
+        let (Some(parents), Some(time), Some(rest)) = (fields.next(), fields.next(), fields.next())
+        else {
+            return false;
+        };
         let Some(lf) = rest.iter().position(|&b| b == b'\n') else {
-            break;
+            return false;
         };
         let (subject, stat) = (&rest[..lf], &rest[lf + 1..]);
         let id = std::str::from_utf8(id).ok().and_then(Oid::parse);
@@ -359,17 +531,17 @@ pub fn parse_log(out: &[u8]) -> Vec<Commit> {
         });
         let time = std::str::from_utf8(time).ok().and_then(|t| t.parse().ok());
         let (Some(id), Some(parents), Some(time)) = (id, parents, time) else {
-            break;
+            return false;
         };
         commits.push(Commit {
             id,
             parents,
             time,
-            subject: cut_subject(subject),
+            subject: cut_subject(subject.trim_ascii_end()),
             files: files_of(stat),
         });
     }
-    commits
+    true
 }
 
 /// One commit's files.

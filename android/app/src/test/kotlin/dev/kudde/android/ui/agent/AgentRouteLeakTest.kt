@@ -96,6 +96,7 @@ class AgentRouteLeakTest {
                     }
                     override fun openCommit(id: String?) = ports.io.call { view.get() }
                     override fun waitChange(timeoutMs: UInt) = ports.io.waitForEvent(signal)
+                    override fun resume() = Unit
                     override fun leave() = ports.io.call { calls += "leave"; signal.release() }
                 }
             }

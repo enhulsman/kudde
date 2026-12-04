@@ -21,3 +21,13 @@
 - [x] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
   - 3 December: `:app:verifyRoborazziDebug :app:assembleDebug` green, 1,558 unit tests, no failures; 18 new goldens for the section and a commit's files, the existing ones unchanged.
 - [ ] 3.4 Phone check on a scratch repository with a throwaway agent.
+
+## Fix round (Codex 261)
+
+- Red, `kudde-changes --test commits`: 7 failed, 23 passed. Finding 2: replacement, graft and order file (3). Finding 3: UTF-8 ref (1). Finding 4: encoding and oversized subject (2). Finding 5: moving HEAD (1).
+- Red, `kudde-mobile --lib hub::tests::changes`: 3 failed, 18 passed. Finding 1: the first partial-clone safety probe was missing (1). Finding 7: queued work reached Git after leave (1). Finding 8: the worktree reply replaced the committed diff (1).
+- Red, direct Robolectric/JUnit `ChangesCommitsScreenTest`: 3 failed, 8 passed. Finding 6: duplicate keys in both lists (2). Finding 9: open merge title and note lost on refresh (1). The prescribed Gradle invocation stopped before tests at the wrapper lock, then at wildcard IP discovery with a writable Gradle home.
+- Green, `kudde-changes`: 88 passed across args (21), caps (12), commits (31), git (18) and hostile (6). The fake Git versions cover the release and backport boundaries. The Git 2.25 path produced the same merge and root rows, and the real partial-clone test passed.
+- Green for the 21 Changes hub tests in both mobile builds. The full unit runs had 260 and 323 passes respectively, two failures each in the SSH socket tests, and one ignored each. A follow-up integration run passed the three restricted-key tests and two password-setup tests. The other 25 password-setup tests could not open sockets in the sandbox.
+- Clippy with and without `vt` and `cargo fmt --check` passed.
+- Green, direct Robolectric/JUnit with rebuilt bindings and Roborazzi verification: 1,561 passed, including all 11 Changes commit screen tests. All 316 screenshot comparisons matched and no golden file changed. The required Gradle run remained blocked at wildcard IP discovery.

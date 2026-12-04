@@ -33,6 +33,7 @@ class ChangesLoopTest {
             if (at == waits.size) { job?.cancel(); return false }
             return waits[at++]
         }
+        override fun resume() = Unit
         override fun leave() { calls += "leave" }
     }
 
@@ -98,6 +99,7 @@ class ChangesLoopTest {
             override fun open(path: String?): ChangesView = listed
             override fun openCommit(id: String?): ChangesView = listed
             override fun waitChange(timeoutMs: UInt): Boolean = false
+            override fun resume() = Unit
             override fun leave() { calls += "leave" }
         }
         runBlocking {

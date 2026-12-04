@@ -8,7 +8,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
@@ -16,6 +15,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.kudde.android.ui.terminal.LineIcon
 import dev.kudde.android.ui.terminal.TitleBarMenuItem
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -42,6 +42,7 @@ private const val WAIT_MS = 5_000u
  * runs no further git call for it; then it holds no events.
  */
 suspend fun followChanges(changes: ChangesInterface, waitMs: UInt = WAIT_MS, show: (ChangesView) -> Unit): Unit = coroutineScope {
+    changes.resume()
     // The blocking calls cannot be interrupted, so the loop runs beside the wait for cancellation.
     launch {
         while (true) {
@@ -68,7 +69,7 @@ fun backFrom(view: ChangesView): ChangesBack = when {
 
 /** A tapped commit, drawn reading before the hub has read its files. */
 fun openingCommit(view: ChangesView, id: String): ChangesView =
-    view.copy(commit = id, files = ChangesCommitFiles.Reading, open = null, diff = null)
+    view.copy(commit = id, commitMetadata = listedCommit(view, id), files = ChangesCommitFiles.Reading, open = null, diff = null)
 
 /** A commit's files again, without waiting for the hub. */
 fun toFiles(view: ChangesView): ChangesView = view.copy(open = null, diff = null)
@@ -77,7 +78,7 @@ fun toFiles(view: ChangesView): ChangesView = view.copy(open = null, diff = null
 fun opening(view: ChangesView, path: String): ChangesView = view.copy(open = path, diff = ChangesDiff.Reading)
 
 /** The list again, without waiting for the hub. */
-fun toList(view: ChangesView): ChangesView = view.copy(open = null, diff = null, commit = null, files = null)
+fun toList(view: ChangesView): ChangesView = view.copy(open = null, diff = null, commit = null, files = null, commitMetadata = null)
 
 /**
  * The Changes screen for one terminal: [changes] is the hub's object (null
@@ -89,7 +90,7 @@ fun ChangesRoute(changes: ChangesInterface?, agent: String, space: String, onClo
         mutableStateOf(ChangesView(if (changes == null) ChangesList.Failed(null) else ChangesList.Reading, null, null))
     }
     var whole by remember(changes) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var actions by remember(changes) { mutableStateOf<CoroutineScope?>(null) }
     val listScroll = rememberLazyListState()
     // A diff keeps its place when it is read again; another file starts at its top.
     val diffScroll = remember(view.commit, view.open) { LazyListState() }
@@ -97,16 +98,25 @@ fun ChangesRoute(changes: ChangesInterface?, agent: String, space: String, onClo
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(changes) {
         if (changes == null) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { followChanges(changes) { view = it } }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            actions = this
+            try {
+                followChanges(changes) { view = it }
+            } finally {
+                actions = null
+            }
+        }
     }
     fun open(path: String?) {
         val c = changes ?: return
+        val scope = actions ?: return
         whole = false
         view = if (path == null) toFiles(view) else opening(view, path)
         scope.launch { view = withContext(Dispatchers.IO) { c.open(path) } }
     }
     fun openCommit(id: String?) {
         val c = changes ?: return
+        val scope = actions ?: return
         whole = false
         view = if (id == null) toList(view) else openingCommit(view, id)
         scope.launch { view = withContext(Dispatchers.IO) { c.openCommit(id) } }
@@ -130,7 +140,7 @@ fun ChangesRoute(changes: ChangesInterface?, agent: String, space: String, onClo
         onOpen = { open(it) },
         onRetry = {
             val c = changes
-            if (c != null) scope.launch { view = withContext(Dispatchers.IO) { c.read() } }
+            if (c != null) actions?.launch { view = withContext(Dispatchers.IO) { c.read() } }
         },
         onWhole = { whole = true },
         listScroll = listScroll,

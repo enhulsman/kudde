@@ -38,7 +38,12 @@ impl Core {
 
     /// The next request is `machine.exec` with exactly these calls' params.
     async fn exec(&mut self, shape: Shape<'_>, cwd: &str, stdout: &[u8], code: i32) {
-        let req = self.expect("machine.exec").await;
+        let mut req = self.expect("machine.exec").await;
+        let version = build(Shape::Version, cwd).remove(0).params();
+        if !matches!(shape, Shape::Version) && req["params"] == version {
+            self.reply(&req, exec_out(b"git version 2.56.0\n", 0)).await;
+            req = self.expect("machine.exec").await;
+        }
         let want = build(shape, cwd).remove(0).params();
         assert_eq!(req["params"], want, "{req}");
         self.reply(&req, exec_out(stdout, code)).await;
@@ -59,7 +64,7 @@ impl Core {
         self.reply(&req, terminal(fg)).await;
         self.exec(Shape::Top, fg, format!("{TOP}\n--\n").as_bytes(), 0)
             .await;
-        self.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+        self.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
         self.exec(Shape::Status, TOP, status, 0).await;
         if let Some(out) = grep {
             let req = self.expect("machine.exec").await;
@@ -87,7 +92,7 @@ impl Core {
         let id = format!("{BASE}\n");
         self.exec(Shape::Verify(&origin), TOP, id.as_bytes(), 0)
             .await;
-        self.exec(Shape::MergeBase(&base()), TOP, id.as_bytes(), 0)
+        self.exec(Shape::MergeBase(&base(), &head()), TOP, id.as_bytes(), 0)
             .await;
     }
 
@@ -97,16 +102,29 @@ impl Core {
         self.reply(&req, terminal(TOP)).await;
         self.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
             .await;
-        self.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+        self.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
         self.exec(Shape::Status, TOP, b"", 0).await;
         self.serves_base().await;
-        self.exec(Shape::Log(&base()), TOP, log, 0).await;
+        self.exec(log_shape(&base(), &head()), TOP, log, 0).await;
     }
 
     /// No request arrives within 10 s (under the hub's 45 s dead-link limit).
     async fn quiet(&mut self) {
         let got = tokio::time::timeout(Duration::from_secs(10), self.request()).await;
         assert!(got.is_err(), "unexpected request: {:?}", got.unwrap());
+    }
+}
+
+const HEAD_OUT: &[u8] = b"sha1\ncccccccccccccccccccccccccccccccccccccccc\n";
+fn head() -> Oid {
+    Oid::parse("cccccccccccccccccccccccccccccccccccccccc").unwrap()
+}
+fn log_shape<'a>(base: &'a Oid, head: &'a Oid) -> Shape<'a> {
+    Shape::Log {
+        base,
+        head,
+        first_parent: true,
+        subjects: true,
     }
 }
 
@@ -295,6 +313,7 @@ async fn opening_reads_the_list() {
             commits: Some(ChangesCommits::NoBase),
             commit: None,
             files: None,
+            commit_metadata: None,
         }
     );
     core.quiet().await;
@@ -371,7 +390,7 @@ async fn status_and_turn_events_ask_for_one_read() {
     core.reply(&req, terminal(TOP)).await;
     core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
         .await;
-    core.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+    core.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
     core.exec(Shape::Status, TOP, b"", 0).await;
     core.serves_no_base().await;
     read.await.unwrap();
@@ -459,7 +478,7 @@ async fn a_tracked_file_diffs_against_head() {
     core.reply(&req, terminal(TOP)).await;
     core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
         .await;
-    core.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+    core.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
     core.exec(Shape::Status, TOP, b" M src/app.ts\0", 0).await;
     core.exec(
         Shape::Counts(Base::Head),
@@ -604,7 +623,7 @@ async fn leaving_during_a_read_stops_its_calls() {
     while !ch.has_left() {
         tokio::task::yield_now().await;
     }
-    core.reply(&head, exec_out(b"sha1\nabc\n", 0)).await;
+    core.reply(&head, exec_out(HEAD_OUT, 0)).await;
     let v = read.await.unwrap();
     leave.await.unwrap();
     assert_eq!(
@@ -614,7 +633,8 @@ async fn leaving_during_a_read_stops_its_calls() {
     );
     core.quiet().await;
 
-    // Back on: a read runs whole.
+    // Back on: the lifecycle resumes, then a read runs whole.
+    ch.resume();
     let c = ch.clone();
     let read = spawn(async move { c.read_async().await });
     core.changes_subscribed().await;
@@ -706,7 +726,8 @@ async fn more_than_fifty_are_counted() {
         })
         .collect();
     core.serves_read_with_log(&log_of(&cs)).await;
-    core.exec(Shape::Count(&base()), TOP, b"300\n", 0).await;
+    core.exec(Shape::Count(&base(), &head()), TOP, b"300\n", 0)
+        .await;
     let v = read.await.unwrap();
     let Some(ChangesCommits::Listed { total, commits, .. }) = v.commits else {
         panic!("{v:?}")
@@ -728,7 +749,7 @@ async fn the_section_failing_leaves_the_list() {
     core.reply(&req, terminal(TOP)).await;
     core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
         .await;
-    core.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+    core.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
     core.exec(Shape::Status, TOP, b"?? notes.md\0", 0).await;
     let req = core.expect("machine.exec").await;
     core.reply(&req, exec_out(b"notes.md\x002\n", 0)).await;
@@ -743,7 +764,8 @@ async fn the_section_failing_leaves_the_list() {
     )
     .await;
     // Shallow: no merge base.
-    core.exec(Shape::MergeBase(&base()), TOP, b"", 1).await;
+    core.exec(Shape::MergeBase(&base(), &head()), TOP, b"", 1)
+        .await;
     let v = read.await.unwrap();
     assert_eq!(
         v.commits,
@@ -766,7 +788,7 @@ async fn the_section_failing_leaves_the_list() {
     core.reply(&req, terminal(TOP)).await;
     core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
         .await;
-    core.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+    core.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
     core.exec(Shape::Status, TOP, b"", 0).await;
     core.serves_base().await;
     let req = core.expect("machine.exec").await;
@@ -848,9 +870,10 @@ async fn a_commits_files_and_diffs_are_read_once() {
     // A refresh reads the list and the section, not the commit's files.
     let c = ch.clone();
     let read = spawn(async move { c.read_async().await });
-    core.serves_read_with_log(&log_of(&cs)).await;
+    core.serves_read_with_log(&log_of(&cs[1..])).await;
     let v = read.await.unwrap();
     assert_eq!(v.files, Some(files.clone()));
+    assert_eq!(v.commit_metadata, Some(shown(&cs[0])));
     core.quiet().await;
 
     // A file in the commit opens its diff in that commit.
@@ -956,8 +979,10 @@ async fn leaving_during_the_sections_read_stops_its_calls() {
     core.reply(&req, terminal(TOP)).await;
     core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
         .await;
-    core.exec(Shape::Head, TOP, b"sha1\nabc\n", 0).await;
+    core.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
     core.exec(Shape::Status, TOP, b"", 0).await;
+    core.exec(Shape::Version, TOP, b"git version 2.56.0\n", 0)
+        .await;
     let remote = core.expect("machine.exec").await;
     let c = ch.clone();
     let leave = spawn(async move { c.leave_async().await });
@@ -968,4 +993,144 @@ async fn leaving_during_the_sections_read_stops_its_calls() {
     read.await.unwrap();
     leave.await.unwrap();
     core.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn old_git_skips_each_partial_repository_and_probes_the_desk_once() {
+    let mut r = rig("ch-partial-old");
+    let (mut core, _) = connected(&mut r).await;
+    for (i, config) in [
+        b"remote.origin.promisor\ntrue\0".as_slice(),
+        b"extensions.partialclone\norigin\0",
+        b"",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let c = Changes::new(r.hub.clone(), WS.into(), ADDR.into());
+        let read = spawn(async move { c.read_async().await });
+        core.changes_subscribed().await;
+        let req = core.expect("terminal.get").await;
+        core.reply(&req, terminal(TOP)).await;
+        core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
+            .await;
+        core.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
+        core.exec(Shape::Status, TOP, b"", 0).await;
+        if i == 0 {
+            let req = core.expect("machine.exec").await;
+            assert_eq!(req["params"], build(Shape::Version, TOP)[0].params());
+            core.reply(&req, exec_out(b"git version 2.45.0.windows.1\n", 0))
+                .await;
+        }
+        let req = core.expect("machine.exec").await;
+        assert_eq!(req["params"], build(Shape::PartialClone, TOP)[0].params());
+        core.reply(&req, exec_out(config, i32::from(config.is_empty())))
+            .await;
+        if config.is_empty() {
+            core.serves_no_base().await;
+        }
+        let view = read.await.unwrap();
+        assert_eq!(
+            view.list,
+            ChangesList::Listed {
+                entries: vec![],
+                capped: false
+            }
+        );
+        assert_eq!(
+            view.commits,
+            config.is_empty().then_some(ChangesCommits::NoBase)
+        );
+        core.quiet().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaving_before_queued_taps_and_retry_refuses_all_requests() {
+    let mut r = rig("ch-leave-queued");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let cs = three();
+    // Have a valid file and a valid commit to tap.
+    let req = core.expect("terminal.get").await;
+    core.reply(&req, terminal(TOP)).await;
+    core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
+        .await;
+    core.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
+    core.exec(Shape::Status, TOP, b"?? notes.md\0", 0).await;
+    let req = core.expect("machine.exec").await;
+    core.reply(&req, exec_out(b"notes.md\x001\n", 0)).await;
+    core.serves_base().await;
+    core.exec(log_shape(&base(), &head()), TOP, &log_of(&cs), 0)
+        .await;
+    let before = read.await.unwrap();
+
+    ch.leave_async().await;
+    let c = ch.clone();
+    let work = spawn(async move {
+        assert_eq!(c.open_async(Some("notes.md".into())).await, before);
+        assert_eq!(c.open_commit_async(Some(cs[0].id.clone())).await, before);
+        assert_eq!(c.read_async().await, before);
+    });
+    core.quiet().await;
+    work.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_worktree_diff_cannot_replace_the_commit_diff_of_the_same_path() {
+    let mut r = rig("ch-diff-origin");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let cs = three();
+    let req = core.expect("terminal.get").await;
+    core.reply(&req, terminal(TOP)).await;
+    core.exec(Shape::Top, TOP, format!("{TOP}\n--\n").as_bytes(), 0)
+        .await;
+    core.exec(Shape::Head, TOP, HEAD_OUT, 0).await;
+    core.exec(Shape::Status, TOP, b"?? notes.md\0", 0).await;
+    let req = core.expect("machine.exec").await;
+    core.reply(&req, exec_out(b"notes.md\x001\n", 0)).await;
+    core.serves_base().await;
+    core.exec(log_shape(&base(), &head()), TOP, &log_of(&cs), 0)
+        .await;
+    read.await.unwrap();
+
+    let c = ch.clone();
+    let worktree = spawn(async move { c.open_async(Some("notes.md".into())).await });
+    let pending = core.expect("machine.exec").await;
+    assert!(
+        pending["params"]["argv"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--no-index"))
+    );
+    ch.open_async(None).await;
+
+    let c = ch.clone();
+    let id = cs[0].id.clone();
+    let commit = spawn(async move { c.open_commit_async(Some(id)).await });
+    let merge = commit_of(&cs[0]);
+    core.exec(
+        Shape::CommitFiles(&merge),
+        TOP,
+        b":000000 100644 000 aaa A\0notes.md\x001\t0\tnotes.md\0",
+        0,
+    )
+    .await;
+    commit.await.unwrap();
+
+    let c = ch.clone();
+    let diff = spawn(async move { c.open_async(Some("notes.md".into())).await });
+    let path = kudde_changes::parse_status(b"?? notes.md\0").remove(0).path;
+    core.exec(Shape::CommitDiff(&merge, &path), TOP,
+        b"diff --git a/notes.md b/notes.md\nnew file mode 100644\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+committed\n", 0).await;
+    let committed = diff.await.unwrap().diff;
+    assert!(matches!(committed, Some(ChangesDiff::Lines { .. })));
+
+    core.reply(&pending, exec_out(b"diff --git a/notes.md b/notes.md\nnew file mode 100644\n--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+worktree\n", 1)).await;
+    assert_eq!(worktree.await.unwrap().diff, committed);
 }

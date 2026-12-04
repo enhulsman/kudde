@@ -9,8 +9,8 @@ use kudde_changes::commits::{COMMITS_MAX, SUBJECT_MAX};
 use kudde_changes::diff::LINES_MAX;
 use kudde_changes::read::ENTRIES_MAX;
 use kudde_changes::{
-    Commit, Commits, CommitsReader, CommitsStep, Exec, Kind, Oid, Outcome, RefName, Shape, build,
-    parse_log,
+    Commit, Commits, CommitsReader, CommitsStep, Exec, GitVersion, Kind, Oid, Outcome, RefName,
+    Shape, build, parse_log,
 };
 
 /// An upstream repository with one commit on main, cloned as `website`:
@@ -28,7 +28,7 @@ fn cloned(s: &Scratch) -> (Repo, Repo) {
 }
 
 fn shape_of(c: &kudde_changes::Call) -> String {
-    c.argv[11].clone()
+    c.argv[15].clone()
 }
 
 // Scenario: An agent that commits as it goes.
@@ -383,6 +383,21 @@ fn merge_and_root_commits() {
     assert!(root.parents.is_empty());
     assert_eq!(root.files, 1);
 
+    // A fake 2.25 version must use a separate two-tree diff for each merge,
+    // with regular history traversal still including the merged side.
+    let (legacy, calls) = drive_commits(&list(&r.dir), &[], version(b"git version 2.25.0"));
+    let Outcome::Ok(Commits::Listed { commits, total, .. }) = legacy else {
+        panic!("{legacy:?}");
+    };
+    assert_eq!(total, 5);
+    assert_eq!(commits, cs);
+    assert!(
+        calls
+            .iter()
+            .all(|c| !c.argv.iter().any(|a| a.starts_with("--diff-merges")))
+    );
+    assert_eq!(calls.iter().filter(|c| shape_of(c) == "diff").count(), 2);
+
     let top = r.top();
     let f = commit_files(&top, topic_merge);
     assert_eq!(
@@ -535,7 +550,7 @@ fn expect_run(step: CommitsStep, want: Shape) {
 
 #[test]
 fn the_steps_in_order() {
-    let mut r = CommitsReader::new(TOP, false);
+    let mut r = CommitsReader::new(TOP, Some(head()), version(b"git version 2.56.0"));
     expect_run(r.start(), Shape::RemoteHead);
     let origin = RefName::from_symref(b"refs/remotes/origin/main\n").unwrap();
     expect_run(
@@ -548,11 +563,16 @@ fn the_steps_in_order() {
     let base = Oid::parse(BASE_ID).unwrap();
     expect_run(
         r.feed(ran(0, format!("{BASE_ID}\n").as_bytes(), b"")),
-        Shape::MergeBase(&base),
+        Shape::MergeBase(&base, &head()),
     );
     expect_run(
         r.feed(ran(0, format!("{BASE_ID}\n").as_bytes(), b"")),
-        Shape::Log(&base),
+        Shape::Log {
+            base: &base,
+            head: &head(),
+            first_parent: true,
+            subjects: true,
+        },
     );
     match r.feed(ran(0, b"", b"")) {
         CommitsStep::Done(Outcome::Ok(Commits::Listed {
@@ -568,7 +588,7 @@ fn the_steps_in_order() {
 
 #[test]
 fn origin_head_not_under_origin_is_not_a_base() {
-    let mut r = CommitsReader::new(TOP, false);
+    let mut r = CommitsReader::new(TOP, Some(head()), version(b"git version 2.56.0"));
     r.start();
     expect_run(
         r.feed(ran(0, b"refs/heads/main\n", b"")),
@@ -583,7 +603,7 @@ fn no_merge_base_and_failures() {
         r.feed(ran(1, b"", b""));
         r.feed(ran(0, format!("{BASE_ID}\n").as_bytes(), b""));
     };
-    let mut r = CommitsReader::new(TOP, false);
+    let mut r = CommitsReader::new(TOP, Some(head()), version(b"git version 2.56.0"));
     to_merge_base(&mut r);
     assert_eq!(
         r.feed(ran(1, b"", b"")),
@@ -592,7 +612,7 @@ fn no_merge_base_and_failures() {
         }))
     );
     // A timeout, or git refusing, reads as a failure with git's first line.
-    let mut r = CommitsReader::new(TOP, false);
+    let mut r = CommitsReader::new(TOP, Some(head()), version(b"git version 2.56.0"));
     to_merge_base(&mut r);
     assert_eq!(
         r.feed(Exec::Ran {
@@ -604,21 +624,21 @@ fn no_merge_base_and_failures() {
         }),
         CommitsStep::Done(Outcome::Failed(None))
     );
-    let mut r = CommitsReader::new(TOP, false);
+    let mut r = CommitsReader::new(TOP, Some(head()), version(b"git version 2.56.0"));
     to_merge_base(&mut r);
     r.feed(ran(0, format!("{BASE_ID}\n").as_bytes(), b""));
     assert_eq!(
         r.feed(ran(128, b"", b"fatal: bad object\n")),
         CommitsStep::Done(Outcome::Failed(Some("fatal: bad object".into())))
     );
-    let mut r = CommitsReader::new(TOP, false);
+    let mut r = CommitsReader::new(TOP, Some(head()), version(b"git version 2.56.0"));
     r.start();
     assert_eq!(
         r.feed(ran(128, b"", b"fatal: something\n")),
         CommitsStep::Done(Outcome::Failed(Some("fatal: something".into())))
     );
     // Not an id where one was expected.
-    let mut r = CommitsReader::new(TOP, false);
+    let mut r = CommitsReader::new(TOP, Some(head()), version(b"git version 2.56.0"));
     r.start();
     r.feed(ran(1, b"", b""));
     assert_eq!(
@@ -666,35 +686,258 @@ fn the_log_is_parsed_whatever_it_holds() {
     assert!(parse_log(b"").is_empty());
 }
 
+fn head() -> Oid {
+    Oid::parse(&"f".repeat(40)).unwrap()
+}
+
+fn version(out: &[u8]) -> Option<GitVersion> {
+    GitVersion::from_exec(ran(0, out, b""))
+}
+
 #[test]
-fn a_cut_log_drops_its_last_record_and_counts() {
-    let mut r = CommitsReader::new(TOP, false);
+fn a_cut_log_recovers_the_rows_then_counts_the_pinned_range() {
+    let mut r = CommitsReader::new(TOP, Some(head()), version(b"git version 2.56.0"));
     r.start();
     r.feed(ran(1, b"", b""));
     r.feed(ran(0, format!("{BASE_ID}\n").as_bytes(), b""));
     let base = Oid::parse(BASE_ID).unwrap();
     expect_run(
         r.feed(ran(0, format!("{BASE_ID}\n").as_bytes(), b"")),
-        Shape::Log(&base),
+        Shape::Log {
+            base: &base,
+            head: &head(),
+            first_parent: true,
+            subjects: true,
+        },
     );
-    let mut out = Vec::new();
-    for (i, id) in ["a", "b", "c"].iter().enumerate() {
-        let id = id.repeat(40);
-        out.extend_from_slice(format!("\0{id}\0{BASE_ID}\x00170000000{i}\0s{i}\n").as_bytes());
-    }
     let step = r.feed(Exec::Ran {
         code: Some(0),
-        stdout: out,
+        stdout: format!(
+            "\0{}\0{BASE_ID}\x001700000000\0s0\n\0partial",
+            "a".repeat(40)
+        )
+        .into_bytes(),
         stderr: vec![],
         truncated: true,
         timed_out: false,
     });
-    expect_run(step, Shape::Count(&base));
+    expect_run(
+        step,
+        Shape::Log {
+            base: &base,
+            head: &head(),
+            first_parent: true,
+            subjects: false,
+        },
+    );
+    let ids = (0..51)
+        .map(|i| Oid::parse(&format!("{i:040x}")).unwrap())
+        .collect::<Vec<_>>();
+    let log = ids
+        .iter()
+        .map(|id| format!("\0{}\0{BASE_ID}\x001700000000\0\n", id.as_str()))
+        .collect::<String>();
+    let mut step = r.feed(ran(0, log.as_bytes(), b""));
+    for (i, id) in ids[..50].iter().enumerate() {
+        expect_run(step, Shape::Subject(id));
+        step = r.feed(ran(0, format!("s{i}\n").as_bytes(), b""));
+    }
+    expect_run(step, Shape::Count(&base, &head()));
     match r.feed(ran(0, b"120\n", b"")) {
         CommitsStep::Done(Outcome::Ok(Commits::Listed { commits, total, .. })) => {
-            assert_eq!(subjects(&commits), ["s0", "s1"]);
+            assert_eq!(commits.len(), 50);
+            assert_eq!(subjects(&commits[..2]), ["s0", "s1"]);
+            assert_eq!(commits[49].subject, "s49");
             assert_eq!(total, 120);
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn version_formats_and_guards() {
+    for out in [
+        "git version 2.39.3",
+        "git version 2.40.1",
+        "git version 2.41.0",
+        "git version 2.42.1",
+        "git version 2.43.3",
+        "git version 2.44.0",
+        "git version 2.45.0.windows.1",
+        "git version 2.25.0",
+    ] {
+        assert!(
+            !version(out.as_bytes()).unwrap().guards_lazy_fetch(),
+            "{out}"
+        );
+    }
+    for out in [
+        "git version 2.39.4",
+        "git version 2.40.2",
+        "git version 2.41.1",
+        "git version 2.42.2",
+        "git version 2.43.4",
+        "git version 2.44.1",
+        "git version 2.45.1.windows.1\r\n",
+        "git version 2.46.0 (Apple Git-155)\n",
+        "git version 2.50.0-Ubuntu",
+    ] {
+        assert!(
+            version(out.as_bytes()).unwrap().guards_lazy_fetch(),
+            "{out}"
+        );
+    }
+    for out in [
+        "",
+        "git version 2",
+        "some git version 2.50.0",
+        "git version 2.46.0.rc0",
+        "git version 2.50.0-rc1",
+        "git version 2.45.x",
+        "git version 2.45.9999999999999",
+    ] {
+        assert!(version(out.as_bytes()).is_none(), "{out}");
+    }
+}
+
+#[test]
+fn utf8_default_branch_is_used_before_local_main() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("utf8-default");
+    let (_, r) = cloned(&s);
+    let id = r.git(&["rev-parse", "HEAD"]);
+    let target = "refs/remotes/origin/développement/日本語";
+    r.git(&["check-ref-format", target]);
+    r.git(&["update-ref", target, id.trim()]);
+    r.git(&["symbolic-ref", "refs/remotes/origin/HEAD", target]);
+    assert_eq!(listed(&r.dir).0, "origin/développement/日本語");
+}
+
+#[test]
+fn replacement_refs_do_not_change_commit_metadata_or_diffs() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("replaced-history");
+    let (_, r) = cloned(&s);
+    r.git(&["checkout", "-qb", "topic"]);
+    r.write("original.txt", "original\n");
+    r.commit_all("Original");
+    let original = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["checkout", "-qb", "replacement", "main"]);
+    r.write("replacement.txt", "replacement\n");
+    r.commit_all("Replacement");
+    let replacement = r.git(&["rev-parse", "HEAD"]);
+    r.git(&["checkout", "-q", "topic"]);
+    r.git(&["replace", original.trim(), replacement.trim()]);
+    let (_, commits, _) = listed(&r.dir);
+    assert_eq!(subjects(&commits), ["Original"]);
+    let files = commit_files(&r.top(), &commits[0]);
+    assert_eq!(files.entries[0].path.display(), "original.txt");
+    assert!(
+        commit_diff(&r.top(), &commits[0], &files, "original.txt")
+            .lines
+            .iter()
+            .any(|line| line.text == "+original")
+    );
+}
+
+#[test]
+fn grafts_do_not_change_the_branch_point() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("grafted-history");
+    let (_, r) = cloned(&s);
+    r.write("topic", "work\n");
+    r.commit_all("Real parent");
+    let id = r.git(&["rev-parse", "HEAD"]);
+    r.write(".git/info/grafts", id.as_bytes());
+    assert_eq!(subjects(&listed(&r.dir).1), ["Real parent"]);
+}
+
+#[test]
+fn history_ignores_the_configured_order_file() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("history-order");
+    let (_, r) = cloned(&s);
+    r.write("a", "new\n");
+    r.write("b", "new\n");
+    r.commit_all("Two files");
+    r.git(&["config", "diff.orderFile", "missing-order"]);
+    let (_, commits, _) = listed(&r.dir);
+    assert_eq!(commits[0].files, 2);
+    let files = commit_files(&r.top(), &commits[0]);
+    assert_eq!(files.entries.len(), 2);
+    assert!(
+        !commit_diff(&r.top(), &commits[0], &files, "a")
+            .lines
+            .is_empty()
+    );
+}
+
+#[test]
+fn log_forces_utf8_even_with_a_different_repository_encoding() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("log-encoding");
+    let (_, r) = cloned(&s);
+    r.raw_commit("main", b"encoding ISO-8859-1\n", b"caf\xe9\n");
+    r.git(&["config", "i18n.logOutputEncoding", "UTF-16LE"]);
+    assert_eq!(subjects(&listed(&r.dir).1), ["café"]);
+}
+
+#[test]
+fn an_oversized_subject_keeps_its_row_and_the_following_row() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("oversized-subject");
+    let (_, r) = cloned(&s);
+    r.write("topic", "work\n");
+    r.commit_at("Smaller commit", 1_700_000_100);
+    // Combining marks consume bytes without adding display columns.
+    let subject = format!("Title{}\n", "\u{301}".repeat(4 * 1024 * 1024 + 8));
+    r.raw_commit("main", b"", subject.as_bytes());
+    let (_, commits, total) = listed(&r.dir);
+    assert_eq!(total, 2);
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].subject, &subject[..199]);
+    assert_eq!(commits[1].subject, "Smaller commit");
+}
+
+#[test]
+fn a_new_head_between_the_log_and_count_cannot_change_the_total() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("moving-head");
+    let (_, r) = cloned(&s);
+    r.many_commits("topic", 51, 1_700_000_100);
+    r.git(&["checkout", "-q", "topic"]);
+    let mut reader =
+        CommitsReader::new(&r.top(), list(&r.dir).head, version(b"git version 2.56.0"));
+    let mut step = reader.start();
+    loop {
+        match step {
+            CommitsStep::Run(call) => {
+                let out = run(&call);
+                if shape_of(&call) == "log" {
+                    r.git(&["checkout", "-q", "main"]);
+                }
+                step = reader.feed(out);
+            }
+            CommitsStep::Done(Outcome::Ok(Commits::Listed { total, commits, .. })) => {
+                assert_eq!(commits.len(), 50);
+                assert_eq!(total, 51);
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

@@ -11,8 +11,8 @@ pub mod read;
 
 pub use call::{Call, Shape, build};
 pub use commits::{
-    Commit, CommitFiles, Commits, CommitsReader, CommitsStep, Oid, RefName, commit_diff_call,
-    commit_files_call, parse_commit_files, parse_log,
+    Commit, CommitFiles, Commits, CommitsReader, CommitsStep, GitVersion, Oid, RefName,
+    commit_diff_call, commit_files_call, full_repository, parse_commit_files, parse_log,
 };
 pub use diff::{Diff, Line, parse_diff};
 pub use parse::{StatusEntry, parse_status};

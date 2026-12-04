@@ -62,7 +62,10 @@ fn a_cut_status_lists_its_complete_entries_and_the_note() {
     let Step::Run(_) = r.feed(ran(b"/work/website\n--\n", false)) else {
         panic!()
     };
-    let Step::Run(_) = r.feed(ran(b"sha1\nabc\n", false)) else {
+    let Step::Run(_) = r.feed(ran(
+        b"sha1\ncccccccccccccccccccccccccccccccccccccccc\n",
+        false,
+    )) else {
         panic!()
     };
     let Step::Run(grep) = r.feed(ran(b"?? a.txt\0?? b.txt\0?? c.t", true)) else {

@@ -5,9 +5,9 @@
 #![allow(dead_code)]
 
 use kudde_changes::{
-    Base, Call, Commit, CommitFiles, Commits, CommitsReader, CommitsStep, Diff, Entry, Exec, Kind,
-    List, Outcome, Reader, Step, call::ENV, commit_diff_call, commit_files_call, diff_call,
-    parse_commit_files, parse_diff,
+    Call, Commit, CommitFiles, Commits, CommitsReader, CommitsStep, Diff, Entry, Exec, GitVersion,
+    Kind, List, Outcome, Reader, Shape, Step, build, commit_diff_call, commit_files_call,
+    diff_call, parse_commit_files, parse_diff,
 };
 use std::path::{Path as FsPath, PathBuf};
 use std::process::Command;
@@ -202,13 +202,25 @@ pub fn commits_with(folder: &FsPath, extra: &[(&str, &str)]) -> (Outcome<Commits
         Outcome::Ok(l) => l,
         other => panic!("read: {other:?}"),
     };
-    let mut r = CommitsReader::new(&l.top, matches!(l.base, Base::EmptyTree(_)));
+    let version = GitVersion::from_exec(run(&build(Shape::Version, &l.top)[0]));
+    drive_commits(&l, extra, version)
+}
+
+pub fn drive_commits(
+    l: &List,
+    extra: &[(&str, &str)],
+    version: Option<GitVersion>,
+) -> (Outcome<Commits>, Vec<Call>) {
+    let mut r = CommitsReader::new(&l.top, l.head.clone(), version);
     let mut step = r.start();
     let mut calls = Vec::new();
     loop {
         match step {
             CommitsStep::Run(c) => {
-                assert!(calls.len() < 20, "a read that does not end");
+                assert!(
+                    calls.len() <= kudde_changes::commits::COMMITS_MAX * 2 + 5,
+                    "a read that does not end"
+                );
                 let got = run_with(&c, extra);
                 calls.push(c);
                 step = r.feed(got);
@@ -281,14 +293,14 @@ pub fn run_with(call: &kudde_changes::Call, extra: &[(&str, &str)]) -> Exec {
     isolate(&mut c)
         .args(&call.argv[1..])
         .current_dir(&call.cwd)
-        .envs(ENV.iter().copied())
+        .envs(call.env().iter().copied())
         .envs(extra.iter().copied());
     match c.output() {
         Ok(o) => Exec::Ran {
             code: o.status.code(),
-            stdout: o.stdout,
+            truncated: o.stdout.len() > 8 * 1024 * 1024,
+            stdout: o.stdout.into_iter().take(8 * 1024 * 1024).collect(),
             stderr: o.stderr,
-            truncated: false,
             timed_out: false,
         },
         Err(_) => Exec::SpawnFailed,

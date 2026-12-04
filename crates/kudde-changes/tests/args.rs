@@ -25,10 +25,19 @@ fn one(shape: Shape, cwd: &str) -> Call {
 fn args(call: &Call) -> Vec<&str> {
     assert_eq!(call.argv[0], "git");
     assert_eq!(&call.argv[1..=PREFIX.len()], PREFIX);
-    call.argv[1 + PREFIX.len()..]
-        .iter()
-        .map(String::as_str)
-        .collect()
+    let mut args = &call.argv[1 + PREFIX.len()..];
+    if call.env().contains(&("GIT_NO_REPLACE_OBJECTS", "1")) {
+        assert!(call.env().contains(&("GIT_GRAFT_FILE", "/dev/null")));
+        let guards = [
+            "-c",
+            "diff.orderFile=/dev/null",
+            "-c",
+            "i18n.logOutputEncoding=UTF-8",
+        ];
+        assert_eq!(&args[..guards.len()], guards);
+        args = &args[guards.len()..];
+    }
+    args.iter().map(String::as_str).collect()
 }
 
 #[test]
@@ -458,14 +467,22 @@ fn verify_names_a_commit() {
 #[test]
 fn merge_base_count_and_log() {
     let b = oid(P1);
-    let c = one(Shape::MergeBase(&b), TOP);
-    assert_eq!(args(&c), ["merge-base", P1, "HEAD", "--"]);
+    let c = one(Shape::MergeBase(&b, &oid(ID)), TOP);
+    assert_eq!(args(&c), ["merge-base", P1, ID, "--"]);
     assert_eq!(c.timeout_s, 30);
-    let range = format!("{P1}..HEAD");
-    let c = one(Shape::Count(&b), TOP);
+    let range = format!("{P1}..{ID}");
+    let c = one(Shape::Count(&b, &oid(ID)), TOP);
     assert_eq!(args(&c), ["rev-list", "--count", range.as_str(), "--"]);
     assert_eq!(c.timeout_s, 30);
-    let c = one(Shape::Log(&b), TOP);
+    let c = one(
+        Shape::Log {
+            base: &b,
+            head: &oid(ID),
+            first_parent: true,
+            subjects: true,
+        },
+        TOP,
+    );
     let max = format!("--max-count={}", COMMITS_MAX + 1);
     assert_eq!(
         args(&c),
@@ -478,7 +495,7 @@ fn merge_base_count_and_log() {
             "--no-ext-diff",
             "--no-textconv",
             "--shortstat",
-            "--format=%x00%H%x00%P%x00%at%x00%s",
+            "--format=%x00%H%x00%P%x00%at%x00%<(202,trunc)%s",
             max.as_str(),
             range.as_str(),
             "--"
@@ -571,6 +588,7 @@ fn every_shape_only_reads_and_never_fetches() {
     let refs: Vec<&Path> = ps.iter().collect();
     let r = RefName::local(0);
     let b = oid(P1);
+    let head = oid(ID);
     let plain = commit(ID, &[P1]);
     let root = commit(ID, &[]);
     let shapes = [
@@ -581,16 +599,31 @@ fn every_shape_only_reads_and_never_fetches() {
         Shape::NewFileCounts(&refs),
         Shape::Diff(Base::Head, &ps[1]),
         Shape::NewFile(&ps[1]),
+        Shape::Version,
+        Shape::PartialClone,
         Shape::RemoteHead,
         Shape::Verify(&r),
-        Shape::MergeBase(&b),
-        Shape::Log(&b),
-        Shape::Count(&b),
+        Shape::MergeBase(&b, &head),
+        Shape::Log {
+            base: &b,
+            head: &head,
+            first_parent: true,
+            subjects: true,
+        },
+        Shape::Count(&b, &head),
+        Shape::Log {
+            base: &b,
+            head: &head,
+            first_parent: false,
+            subjects: false,
+        },
+        Shape::Subject(&head),
+        Shape::MergeStat(&plain),
         Shape::CommitFiles(&plain),
         Shape::CommitFiles(&root),
         Shape::CommitDiff(&plain, &ps[0]),
     ];
-    const READING: [&str; 9] = [
+    const READING: [&str; 12] = [
         "rev-parse",
         "status",
         "diff",
@@ -600,6 +633,9 @@ fn every_shape_only_reads_and_never_fetches() {
         "log",
         "rev-list",
         "diff-tree",
+        "version",
+        "config",
+        "show",
     ];
     const NEVER: [&str; 22] = [
         "fetch",
@@ -636,6 +672,9 @@ fn every_shape_only_reads_and_never_fetches() {
                 assert!(!NEVER.contains(opt), "{s:?}: {opt}");
                 assert!(!opt.starts_with("--output"), "{s:?}: {opt}");
                 assert!(!opt.starts_with("--write"), "{s:?}: {opt}");
+            }
+            if a[0] == "config" {
+                assert_eq!(&a[..dd], ["config", "--null", "--get-regexp"]);
             }
             if a[0] == "symbolic-ref" {
                 assert_eq!(a.len(), dd + 2, "reading form: one ref after --");

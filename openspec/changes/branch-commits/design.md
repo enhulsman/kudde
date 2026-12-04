@@ -17,8 +17,8 @@ A repository whose remote is not called `origin` falls to step 2; recorded.
 
 ### D2. The commits
 
-`merge-base <base> HEAD` to tell a missing branch point apart, then
-`log <base>..HEAD` (every commit reachable from HEAD and not from the base,
+`merge-base <base-id> <head-id>` to tell a missing branch point apart, then
+`log <base-id>..<head-id>` (every commit reachable from HEAD and not from the base,
 merged side branches included), newest first, at most 50, with subject, id, author time and file
 count (`--format` with fixed fields, NUL-separated, subjects cut at 200
 bytes). No merge base (unrelated or shallow history): "Could not find where
@@ -35,6 +35,38 @@ today (1,000 files, long-diff and too-large rules).
 
 The section is read with the uncommitted list, on the same triggers; a
 commit's files and diffs never change, so they are read once.
+
+### D5. Desk Git and repository configuration
+
+The hub caches one `git version` result per desk. The full lazy-fetch guard
+in [upstream commit 7b70e9efb18c](https://github.com/git/git/commit/7b70e9efb18c)
+shipped in [Git 2.45.1](https://raw.githubusercontent.com/git/git/v2.45.1/Documentation/RelNotes/2.45.1.txt)
+and the 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4 and 2.44.1 maintenance
+releases. Earlier versions in those series, and unrecognized versions,
+must pass a repository config probe before any commit-history call. A
+promisor remote, an `extensions.partialClone` entry or an inconclusive
+probe leaves the section absent. The uncommitted list keeps its previous
+behavior. So on a desk with an older Git, a partial clone's Changes screen
+looks as it did before this change: the uncommitted list only, and with
+nothing uncommitted, "No changes since the last commit" over "Committed
+changes do not show here." Other repositories on that desk show their
+commits as usual. Git 2.25 through 2.30 use a two-tree shortstat against each merge's
+first parent. [Git 2.31](https://raw.githubusercontent.com/git/git/v2.31.0/Documentation/RelNotes/2.31.0.txt)
+added the combined log option.
+
+History calls ignore replacement refs and grafts, cancel the configured diff
+order file and pin UTF-8 output.
+
+As in the original Changes design, uncommitted reads can run configured
+clean filters. Git can also read objects from alternates, including object
+stores outside the repository.
+
+The merge-base, log and count use the HEAD object ID already read for
+the uncommitted list. The log limits records and subject display width, then
+the parser cuts subjects to 200 bytes on a character boundary. If the combined
+output hits the 8 MiB transport cap, the reader gets metadata and stats
+separately from subjects. Each subject can then use its capped prefix without
+losing the next row.
 
 ## Risks
 

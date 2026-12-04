@@ -165,6 +165,42 @@ class ChangesCommitsScreenTest {
         assertTrue("no note for a plain commit", !shows("Merge commit, shown against its first parent"))
     }
 
+    @Test
+    fun fileKeysStayUniqueUnderTheCommitsSection() {
+        val entries = listOf(
+            ChangesEntry("�", "new", null, null, false),
+            ChangesEntry("�", "new", null, null, false),
+            ChangesEntry("�", "changed", 1uL, 1uL, true),
+            ChangesEntry("capped", "new", null, null, true),
+        )
+        screen(ChangesView(ChangesList.Listed(entries, true), null, null, commits = section))
+        assertTrue(shows("Commits not on origin/main (3)"))
+        assertTrue(shows("Showing the first 1,000 changed files"))
+    }
+
+    @Test
+    fun fileKeysStayUniqueInAnOpenCommit() {
+        val entries = listOf(
+            ChangesEntry("�", "added", null, null, false),
+            ChangesEntry("�", "added", null, null, false),
+        )
+        screen(ChangesView(clean, null, null, commits = section, commit = three.first().id,
+            files = ChangesCommitFiles.Listed(entries, false)))
+        assertEquals(2, semanticsNodes().count { node -> node.descriptions().any { it.startsWith("�,") } })
+    }
+
+    @Test
+    fun anOpenMergeKeepsItsNoteAfterItLeavesTheRefreshedSection() {
+        val merge = three.first()
+        val open = openingCommit(ChangesView(clean, null, null, commits = section), merge.id)
+        screen(open.copy(
+            commits = ChangesCommits.Listed("origin/main", 2uL, three.drop(1)),
+            files = ChangesCommitFiles.Listed(emptyList(), false),
+        ))
+        assertTrue(shows("Merge topic"))
+        assertTrue(shows("Merge commit, shown against its first parent"))
+    }
+
     // Scenario: A commit's diff.
     @Test
     fun aFileInACommitShowsItsDiff() {
@@ -205,6 +241,7 @@ class ChangesCommitsScreenTest {
                         view.updateAndGet { v -> v.copy(commit = id, files = if (id == null) null else files, open = null, diff = null) }
                     }
                     override fun waitChange(timeoutMs: UInt) = ports.io.waitForEvent(signal)
+                    override fun resume() = Unit
                     override fun leave() = ports.io.call { calls += "leave"; signal.release() }
                 }
             }

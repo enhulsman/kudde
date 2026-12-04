@@ -388,6 +388,7 @@ pub(crate) struct HubCore {
     snapshots: watch::Sender<HubSnapshot>,
     /// Each machine's live connection, for terminal views to attach through.
     conns: Mutex<HashMap<String, watch::Sender<Option<Conn>>>>,
+    desk_git_versions: changes::DeskGitVersions,
     /// One `kudde-push` sync at a time per machine: a later one must not be
     /// overtaken by an earlier one still writing an older registration.
     push_syncs: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -636,6 +637,7 @@ impl HubCore {
             state: Mutex::new(state),
             snapshots: watch::channel(snapshot).0,
             conns: Mutex::new(HashMap::new()),
+            desk_git_versions: changes::DeskGitVersions::default(),
             push_syncs: Mutex::new(HashMap::new()),
         })
     }

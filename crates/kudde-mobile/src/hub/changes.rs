@@ -7,8 +7,9 @@
 use super::{Conn, HubCore};
 use herdr_proto::rpc::{CallError, Client, Stream, StreamItem};
 use kudde_changes::{
-    Base, Commit, CommitFiles, Commits, CommitsReader, CommitsStep, Exec, Kind, List, Outcome,
-    Reader, Step, commit_diff_call, commit_files_call, diff_call, parse_commit_files, parse_diff,
+    Commit, CommitFiles, Commits, CommitsReader, CommitsStep, Exec, GitVersion, Kind, List,
+    Outcome, Reader, Shape, Step, build, commit_diff_call, commit_files_call, diff_call,
+    full_repository, parse_commit_files, parse_diff,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -139,6 +140,9 @@ pub struct ChangesView {
     pub commit: Option<String>,
     #[uniffi(default = None)]
     pub files: Option<ChangesCommitFiles>,
+    /// Metadata retained when a refresh drops the open commit from the section.
+    #[uniffi(default = None)]
+    pub commit_metadata: Option<ChangesCommit>,
 }
 
 /// The folder to read: the foreground process's (the folder the title bar
@@ -277,6 +281,24 @@ pub(crate) fn word(kind: Kind) -> &'static str {
     }
 }
 
+type VersionProbe = Arc<tokio::sync::OnceCell<Option<GitVersion>>>;
+
+/// Git can differ between desks. Share one probe per desk across all its
+/// Changes screens, including concurrent reads.
+#[derive(Default)]
+pub(super) struct DeskGitVersions(Mutex<HashMap<String, VersionProbe>>);
+
+impl DeskGitVersions {
+    fn for_machine(&self, machine: &str) -> VersionProbe {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(machine.to_owned())
+            .or_default()
+            .clone()
+    }
+}
+
 /// What is held between calls.
 #[derive(Default)]
 struct Held {
@@ -287,6 +309,7 @@ struct Held {
     commits: Option<Outcome<Commits>>,
     /// The open commit's id and what its files show.
     commit: Option<String>,
+    commit_metadata: Option<Commit>,
     files: Option<ChangesCommitFiles>,
     /// Commits whose files were read: they never change (design D4).
     read: HashMap<String, (Commit, CommitFiles)>,
@@ -320,7 +343,7 @@ pub struct Changes {
     held: Mutex<Held>,
     /// This terminal's events, and the connection they came on.
     events: tokio::sync::Mutex<Option<(u64, Stream)>>,
-    /// The screen left; the next read clears it.
+    /// The screen left; only starting its lifecycle again clears it.
     left: AtomicBool,
 }
 
@@ -345,6 +368,7 @@ impl Changes {
             commits: commits_of(&h.commits),
             commit: h.commit.clone(),
             files: h.files.clone(),
+            commit_metadata: h.commit_metadata.as_ref().map(commit_of),
         }
     }
 
@@ -381,7 +405,9 @@ impl Changes {
     /// Subscribes (if not yet) and reads the list, then the open diff. With
     /// no connection the held view stays.
     pub(crate) async fn read_async(&self) -> ChangesView {
-        self.left.store(false, Ordering::SeqCst);
+        if self.has_left() {
+            return self.view();
+        }
         let Some(conn) = self.core.live_conn(&self.machine) else {
             return self.view();
         };
@@ -412,20 +438,7 @@ impl Changes {
         // The section, after the list and only for a repository: its failing
         // leaves the list as it is.
         let commits = match &outcome {
-            Outcome::Ok(list) => {
-                let unborn = matches!(list.base, Base::EmptyTree(_));
-                let mut reader = CommitsReader::new(&list.top, unborn);
-                let mut step = reader.start();
-                Some(loop {
-                    if self.has_left() {
-                        return self.view();
-                    }
-                    match step {
-                        CommitsStep::Run(call) => step = reader.feed(run(c, &call).await),
-                        CommitsStep::Done(o) => break o,
-                    }
-                })
-            }
+            Outcome::Ok(list) => self.read_commits(c, list).await,
             _ => None,
         };
         if self.has_left() {
@@ -435,6 +448,13 @@ impl Changes {
             let mut h = self.held.lock().unwrap();
             h.list = Some(outcome);
             h.commits = commits;
+            if h.commits.is_none() && h.commit.is_some() {
+                h.commit = None;
+                h.commit_metadata = None;
+                h.files = None;
+                h.open = None;
+                h.diff = None;
+            }
             // Keep what was read of the commits still listed, and the open one.
             let keep: Vec<String> = match &h.commits {
                 Some(Outcome::Ok(Commits::Listed { commits, .. })) => {
@@ -452,6 +472,38 @@ impl Changes {
             self.fetch_open(c).await;
         }
         self.view()
+    }
+
+    async fn read_commits(&self, client: &Client, list: &List) -> Option<Outcome<Commits>> {
+        let head = list.head.clone()?;
+        if self.has_left() {
+            return None;
+        }
+        let cached = self.core.desk_git_versions.for_machine(&self.machine);
+        let version = *cached
+            .get_or_init(|| async {
+                let call = build(Shape::Version, &list.top).remove(0);
+                GitVersion::from_exec(run(client, &call).await)
+            })
+            .await;
+        if self.has_left() {
+            return None;
+        }
+        if !version.is_some_and(GitVersion::guards_lazy_fetch) {
+            let call = build(Shape::PartialClone, &list.top).remove(0);
+            if !full_repository(run(client, &call).await) {
+                return None;
+            }
+        }
+        let mut reader = CommitsReader::new(&list.top, Some(head), version);
+        let mut step = reader.start();
+        while !self.has_left() {
+            match step {
+                CommitsStep::Run(call) => step = reader.feed(run(client, &call).await),
+                CommitsStep::Done(outcome) => return Some(outcome),
+            }
+        }
+        None
     }
 
     /// With a commit open, reads again only what failed: its files, or the
@@ -477,11 +529,14 @@ impl Changes {
     async fn fetch_commit(&self, c: &Client, id: &str) {
         let (call, commit) = {
             let mut h = self.held.lock().unwrap();
+            if self.has_left() || h.commits.is_none() || h.commit.as_deref() != Some(id) {
+                return;
+            }
             if let Some((_, f)) = h.read.get(id) {
                 h.files = Some(files_of(f));
                 return;
             }
-            let (Some(commit), Some(top)) = (h.listed(id).cloned(), h.top()) else {
+            let (Some(commit), Some(top)) = (h.commit_metadata.clone(), h.top()) else {
                 h.files = Some(ChangesCommitFiles::Failed { line: None });
                 return;
             };
@@ -490,7 +545,7 @@ impl Changes {
         let got = parse_commit_files(run(c, &call).await);
         let mut h = self.held.lock().unwrap();
         // The person may have gone back, or to another commit, meanwhile.
-        let here = h.commit.as_deref() == Some(id);
+        let here = !self.has_left() && h.commit.as_deref() == Some(id);
         match got {
             Outcome::Ok(f) => {
                 if here {
@@ -510,11 +565,17 @@ impl Changes {
     async fn fetch_commit_diff(&self, c: &Client) {
         let call = {
             let mut h = self.held.lock().unwrap();
+            if self.has_left() || h.commits.is_none() {
+                return;
+            }
             let (Some(id), Some(path)) = (h.commit.clone(), h.open.clone()) else {
                 return;
             };
             let found = h.read.get(&id).and_then(|(commit, f)| {
-                let e = f.entries.iter().find(|e| e.path.display() == path)?;
+                let e = f
+                    .entries
+                    .iter()
+                    .find(|e| e.path.as_bytes() == path.as_bytes())?;
                 Some((
                     e.kind,
                     h.top().and_then(|top| commit_diff_call(&top, commit, e)),
@@ -531,7 +592,10 @@ impl Changes {
         let (id, path, kind, call) = call;
         let got = parse_diff(kind, run(c, &call).await);
         let mut h = self.held.lock().unwrap();
-        if h.commit.as_deref() == Some(id.as_str()) && h.open.as_deref() == Some(path.as_str()) {
+        if !self.has_left()
+            && h.commit.as_deref() == Some(id.as_str())
+            && h.open.as_deref() == Some(path.as_str())
+        {
             h.diff = Some(diff_of(got));
         }
     }
@@ -540,11 +604,18 @@ impl Changes {
     async fn fetch_open(&self, c: &Client) {
         let call = {
             let mut h = self.held.lock().unwrap();
+            if self.has_left() || h.commit.is_some() {
+                return;
+            }
             let Some(open) = h.open.clone() else { return };
             let Some(Outcome::Ok(list)) = &h.list else {
                 return;
             };
-            match list.entries.iter().find(|e| e.path.display() == open) {
+            match list
+                .entries
+                .iter()
+                .find(|e| e.path.as_bytes() == open.as_bytes())
+            {
                 None => {
                     h.diff = Some(ChangesDiff::NoLongerChanged);
                     return;
@@ -562,13 +633,16 @@ impl Changes {
         let got = parse_diff(kind, run(c, &call).await);
         let mut h = self.held.lock().unwrap();
         // The person may have gone back, or on to another file, meanwhile.
-        if h.open.as_deref() == Some(path.as_str()) {
+        if !self.has_left() && h.commit.is_none() && h.open.as_deref() == Some(path.as_str()) {
             h.diff = Some(diff_of(got));
         }
     }
 
     /// Opens `path`'s diff (None: back to the list) and fetches it.
     pub(crate) async fn open_async(&self, path: Option<String>) -> ChangesView {
+        if self.has_left() {
+            return self.view();
+        }
         {
             let mut h = self.held.lock().unwrap();
             h.diff = path.as_ref().map(|_| ChangesDiff::Reading);
@@ -592,11 +666,19 @@ impl Changes {
 
     /// Opens a commit's files (None: back to the list), read once.
     pub(crate) async fn open_commit_async(&self, id: Option<String>) -> ChangesView {
+        if self.has_left() {
+            return self.view();
+        }
         {
             let mut h = self.held.lock().unwrap();
             h.open = None;
             h.diff = None;
             h.files = id.as_ref().map(|_| ChangesCommitFiles::Reading);
+            h.commit_metadata = id.as_deref().and_then(|id| {
+                h.listed(id)
+                    .or_else(|| h.read.get(id).map(|(commit, _)| commit))
+                    .cloned()
+            });
             h.commit = id.clone();
         }
         if let Some(id) = id {
@@ -710,8 +792,13 @@ impl Changes {
         core.runtime().block_on(self.wait_change_async(timeout_ms))
     }
 
-    /// The screen went off or was left: no events are held until the next
-    /// read.
+    /// Start reading again when the screen lifecycle starts.
+    pub fn resume(&self) {
+        self.left.store(false, Ordering::SeqCst);
+    }
+
+    /// The screen went off or was left: queued requests are refused until
+    /// the lifecycle starts again.
     pub fn leave(&self) {
         let core = self.core.clone();
         core.runtime().block_on(self.leave_async())

@@ -103,6 +103,9 @@ private const val CR_TAIL = 4
  * [diffScroll] are the route's, so the list keeps its place under a diff and
  * a diff keeps its place when it is read again.
  */
+internal fun listedCommit(view: ChangesView, id: String): ChangesCommit? =
+    (view.commits as? ChangesCommits.Listed)?.commits?.firstOrNull { it.id == id }
+
 @Composable
 fun ChangesScreen(
     agent: String,
@@ -125,7 +128,7 @@ fun ChangesScreen(
     val commitId = view.commit
     val res = LocalContext.current.resources
     val ago = { at: ChangesCommit -> agoText(nowMs - at.timeS * 1000, res) }
-    val commit = commitId?.let { id -> (view.commits as? ChangesCommits.Listed)?.commits?.firstOrNull { it.id == id } }
+    val commit = view.commitMetadata ?: commitId?.let { listedCommit(view, it) }
     Column(modifier.fillMaxSize().background(c.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (open == null && commitId == null) {
             ChangesTitle(CHANGES, listSubtitle(agent, space, view.list), onBack)
@@ -136,7 +139,7 @@ fun ChangesScreen(
             Box(Modifier.fillMaxWidth().weight(1f)) { CommitFilesBody(commit?.merge == true, view.files, filesScroll, onOpen, onRetry) }
         } else {
             val entries = if (commitId != null) (view.files as? ChangesCommitFiles.Listed)?.entries else (view.list as? ChangesList.Listed)?.entries
-            val entry = entries?.firstOrNull { it.path == open }
+            val entry = entries?.firstOrNull { it.opens && it.path == open }
             val name = open.trimEnd('/').substringAfterLast('/')
             ChangesTitle(name, entry?.let(::diffSubtitle) ?: open.substringBeforeLast('/', ""), onBack)
             Box(Modifier.fillMaxWidth().weight(1f)) { DiffPane(entry?.kind ?: "changed", view.diff, whole, diffScroll, onRetry, onWhole) }
@@ -220,8 +223,8 @@ private fun ListBody(
             } else {
                 LazyColumn(Modifier.fillMaxSize(), state) {
                     if (list.entries.isEmpty()) item(key = NOT_A_PATH + "none") { NoneLine() }
-                    itemsIndexed(list.entries, key = { _, e -> e.path }) { _, e -> FileRow(e, onOpen) }
-                    if (list.capped) item(key = "capped") { CapNote() }
+                    itemsIndexed(list.entries, key = { index, _ -> index }) { _, e -> FileRow(e, onOpen) }
+                    if (list.capped) item(key = NOT_A_PATH + "files-capped") { CapNote() }
                     if (section != null) commitItems(section, ago, onOpenCommit, onRetry)
                 }
             }
@@ -313,7 +316,7 @@ private fun CommitFilesBody(merge: Boolean, files: ChangesCommitFiles?, state: L
         is ChangesCommitFiles.Failed -> Empty(FAILED, files.line, mono = true, onRetry = onRetry)
         is ChangesCommitFiles.Listed -> LazyColumn(Modifier.fillMaxSize(), state) {
             if (merge) item(key = NOT_A_PATH + "merge") { Note(MERGE_NOTE) }
-            itemsIndexed(files.entries, key = { _, e -> e.path }) { _, e -> FileRow(e, onOpen) }
+            itemsIndexed(files.entries, key = { index, _ -> index }) { _, e -> FileRow(e, onOpen) }
             if (files.capped) item(key = NOT_A_PATH + "capped") { CapNote() }
         }
     }

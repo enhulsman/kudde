@@ -4,7 +4,7 @@
 
 use crate::call::{Shape, build};
 use crate::parse::{Counts, StatusEntry, parse_counts, parse_grep_counts, parse_status};
-use crate::{Base, Call, ObjectFormat, Path};
+use crate::{Base, Call, ObjectFormat, Oid, Path};
 
 /// The most entries a list holds (spec: "Showing the first 1,000 changed
 /// files").
@@ -88,6 +88,7 @@ pub struct Entry {
 pub struct List {
     pub top: String,
     pub base: Base,
+    pub head: Option<Oid>,
     pub entries: Vec<Entry>,
     /// More entries than [`ENTRIES_MAX`], or the status output was cut.
     pub capped: bool,
@@ -116,6 +117,7 @@ pub struct Reader {
     stage: Stage,
     top: String,
     base: Base,
+    head: Option<Oid>,
     status: Vec<StatusEntry>,
     capped: bool,
     entries: Vec<Entry>,
@@ -180,6 +182,7 @@ impl Reader {
             stage: Stage::Top,
             top: String::new(),
             base: Base::Head,
+            head: None,
             status: Vec::new(),
             capped: false,
             entries: Vec::new(),
@@ -249,10 +252,11 @@ impl Reader {
                     Some("sha256") => ObjectFormat::Sha256,
                     _ => return Err(Outcome::Failed(None)),
                 };
-                let id = lines.next().is_some_and(|l| !l.trim().is_empty());
-                self.base = match (code, id) {
+                let id = lines.next().filter(|l| !l.trim().is_empty());
+                self.head = id.and_then(Oid::parse);
+                self.base = match (code, self.head.is_some()) {
                     (0, true) => Base::Head,
-                    (1, false) => Base::EmptyTree(format),
+                    (1, false) if id.is_none() => Base::EmptyTree(format),
                     _ => return Err(Outcome::Failed(None)),
                 };
                 Ok(self.run(Stage::Status, Shape::Status))
@@ -350,6 +354,7 @@ impl Reader {
                 Err(Outcome::Ok(List {
                     top: std::mem::take(&mut self.top),
                     base: self.base,
+                    head: self.head.take(),
                     entries: std::mem::take(&mut self.entries),
                     capped: self.capped,
                 }))
