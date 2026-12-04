@@ -75,7 +75,11 @@ class TerminalSession(
     var showingWatchedFrame by mutableStateOf(false)
         private set
 
-    /** Changes at the end of an attachment, even if callbacks arrive between draws. */
+    /**
+     * Changes with every state the core reports: the end of an attachment, a
+     * new one (also a same-phase reattach after a resize at the desk) and a
+     * resize. The core sends a full frame after each live one.
+     */
     var attachmentId = Any()
         private set
 
@@ -135,10 +139,8 @@ class TerminalSession(
 
     private fun applyState(next: TermState) {
         if (closed) return
-        if (!liveScreen(next.phase)) {
-            if (liveScreen(state?.phase)) attachmentId = Any()
-            liveAttachment = null
-        }
+        attachmentId = Any()
+        liveAttachment = null
         state = next
         if (next.phase is TermPhase.Ended) markEnded()
     }

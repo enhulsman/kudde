@@ -236,6 +236,29 @@ class WaitingRowsRouteTest {
         assertFalse(" ❯ 2. Steady                  Everyday work ✔" in allTexts())
     }
 
+    /** Review 279, finding 2: a resize at the desk reattaches as Watching without leaving a live phase. */
+    @Test
+    fun aSamePhaseReattachAlsoNeedsAFreshFrameAndANewWaitDecision() {
+        showChat()
+        sendWaitingCommand()
+        chat.autoPoll = false
+        rig.await("the chat poll is paused") { chat.pollPaused }
+
+        phase(TermPhase.Watching)
+        assertTrue(waitText in allTexts())
+        assertTrue("the reattach must hide the held picker at once",
+            shown(ChatWaitRowsTest.claudePicker).none { it in allTexts() })
+
+        paint(ChatWaitRowsTest.claudeMoved)
+        assertTrue("the new attachment's first frame alone must not reveal either picker",
+            (shown(ChatWaitRowsTest.claudePicker) + shown(ChatWaitRowsTest.claudeMoved)).none { it in allTexts() })
+        chat.autoPoll = true
+        rig.await("a new decision shows the fresh picker") {
+            " ❯ 3. Quick                   Short answers" in allTexts()
+        }
+        assertFalse(" ❯ 2. Steady                  Everyday work ✔" in allTexts())
+    }
+
     @Test
     fun aDifferentConversationInTheSameTerminalDropsTheOldCommand() {
         showChat()

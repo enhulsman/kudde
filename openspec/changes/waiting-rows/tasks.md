@@ -28,3 +28,10 @@
 - The requested Gradle run with golden verification was blocked at startup by wildcard IP discovery.
 - Green via the locked Kotlin/JUnit and Robolectric run: 1,553 tests passed, including all 20 waiting-row tests. Roborazzi comparisons passed, including the six waiting-line and waiting-row images. No goldens were re-recorded.
 - Rerun outside the sandbox under the build lock (4 December): kudde-mobile 284 passed without VT and 347 with VT, 1 ignored each, no failures; Gradle `:app:testDebugUnitTest -Proborazzi.test.verify=true` 1,553 passed, no golden changed.
+
+## Fix round (Codex 279)
+
+- Red (4 December): 1 of 7 in `WaitingRowsRouteTest`, a same-phase reattach (Watching again after a resize at the desk) left the held picker on screen.
+- Fix: every state the core reports starts a new screen identity; the core sends a full frame after each live one.
+- Green: Gradle `:app:testDebugUnitTest -Proborazzi.test.verify=true` 1,554 passed, no golden changed.
+- Not fixed, recorded in design.md Known limits: the conversation switch before the lookup catches up, an empty status from a failed read, a wide glyph in the second-to-last column, and a Queued label lost during a reattach.
