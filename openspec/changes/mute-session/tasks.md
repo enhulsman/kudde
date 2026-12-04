@@ -20,3 +20,17 @@
 - [x] 3.2 Android menu, mark, counts, alert removal. ("Mute alerts" / "Unmute alerts" after Changes in the terminal's and the chat's menu, for an agent on a connected machine, with lucide's bell-off and bell; the crossed bell after the name in rows, cards and the title, read "muted" as text right after the name, so it does not replace the row's text; counts leave muted agents out; a mute that took removes the agent's shown alert. A refused mute shows nothing: no text was approved for it.)
 - [x] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`. (3 December: fmt clean; `cargo test --workspace` 814 passed; `-p kudde-mobile --features vt` 355 passed, none filtered; clippy `-D warnings` with and without `kudde-mobile/vt,spike` clean; Gradle 1554 tests passed, goldens verified (four new), debug APK built. The first workspace run caught `terminal.label` missing from `herdr_proto::compat::USES`; it is in the minimum core 0.1.15 and now listed.)
 - [ ] 3.4 Phone check with a throwaway agent: mute, end a turn, no alert; restart the agent, alert.
+
+## Fix round (Codex 259)
+
+- 1. Replacement with a different PID or start: 2 of 2 red. The record suppressed both replacement alerts.
+- 2. Stale mute and unmute writes: 4 of 4 red (9 existing tests passed). With the interface carrying PID and start, 5 of 5 red (9 existing passed), including reuse of the same PID with another start. The hub probed the replacement or attempted an unsafe label write.
+- 3. Unmute during grace: 2 of 2 red. Corrected the committed blocked-turn expectation to match task 3.1 and added the finish and next-turn case. Findings 1, 3 and the first restart test ran together (53 passed, 5 failed).
+- 4. Restart after a handled block or silent clear: 2 of 2 red. The block alerted again and the cleared alert was open again.
+- 5. Mute and registration in one DATA frame: 1 of 1 red. Both alerts were replayed. Findings 4 and 5 ran together using a framed in-memory connection (3 failed).
+- 2. Phone observation in Rust: 1 of 1 red. The row had no foreground PID and the chat poll dropped the start it read.
+- 2. Android route identity: 3 of 4 red in direct Robolectric. Terminal mute, unmute and chat mute all lacked the rendered PID/start; the refusal case passed. Gradle itself was blocked before compilation.
+- Green: all six watcher regressions and all six new or corrected hub identity regressions passed. The focused hub suite passed 15 tests.
+- Workspace: 799 passed. Mobile with `vt`: 334 passed. Each run hit 27 SSH socket failures in the sandbox and had one ignored test. Clippy passed with and without `vt`, and formatting passed.
+- Gradle stopped before compilation. Direct Robolectric passed 1554 tests with fresh bindings, including 302 golden comparisons with zero pixel differences. The phone check in 3.4 remains open.
+- Rerun outside the sandbox under the build lock (4 December): `cargo test --workspace` 826 passed, kudde-mobile with VT 361 passed, 1 ignored each, no failures; Gradle `:app:testDebugUnitTest -Proborazzi.test.verify=true` 1,554 passed, no golden changed. The label write after the checks is a known limit in D2 (`terminal.label` takes no condition).

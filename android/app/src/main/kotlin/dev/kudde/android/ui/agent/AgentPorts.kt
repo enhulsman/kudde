@@ -44,9 +44,10 @@ interface AgentPorts {
 
     /**
      * "Mute alerts" ([mute]) or "Unmute alerts" for [key]'s agent (mute-session): true
-     * when the desk took it. Blocks: call it off the main thread.
+     * when the desk took it. [pid] and [start] come from the rendered agent.
+     * Blocks: call it off the main thread.
      */
-    fun setMuted(key: AgentKey, mute: Boolean): Boolean = false
+    fun setMuted(key: AgentKey, mute: Boolean, pid: Long, start: ULong?): Boolean = false
 }
 
 /** The rename dialog's state, renaming through [ports] off the main thread. */
@@ -70,10 +71,11 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
 
     override fun rename(machine: String, target: RenameTarget, name: String): RenameOutcome =
         app.hubHost.hub?.rename(machine, target, name) ?: RenameOutcome.NOT_CONNECTED
-    override fun setMuted(key: AgentKey, mute: Boolean): Boolean {
+
+    override fun setMuted(key: AgentKey, mute: Boolean, pid: Long, start: ULong?): Boolean {
         val hub = app.hubHost.hub ?: return false
         return try {
-            hub.setMuted(key.machine, key.address, mute)
+            hub.setMuted(key.machine, key.address, mute, pid, start)
             true
         } catch (_: HubException) {
             // No text approved for a refusal: the menu keeps offering the same item.

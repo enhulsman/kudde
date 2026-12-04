@@ -21,7 +21,13 @@ The alert sender reads the foreground agent's pid and start time the same
 way the chat's lookup does, and skips alerts and "cleared" pushes for a
 match. A muted agent's earlier alert is removed by the phone that muted it;
 other phones keep theirs until opened (a known limit unless a "cleared" is
-sent once on mute).
+sent once on mute). The phone matches the label on PID alone. A replacement
+that reuses the PID with a different start time appears muted and stays out
+of the counts until its label is cleared. The hub checks the process and the
+current label before it writes, but `terminal.label` takes no condition, so
+the write can land just after a change. A mute then names a process that is
+gone (alerts never match it); an Unmute can clear a mute another phone wrote
+in that moment.
 
 ### D3. The phone
 

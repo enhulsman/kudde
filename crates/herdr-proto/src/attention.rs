@@ -70,6 +70,7 @@ pub struct Row {
     /// Its terminal's `kudde.mute` label names the process in front
     /// ([`crate::mute::matches_pid`]): no alerts, left out of the counts.
     pub muted: bool,
+    pub foreground_pid: Option<i64>,
 }
 
 /// A terminal with no status now ("Other terminals"): it never reported, or
@@ -425,6 +426,7 @@ fn row(machine: &str, address: &str, t: &Value, a: &Agent, pane: Option<&str>) -
         request_kind,
         request,
         muted: crate::mute::matches_pid(t),
+        foreground_pid: crate::mute::foreground_pid(t),
     }
 }
 

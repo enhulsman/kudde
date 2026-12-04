@@ -185,6 +185,7 @@ data class TerminalUi(
     val rename: dev.kudde.android.ui.rename.RenameAsk? = null,
     /** The menu offers "Mute alerts" (or "Unmute alerts"): an agent on a connected machine. */
     val muteOffered: Boolean = false,
+    val foregroundPid: Long? = null,
 )
 
 class TerminalActions(
@@ -1218,7 +1219,10 @@ fun terminalUi(snapshot: HubSnapshot, key: AgentKey, res: android.content.res.Re
     val connected = snapshot.machines.any { it.name == key.machine && it.state is MachineState.Connected }
     val header = sheet?.let { TerminalHeader(it.name, it.icon, it.lineTwo, muted = agent?.muted == true) }
         ?: TerminalHeader(key.address, ProgramIcon.Terminal, key.machine)
-    return TerminalUi(key, header, queueStrip(snapshot.agents, key), titleMap(snapshot, key), paneRename(snapshot, key), muteOffered = agent != null && connected)
+    return TerminalUi(
+        key, header, queueStrip(snapshot.agents, key), titleMap(snapshot, key), paneRename(snapshot, key),
+        muteOffered = agent != null && connected, foregroundPid = agent?.foregroundPid,
+    )
 }
 
 /**

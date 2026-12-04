@@ -246,9 +246,18 @@ fun AgentHost(
         val rename = remember(ports) { renameDialogState(ports) }
         // "Mute alerts" / "Unmute alerts" (mute-session): the desk's label off the main thread;
         // a mute that took removes the agent's shown alert.
-        val muting = remember(ports) { Muting(ports::setMuted, app.alerts::removeShown) }
+        val pid = ui.foregroundPid
+        val start = chat.state.poll?.process?.takeIf { it.pid == pid }?.start
         val onMute: ((Boolean) -> Unit)? = if (ui.muteOffered) {
-            { mute -> app.chatScope.launch { withContext(Dispatchers.IO) { muting.set(key, mute) } } }
+            { mute ->
+                if (pid != null) {
+                    val muting = Muting(
+                        { target, value -> ports.setMuted(target, value, pid, start) },
+                        app.alerts::removeShown,
+                    )
+                    app.chatScope.launch { withContext(Dispatchers.IO) { muting.set(key, mute) } }
+                }
+            }
         } else {
             null
         }
