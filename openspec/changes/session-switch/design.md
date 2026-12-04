@@ -39,10 +39,37 @@ A Codex rollout keeps no title, and its first user message sits some 170 to
 would leave every row "Untitled session". The title is therefore the
 session's last whole entry (`thread_name`) in `session_index.jsonl` in the
 Codex home, of which the last 1 MiB is read once per listing. Without a title,
-the first message is looked for in the rollout's first 512 KiB. The desk
+the first message is looked for in the rollout's first 512 KiB. A message
+that starts there but whose 200-byte excerpt runs past the read is read on
+to the end of its excerpt (at most 256 bytes more). The desk
 charges the index, all candidate headers and message reads to one 10 MiB
 budget. If the budget runs out before the listing is determined, the
-sheet reads "Could not read the sessions: the output was cut".
+sheet reads "Could not read the sessions: the output was cut". An excerpt
+the budget cuts counts as not determined.
+
+### Known limits
+
+These are accepted for this change. Closing the first needs a change to the
+desk protocol.
+
+- The session in the terminal can change on the desk between the phone's
+  last lookup and `terminal.send`. That call has no session precondition,
+  so `/resume` can reach the new session. For the same reason, a reused
+  process id running the same session cannot be told apart.
+- A valid pick from a second sheet can be refused when the first sheet's
+  list call reaches the hub after the second's. The person opens the sheet
+  again.
+- Leaving after `terminal.send` has gone out cannot take it back: the desk
+  may still type the command.
+- The listing follows symlinks in the parent folders of the session
+  folders. It accepts a Claude Code log that records no folder. A folder
+  name with non-ASCII characters, written in a different but equivalent
+  JSON spelling, can leave a session out.
+- A checked file replaced by a FIFO between its check and its read can be
+  read as empty and listed untitled. A current log whose parent folder
+  cannot be searched is reported as "the log is gone".
+- A kill that cannot be caught (SIGKILL) leaves the script's temporary
+  folder behind.
 
 ## Risks
 

@@ -400,12 +400,21 @@ pub(crate) type Sizes = Arc<HashMap<String, (u16, u16)>>;
 #[derive(Clone)]
 #[cfg_attr(not(feature = "vt"), allow(dead_code))]
 pub(crate) struct Conn {
-    /// Which connection attempt this is; a reconnect has a new one.
+    /// Which run of the machine's task this is; its own retries keep it.
     pub epoch: u64,
+    /// This connection alone: every connection, retries included, has its own.
+    pub serial: u64,
     pub client: Client,
     pub sizes: watch::Receiver<Sizes>,
     /// The desk's Git on this connection (branch-commits design D5).
     pub git: changes::GitProbe,
+}
+
+/// The next [`Conn::serial`].
+static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn next_serial() -> u64 {
+    NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn sizes_of(lines: &EventLines) -> HashMap<String, (u16, u16)> {
@@ -1412,6 +1421,7 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
         name,
         Conn {
             epoch,
+            serial: next_serial(),
             client: client.clone(),
             sizes: sizes_rx,
             git: Default::default(),

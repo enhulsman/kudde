@@ -322,6 +322,9 @@ type SessionOrigin = (Agent, String, String, i64);
 struct SessionOffer {
     origin: SessionOrigin,
     ids: Vec<String>,
+    /// The connection it was listed on (`Conn::serial`): a pick on another
+    /// is stale.
+    serial: u64,
 }
 
 struct SessionSwitch {
@@ -1336,6 +1339,7 @@ impl Chat {
         switching.offer = Some(SessionOffer {
             origin,
             ids: sessions.iter().map(|s| s.id.clone()).collect(),
+            serial: conn.serial,
         });
         ChatSessions::Listed { sessions, opening }
     }
@@ -1363,6 +1367,14 @@ impl Chat {
                     .as_ref()
                     .is_some_and(|offer| offer.ids.iter().any(|offered| offered == id))
             {
+                return stale();
+            }
+            if switching
+                .offer
+                .as_ref()
+                .is_some_and(|offer| offer.serial != conn.serial)
+            {
+                switching.offer = None;
                 return stale();
             }
             (
@@ -2486,6 +2498,14 @@ impl Chat {
         *self.held.lock().unwrap() = a;
     }
 
+    /// Adds `ids` to the open sheet's offer, as a parser fault would.
+    #[cfg(test)]
+    pub(crate) fn also_offer_for_test(&self, ids: &[&str]) {
+        let mut switching = self.session_switch.lock().unwrap();
+        let offer = switching.offer.as_mut().expect("an open sheet");
+        offer.ids.extend(ids.iter().map(|id| (*id).to_owned()));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_multi_for_test(&self, on: bool) {
         self.multi_ok
@@ -2815,6 +2835,7 @@ mod tests {
                 .insert("workstation".into(), live);
             let conn = super::super::Conn {
                 epoch: 1,
+                serial: super::super::next_serial(),
                 client,
                 sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
                 git: Default::default(),
@@ -2922,6 +2943,7 @@ mod tests {
                 .insert("workstation".into(), live);
             let conn = super::super::Conn {
                 epoch: 1,
+                serial: super::super::next_serial(),
                 client,
                 sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
                 git: Default::default(),

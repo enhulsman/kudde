@@ -365,7 +365,11 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
         beforeListReturns()
         listing
     }
-    override fun cancelSessionSwitch() = Unit
+    /** How often the route withdrew the sheet's offer. */
+    val cancelledSwitches = AtomicInteger()
+    override fun cancelSessionSwitch() {
+        cancelledSwitches.incrementAndGet()
+    }
     override fun switchSession(id: String, opening: ULong): ChatSent = io.call {
         switched += id
         beforeSwitchReturns()

@@ -1080,3 +1080,230 @@ fn a_long_user_paste_starts_with_the_message_instead_of_its_transport_tag() {
             .is_some_and(|first| first.starts_with("Fix the upload retry."))
     );
 }
+
+// ---- Fix round (Codex 285)
+
+/// A Codex developer record of exactly `len` bytes, newline not counted.
+fn filler(len: usize) -> String {
+    let head = r#"{"timestamp":"2026-12-01T10:00:00.300Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":""#;
+    let tail = r#""}]}}"#;
+    format!("{head}{}{tail}", "f".repeat(len - head.len() - tail.len()))
+}
+
+/// A rollout's records whose first user message text starts at byte `at`.
+fn message_at(session: &str, at: usize, text: &str) -> Vec<String> {
+    let header = meta(session, "/work/api");
+    let user = codex_user(text);
+    let key = r#""text":""#;
+    let prefix = user.find(key).unwrap() + key.len();
+    let fill = at - (header.len() + 1) - 1 - prefix;
+    vec![header, filler(fill), user]
+}
+
+#[test]
+fn a_newline_and_digits_in_a_folder_name_resolve_to_the_real_rollout() {
+    // A newline followed by a digit must not decode as one octal escape:
+    // "02\n3" would otherwise become "02S", where a decoy waits.
+    let (root, current) = codex_tree("codex-newline-digits");
+    let name = format!("rollout-2026-12-02T09-00-00-{}.jsonl", id(1));
+    write(
+        &root.join("2026/12/02\n3").join(&name),
+        &[meta(&id(1), "/work/api"), codex_user("Real message")],
+        10,
+    );
+    write(
+        &root.join("2026/12/02S").join(&name),
+        &[meta(&id(1), "/work/docs"), codex_user("Decoy")],
+        20,
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        [id(1)]
+    );
+    assert_eq!(got[0].first.as_deref(), Some("Real message"));
+}
+
+/// A session header with another object before its payload.
+fn meta_beside(other: (&str, &str), session: &str, cwd: &str) -> String {
+    format!(
+        r#"{{"timestamp":"2026-12-01T10:00:00.000Z","type":"session_meta","git":{{"id":"{}","cwd":"{}"}},"payload":{{"id":"{session}","cwd":"{cwd}","base_instructions":{{"text":"Be helpful."}}}}}}"#,
+        other.0, other.1
+    )
+}
+
+#[test]
+fn codex_reads_the_id_and_folder_from_the_payload_only() {
+    let (root, current) = codex_tree("codex-payload-only");
+    write(
+        &rollout(&root, "12/02", &id(1)),
+        &[
+            meta_beside((&id(1), "/work/api"), &id(1), "/work/docs"),
+            codex_user("Another folder"),
+        ],
+        10,
+    );
+    write(
+        &rollout(&root, "12/02", &id(2)),
+        &[
+            meta_beside((&id(9), "/work/docs"), &id(2), "/work/api"),
+            codex_user("Same folder"),
+        ],
+        20,
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.id.clone()).collect::<Vec<_>>(),
+        [id(2)]
+    );
+    assert_eq!(got[0].first.as_deref(), Some("Same folder"));
+}
+
+#[test]
+fn a_codex_title_of_only_unicode_spaces_falls_back_to_the_first_message() {
+    let (root, current) = codex_tree("codex-index-unicode-blank");
+    for (i, text) in [(1, "Draft the pricing page"), (2, "Tidy the readme")] {
+        write(
+            &rollout(&root, "12/02", &id(i)),
+            &[meta(&id(i), "/work/api"), codex_user(text)],
+            i.into(),
+        );
+    }
+    write_index(
+        &root,
+        &[
+            index_entry(&id(1), "\u{a0}"),
+            format!(
+                r#"{{"id":"{}","thread_name":"   ","updated_at":"2026-12-02T10:00:00Z"}}"#,
+                id(2)
+            ),
+        ],
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter()
+            .map(|s| (s.title.as_deref(), s.first.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            (None, Some("Draft the pricing page")),
+            (None, Some("Tidy the readme"))
+        ]
+    );
+}
+
+#[test]
+fn a_command_wrapper_block_before_the_persons_text_is_passed_over() {
+    let (dir, current) = claude_folder("claude-wrapper-block");
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[claude_user_blocks(
+            r#"[{"type":"text","text":"<command-name>/model</command-name>"},{"type":"text","text":"Add a health route"}]"#,
+        )],
+        10,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(got[0].first.as_deref(), Some("Add a health route"));
+}
+
+#[test]
+fn a_claude_title_record_matches_in_any_key_order_and_spacing() {
+    let (dir, current) = claude_folder("claude-title-order");
+    for (i, record) in [
+        (
+            1,
+            format!(
+                r#"{{ "sessionId": "{}", "customTitle": "upload retry", "type": "custom-title" }}"#,
+                id(1)
+            ),
+        ),
+        (
+            2,
+            format!(
+                r#"{{"customTitle":"pricing page","type":"custom-title","sessionId":"{}"}}"#,
+                id(2)
+            ),
+        ),
+    ] {
+        write(
+            &dir.join(format!("{}.jsonl", id(i))),
+            &[claude_user("x"), record],
+            i.into(),
+        );
+    }
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.title.as_deref()).collect::<Vec<_>>(),
+        [Some("upload retry"), Some("pricing page")]
+    );
+}
+
+#[test]
+fn a_first_message_cut_by_the_header_probe_is_read_to_its_end() {
+    // The first 8 KiB end ten bytes into the message: the label is not
+    // "Rename the".
+    let (root, current) = codex_tree("codex-probe-boundary");
+    let text = "Rename the upload handler and keep its tests";
+    write(
+        &rollout(&root, "12/02", &id(1)),
+        &message_at(&id(1), 8192 - 10, text),
+        10,
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(got[0].first.as_deref(), Some(text));
+}
+
+#[test]
+fn a_first_message_cut_by_the_budget_makes_the_listing_cut() {
+    // The index and 17 untitled rollouts leave the last rollout a budget
+    // that ends ten bytes into its first message: no row with a shortened
+    // label, the sheet says the output was cut.
+    let (root, current) = codex_tree("codex-budget-boundary");
+    write_index(&root, &["x".repeat(1_048_576)]);
+    let far = sessions::CODEX_FIRST_READ;
+    let mut untitled = vec![meta(&id(1), "/work/api")];
+    untitled.extend(preamble(far + 16 * 1024));
+    for i in 1..=17 {
+        untitled[0] = meta(&id(i), "/work/api");
+        write(&rollout(&root, "12/02", &id(i)), &untitled, i.into());
+    }
+    let header = usize::try_from(fs::metadata(&current).unwrap().len()).unwrap();
+    let left = 10 * 1024 * 1024 - 1_048_576 - header - 17 * far;
+    write(
+        &rollout(&root, "12/01", &id(18)),
+        &message_at(&id(18), left - 10, "Rename the upload handler"),
+        100,
+    );
+    let out = run(Agent::Codex, &current, CURRENT);
+    assert_eq!(sessions::parse(&out), Some(Listing::Cut), "{out}");
+}
+
+#[test]
+fn the_sort_spills_into_the_scripts_own_scratch_folder() {
+    let (dir, current) = claude_folder("claude-sort-scratch");
+    let tools = dir.parent().unwrap().join("tools");
+    fs::create_dir(&tools).unwrap();
+    tool_shim(
+        &tools,
+        "sort",
+        r#"
+prev=
+for arg; do
+    if [ "$prev" = -T ] && [ -d "$arg" ]; then printf '%s' "$arg" > sort-scratch; fi
+    prev=$arg
+done
+exec /usr/bin/sort "$@"
+"#,
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[claude_user("Listed")],
+        1,
+    );
+    let out = run_with_tools(Agent::Claude, &current, &tools);
+    assert!(out.status.success(), "{out:?}");
+    let scratch = fs::read_to_string(tools.join("sort-scratch")).expect("sort -T <folder>");
+    assert!(
+        !Path::new(&scratch).exists(),
+        "the script's temporary folder, removed at exit: {scratch}"
+    );
+}

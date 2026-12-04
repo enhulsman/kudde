@@ -353,19 +353,23 @@ async fn a_blocked_agent_types_nothing() {
 async fn what_is_not_a_session_id_is_never_typed() {
     let mut r = rig("switch-hostile");
     let (mut core, chat) = claude_chat(&mut r).await;
-    for id in ["", "x; rm -rf .", "bbbbbbbb-3333-4333-8333-33333333333\n"] {
-        let got = spawn_switch(&chat, id, 0);
-        assert!(
-            matches!(
-                got.await.unwrap(),
-                ChatSent::Refused {
-                    refusal: ChatRefusal::Failed { .. }
-                }
-            ),
-            "{id:?}"
-        );
+    // A real sheet's token, with the hostile ids planted in its offer as a
+    // parser fault would: only the hub's own id check stands in the way.
+    let opening = offer_other(&mut core, &chat).await;
+    let hostile = ["", "x; rm -rf .", "bbbbbbbb-3333-4333-8333-33333333333\n"];
+    chat.also_offer_for_test(&hostile);
+    for id in hostile {
+        let got = spawn_switch(&chat, id, opening);
+        core.silent().await;
+        assert_eq!(got.await.unwrap(), not_a_session(), "{id:?}");
     }
-    core.silent().await;
+    // The offer is still whole: the real row can be picked.
+    let got = spawn_switch(&chat, OTHER, opening);
+    core.serves_lookup("idle", &probe(SESSION, LOG)).await;
+    let send = core.expect("terminal.send").await;
+    assert_eq!(send["params"]["text"], format!("/resume {OTHER}"));
+    core.reply(&send, json!({"turn": 2})).await;
+    assert_eq!(got.await.unwrap(), ChatSent::Typed);
 }
 
 #[tokio::test(start_paused = true)]
@@ -564,4 +568,23 @@ async fn a_disconnected_poll_identifies_a_held_log_as_offline() {
     let poll = chat.poll_for_test().await;
     assert_eq!(poll.found, crate::hub::chat::ChatFound::Found);
     assert!(!poll.connected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pick_after_a_reconnect_is_refused() {
+    // The sheet was listed on the connection before: its rows are not
+    // trusted on the new one.
+    let mut r = rig("switch-reconnect");
+    let (mut core, chat) = claude_chat(&mut r).await;
+    let opening = offer_other(&mut core, &chat).await;
+    let before = r.hub.live_conn(WS).unwrap().serial;
+    core.exit(0, "");
+    let mut core = r.core().await;
+    core.connect("0.1.15", vec![agent(ADDR, "idle", 1)]).await;
+    while r.hub.live_conn(WS).is_none_or(|c| c.serial == before) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let got = spawn_switch(&chat, OTHER, opening);
+    core.silent().await;
+    assert_eq!(got.await.unwrap(), not_a_session());
 }

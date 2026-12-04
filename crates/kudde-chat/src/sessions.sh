@@ -39,6 +39,46 @@ read_window() {
 fields='
 BEGIN {
     string = "\"([^\"\\\\[:cntrl:]]|\\\\([\"\\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*\""
+    # What the phone drops from a label: whitespace and control characters
+    # (as bytes or escapes, Unicode ones included) and U+FFFD.
+    blank = "([[:space:]]|\\\\[nrtbf]|\\\\u(00[01][0-9a-fA-F]|007[fF]|00[89][0-9a-fA-F]|00[aA]0|1680|200[0-9aA]|202[89fF]|205[fF]|3000|[fF][fF][fF][dD])|\302[\200-\240]|\341\232\200|\342\200[\200-\212\250\251\257]|\342\201\237|\343\200\200|\357\277\275)"
+    # A label of nothing else, up to its closing quote or a cut escape or
+    # character, which the phone leaves out.
+    none = "^" blank "*(\"|\\\\(u[0-9a-fA-F]?[0-9a-fA-F]?[0-9a-fA-F]?)?|[\300-\367][\200-\277]?[\200-\277]?)?$"
+}
+# The object value of key at level, to its end or to the end of the line.
+function object(line, key, level,    depth, token, c, n, rest) {
+    while (line != "") {
+        c = substr(line, 1, 1)
+        if (c == "\"") {
+            if (!match(line, "^" string)) return ""
+            token = substr(line, 1, RLENGTH)
+            line = substr(line, RLENGTH + 1)
+            if (depth == level && token == "\"" key "\"" && sub(/^[[:space:]]*:[[:space:]]*/, "", line)) {
+                if (substr(line, 1, 1) != "{") return ""
+                rest = line
+                n = 0
+                while (rest != "") {
+                    c = substr(rest, 1, 1)
+                    if (c == "\"") {
+                        if (!match(rest, "^" string)) return line
+                        rest = substr(rest, RLENGTH + 1)
+                        continue
+                    }
+                    if (c == "{" || c == "[") n++
+                    if (c == "}" || c == "]") n--
+                    rest = substr(rest, 2)
+                    if (n == 0) return substr(line, 1, length(line) - length(rest))
+                }
+                return line
+            }
+            continue
+        }
+        if (c == "{" || c == "[") depth++
+        if (c == "}" || c == "]") depth--
+        line = substr(line, 2)
+    }
+    return ""
 }
 function field(line, key, level,    depth, token, c) {
     while (line != "") {
@@ -64,8 +104,9 @@ folder() {
         awk "$fields"'
             NR == 1 {
                 if (field($0, "type", 1) == "\"session_meta\"") {
-                    id = field($0, "id", 2)
-                    cwd = field($0, "cwd", 2)
+                    payload = object($0, "payload", 1)
+                    id = field(payload, "id", 1)
+                    cwd = field(payload, "cwd", 1)
                     if (id != "" && cwd != "") print id, cwd
                 }
                 exit
@@ -79,9 +120,15 @@ folder() {
     fi
 }
 
+# A message whose excerpt runs into the end of a read that stopped before
+# the file's end ($2 = 1) is not determined yet: print "more".
 first_message() {
-    awk -v a="$a" '
+    awk -v a="$a" -v open="${2:-0}" -v lines="$(wc -l < "$1")" '
     function first(t,    text) {
+        if (open && NR > lines && length(t) < 200 && !match(t, /^([^"\\]|\\.)*"/)) {
+            print "more"
+            return 1
+        }
         text = t
         sub(/^([[:space:]]|\\[nrt])*/, "", text)
         if (text == "" || text ~ /^"/ ||
@@ -93,9 +140,12 @@ first_message() {
         k = "\"message\":{\"role\":\"user\",\"content\":"
         m = index($0, k); if (!m) next
         r = substr($0, m + length(k))
-        if (substr(r, 1, 1) == "\"") t = substr(r, 2)
-        else { k = "{\"type\":\"text\",\"text\":\""; i = index(r, k); if (!i) next; t = substr(r, i + length(k)) }
-        if (first(t)) exit
+        if (substr(r, 1, 1) == "\"") { if (first(substr(r, 2))) exit; next }
+        k = "{\"type\":\"text\",\"text\":\""
+        while ((i = index(r, k))) {
+            r = substr(r, i + length(k))
+            if (first(r)) exit
+        }
     }
     a == "codex" && index($0, "\"item\":{\"type\":\"UserMessage\"") {
         r = substr($0, index($0, "\"item\":{\"type\":\"UserMessage\""))
@@ -107,10 +157,13 @@ first_message() {
 
 claude_title() {
     awk "$fields"'
-        BEGIN { record = "^[[:space:]]*\\{[[:space:]]*\"type\":\"custom-title\",\"customTitle\":" string ",\"sessionId\":" string "\\}[[:space:]]*$" }
-        $0 ~ record {
+        BEGIN {
+            pair = string "[[:space:]]*:[[:space:]]*(" string "|-?[0-9][0-9.eE+-]*|true|false|null)"
+            record = "^[[:space:]]*\\{[[:space:]]*" pair "([[:space:]]*,[[:space:]]*" pair ")*[[:space:]]*\\}[[:space:]]*$"
+        }
+        $0 ~ record && field($0, "type", 1) == "\"custom-title\"" && field($0, "sessionId", 1) != "" {
             t = field($0, "customTitle", 1)
-            if (t !~ /^\"([[:space:]]|\\[nrt])*\"$/) title = substr(t, 2, 200)
+            if (t != "" && t !~ /^\"([[:space:]]|\\[nrt])*\"$/) title = substr(t, 2, 200)
         }
         END { if (title != "") print "title " title }
     ' "$1"
@@ -132,8 +185,9 @@ read_index() {
             id = field($0, "id", 1)
             t = field($0, "thread_name", 1)
             if (id ~ /^\"[a-f0-9-]+\"$/ && t != "") {
-                if (t ~ /^\"([[:space:]]|\\[nrt]|\\u00(09|0[aAdD]|20))*\"$/) delete names[id]
-                else names[id] = substr(t, 2, 200)
+                t = substr(t, 2, 200)
+                if (t ~ none) delete names[id]
+                else names[id] = t
             }
         }
         END { for (id in names) print substr(id, 2, length(id) - 2), names[id] }
@@ -171,11 +225,12 @@ case $a in
 esac
 
 # Keep filenames as NUL records through sorting, then escape just the two
-# bytes that would interfere with a POSIX shell line reader.
-sort -zrn "$scratch/paths" > "$scratch/sorted" || exit 1
+# bytes that would interfere with a POSIX shell line reader. printf %b reads
+# at most three digits after \0, so a digit that follows is left alone.
+sort -zrn -T "$scratch" "$scratch/paths" > "$scratch/sorted" || exit 1
 awk 'BEGIN { RS = "\0" } {
-    gsub(/\\/, "\\\\\\\\")
-    gsub(/\n/, "\\\\012")
+    gsub(/\\/, "\\0134")
+    gsub(/\n/, "\\0012")
     print
 }' "$scratch/sorted" > "$scratch/lines" || exit 1
 
@@ -229,13 +284,25 @@ while IFS= read -r record; do
         title=$(awk -v id="$id" '$1 == id { print "title " substr($0, length(id) + 2); exit }' "$scratch/names") || exit 1
         first=
         if [ -z "$title" ]; then
-            first=$(first_message "$scratch/head") || exit 1
+            first=$(first_message "$scratch/head" "$((consumed < size))") || exit 1
             if [ -z "$first" ] && [ "$consumed" -lt "$size" ]; then
                 codex_read "$f" "$consumed" "$((far - consumed))" || exit 1
                 consumed=$((consumed + bytes))
                 cat "$scratch/chunk" >> "$scratch/head" || exit 1
-                first=$(first_message "$scratch/head") || exit 1
+                first=$(first_message "$scratch/head" "$((consumed < size))") || exit 1
                 if [ -z "$first" ] && [ "$budget" -eq 0 ] && [ "$consumed" -lt "$far" ] && [ "$consumed" -lt "$size" ]; then
+                    echo cut
+                    exit 0
+                fi
+            fi
+            # The read stopped inside the excerpt: its 200 bytes are at most
+            # this far on. Without the budget for them the listing is cut.
+            if [ "$first" = more ]; then
+                codex_read "$f" "$consumed" 256 || exit 1
+                consumed=$((consumed + bytes))
+                cat "$scratch/chunk" >> "$scratch/head" || exit 1
+                first=$(first_message "$scratch/head" "$((consumed < size))") || exit 1
+                if [ "$first" = more ]; then
                     echo cut
                     exit 0
                 fi

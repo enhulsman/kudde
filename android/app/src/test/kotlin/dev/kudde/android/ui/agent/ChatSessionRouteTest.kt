@@ -164,6 +164,7 @@ class ChatSessionRouteTest {
             rig.home.close()
             rig.advanceBoth(500)
             assertFalse(state.sessions.open)
+            assertTrue("leaving withdraws the listing on the hub", chat.cancelledSwitches.get() >= 1)
         } finally {
             release.countDown()
         }
@@ -184,8 +185,10 @@ class ChatSessionRouteTest {
             rig.await("the list arrives") { semanticsNodes().any { "upload retry" in it.texts() } }
             tap("upload retry")
             rig.await("the switch started") { chat.switched.toList() == listOf(other) }
+            assertEquals(0, chat.cancelledSwitches.get())
             rig.home.close()
             rig.advanceBoth(500)
+            assertTrue("leaving withdraws the switch on the hub", chat.cancelledSwitches.get() >= 1)
         } finally {
             release.countDown()
         }
