@@ -45,6 +45,15 @@ class ReadAloudTest {
             mode.next(rows, live)
         }
 
+        /** A live poll adds [r] with TalkBack on: the route's order, announcements first. */
+        fun arriveHeard(heard: MutableList<String>, vararg r: ChatRow) {
+            rows = rows + r
+            live.saw(rows, ++now, live = true)
+            mode.announce(announced.next(rows, live)) { heard += it }
+            mode.next(rows, live)
+        }
+        private val announced = Announced()
+
         fun said() = speaker!!.said.map { it.text }
         fun voices() = speaker!!.said.map { it.voice }
     }
@@ -394,5 +403,74 @@ class ReadAloudTest {
         rig.mode.turnOn(emptyList())
         rig.arrive(row("1", "  "), row("2", "Next."))
         assertEquals(listOf("Next."), rig.said())
+    }
+
+    // --- TalkBack gets back what speech could not say (review 277, finding 3) ---
+
+    private fun refusing(fake: FakeSpeaker = FakeSpeaker()) = object : Speaker by fake {
+        override fun speak(text: String, voice: Voice, done: (Boolean) -> Unit): Boolean = false
+    }
+
+    @Test
+    fun aLiveAnswerARunningEngineRefusesGoesToTalkBack() {
+        val r = Rig(speaker = null)
+        val heard = mutableListOf<String>()
+        var notes = 0
+        val mode = ReadAloud({ refusing() }, { FakeLanguages() }, { notes++ }, CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined)
+        mode.turnOn(emptyList())
+        assertTrue(mode.on)
+        r.rows = listOf(row("1", "First."))
+        r.live.saw(r.rows, 1, live = true)
+        mode.announce(Announced().next(r.rows, r.live)) { heard += it }
+        mode.next(r.rows, r.live)
+        assertFalse(mode.on)
+        assertEquals(1, notes)
+        assertEquals(listOf("First."), heard)
+    }
+
+    @Test
+    fun aSynthesisErrorHandsTheUnsaidAnswerToTalkBackOnce() {
+        val speaker = FakeSpeaker()
+        val rig = Rig(speaker = speaker)
+        val heard = mutableListOf<String>()
+        rig.mode.turnOn(emptyList())
+        rig.arriveHeard(heard, row("1", "First."))
+        assertEquals("not announced while it is being read", emptyList<String>(), heard)
+        speaker.finish()
+        rig.arriveHeard(heard, row("2", "Second."))
+        speaker.fail()
+        assertFalse(rig.mode.on)
+        assertEquals("only the answer speech did not finish", listOf("Second."), heard)
+    }
+
+    @Test
+    fun anAnswerHeldDuringAGoodStartThatTheEngineThenRefusesGoesToTalkBack() {
+        val fake = FakeSpeaker(startNow = false)
+        val speaker = refusing(fake)
+        val r = Rig(speaker = null)
+        val heard = mutableListOf<String>()
+        val mode = ReadAloud({ speaker }, { FakeLanguages() }, {}, CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined)
+        mode.turnOn(emptyList())
+        r.rows = listOf(row("1", "First."))
+        r.live.saw(r.rows, 1, live = true)
+        mode.announce(Announced().next(r.rows, r.live)) { heard += it }
+        mode.next(r.rows, r.live)
+        assertEquals(emptyList<String>(), heard)
+        fake.comeUp()
+        assertFalse(mode.on)
+        assertEquals(listOf("First."), heard)
+    }
+
+    @Test
+    fun answersStoppedByThePersonAreNotHandedToTalkBackLater() {
+        val speaker = FakeSpeaker()
+        val rig = Rig(speaker = speaker)
+        val heard = mutableListOf<String>()
+        rig.mode.turnOn(emptyList())
+        rig.arriveHeard(heard, row("1", "First."))
+        rig.mode.stop()
+        rig.arriveHeard(heard, row("2", "Second."))
+        speaker.fail()
+        assertEquals(listOf("Second."), heard)
     }
 }

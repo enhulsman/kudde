@@ -45,11 +45,17 @@ fun markdownBlocks(src: String): List<MdBlock> {
         val depth = (line.length - trimmed.length) / 2
         when {
             trimmed.startsWith("```") || trimmed.startsWith("~~~") -> {
-                val fence = trimmed.take(3)
+                // A closing fence is the same mark, at least as long, and nothing after it.
+                val mark = trimmed[0]
+                val length = trimmed.takeWhile { it == mark }.length
+                fun closes(l: String): Boolean {
+                    val t = l.trim()
+                    return t.length >= length && t.all { it == mark }
+                }
                 flush()
                 val code = StringBuilder()
                 i++
-                while (i < lines.size && !lines[i].trimStart().startsWith(fence)) {
+                while (i < lines.size && !closes(lines[i])) {
                     code.appendLine(lines[i]); i++
                 }
                 out += MdBlock.Code(code.toString().trimEnd())

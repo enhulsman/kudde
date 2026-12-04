@@ -56,6 +56,11 @@ class FakeSpeaker(
         queue.removeFirstOrNull()?.second?.invoke(true)
     }
 
+    /** The engine reports a synthesis error for the oldest utterance. */
+    fun fail() {
+        queue.removeFirstOrNull()?.second?.invoke(false)
+    }
+
     fun finishAll() {
         while (queue.isNotEmpty()) finish()
     }

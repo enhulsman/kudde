@@ -127,6 +127,24 @@ class SpeechTextTest {
     }
 
     @Test
+    fun aLongerFenceIsClosedOnlyByAFenceAtLeastAsLong() {
+        assertEquals(listOf("Code, 3 lines.", "After."), speechParts("~~~~md\n~~~\ncode\n~~~\n~~~~\nAfter."))
+        assertEquals(listOf("Code, 1 line.", "After."), speechParts("````\n```js\n````\nAfter."))
+    }
+
+    @Test
+    fun aHardSplitNeverCutsACharacterInTwo() {
+        val word = "a".repeat(9) + "\uD83D\uDE42" + "b."
+        val chunks = speechChunks(word, max = 10)
+        assertEquals(word, chunks.joinToString(""))
+        chunks.forEach { c ->
+            assertTrue("piece over the limit: $c", c.length <= 10)
+            assertFalse("a piece ends inside a pair: $c", Character.isHighSurrogate(c.last()))
+            assertFalse("a piece starts inside a pair: $c", Character.isLowSurrogate(c.first()))
+        }
+    }
+
+    @Test
     fun anEscapedPipeStaysInItsCellEvenAtTheEndOfTheRow() {
         val md = "| Name | Status |\n|---|---|\n| a\\|b | ready\\|"
         assertEquals(listOf("Table, 1 row.", "Name: a|b, Status: ready|."), speechParts(md))

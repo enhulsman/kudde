@@ -102,8 +102,12 @@ class ReadAloud(
     /** Latest text read, queued or passed over, by row key. */
     private val read = HashMap<String, String>()
 
-    /** Live TalkBack announcements held until the engine's start succeeds or fails. */
-    private val heldAnnouncements = mutableListOf<() -> Unit>()
+    /**
+     * Live answers kept from TalkBack while the mode is on (D5), by text, until
+     * their speech finishes: when the engine refuses or fails first, they go to
+     * TalkBack after all.
+     */
+    private val unheard = mutableListOf<Pair<String, () -> Unit>>()
 
     /** Answers not yet handed to the speaker, in order. */
     private val waiting = ArrayDeque<String>()
@@ -141,12 +145,9 @@ class ReadAloud(
             if (speaker !== sp) return@start
             if (ok) {
                 ready = true
-                heldAnnouncements.clear()
                 pump()
             } else {
-                val announcements = heldAnnouncements.toList()
                 voiceFailed()
-                announcements.forEach { it() }
             }
         }
     }
@@ -187,21 +188,30 @@ class ReadAloud(
     fun announce(answers: List<String>, announce: (String) -> Unit) {
         if (!on) {
             answers.forEach(announce)
-        } else if (!ready && answers.isNotEmpty()) {
-            heldAnnouncements += { answers.forEach(announce) }
+        } else {
+            for (a in answers) unheard += a to { announce(a) }
         }
     }
 
+    /** The engine refused or failed: the mode turns off, and TalkBack gets the answers not yet said. */
     private fun voiceFailed() {
+        val missed = unheard.map { it.second }
         turnOff()
         noVoice()
+        missed.forEach { it() }
+    }
+
+    /** [text] was said in full: TalkBack need not have it. */
+    private fun said(text: String) {
+        val i = unheard.indexOfFirst { it.first == text }
+        if (i >= 0) unheard.removeAt(i)
     }
 
     /** "Stop" and a tap in the message box: speech ends at once, the mode stays on. */
     fun stop() {
         round++
         waiting.clear()
-        heldAnnouncements.clear()
+        unheard.clear()
         busy = false
         out = 0
         speaker?.stop()
@@ -221,7 +231,10 @@ class ReadAloud(
         scope.launch {
             try {
                 val pieces = speechChunks(text, sp.maxInput)
-                if (pieces.isEmpty()) return@launch
+                if (pieces.isEmpty()) {
+                    said(text)
+                    return@launch
+                }
                 val dutch = withContext(detectOn) { runCatching { detect.dutch(pieces.joinToString(" ")) }.getOrDefault(0f) }
                 if (r != round) return@launch
                 val voice = pickVoice(dutch, sp.has(Voice.Dutch))
@@ -229,12 +242,14 @@ class ReadAloud(
                     stop()
                     return@launch
                 }
+                var left = pieces.size
                 for (p in pieces) {
                     out++
                     val queued = sp.speak(p, voice) { completed ->
                         if (r == round) {
                             if (completed) {
                                 out--
+                                if (--left == 0) said(text)
                                 settle()
                             } else {
                                 voiceFailed()
@@ -258,7 +273,11 @@ class ReadAloud(
 
     /** A burst ends when nothing is queued, waiting or being detected: the focus goes back. */
     private fun settle() {
-        if (out == 0 && !busy && waiting.isEmpty()) speaker?.unfocus()
+        if (out == 0 && !busy && waiting.isEmpty()) {
+            speaker?.unfocus()
+            // All said: an announcement no answer matched is not kept for a later failure.
+            if (ready) unheard.clear()
+        }
         refresh()
     }
 

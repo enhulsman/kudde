@@ -68,9 +68,22 @@ private fun fit(part: String, max: Int): List<String> {
             listOf(sentence)
         } else {
             val spaces = sentence.filter(Char::isWhitespace).toSet().toCharArray()
-            sentence.split(*spaces).filter { it.isNotEmpty() }.flatMap { it.chunked(max) }
+            sentence.split(*spaces).filter { it.isNotEmpty() }.flatMap { cut(it, max) }
         }
     }
+}
+
+/** A word longer than [max] in pieces of at most [max], never between the two halves of a surrogate pair. */
+private fun cut(word: String, max: Int): List<String> {
+    val out = mutableListOf<String>()
+    var i = 0
+    while (i < word.length) {
+        var end = minOf(i + max, word.length)
+        if (end < word.length && end - i > 1 && Character.isHighSurrogate(word[end - 1])) end--
+        out += word.substring(i, end)
+        i = end
+    }
+    return out
 }
 
 /**

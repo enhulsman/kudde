@@ -29,3 +29,9 @@
 - Rust verification. `kudde-chat` passed 236 tests. Mobile passed 259 without VT and 322 with VT, including all read-aloud regressions. In each mobile run, 2 SSH unit tests and 25 password setup integration tests failed because the sandbox denies local IP sockets, and 1 existing live-desk test was ignored. Clippy with warnings denied and the formatting check passed.
 - The requested Gradle run was blocked before tests by the sandbox's socket restriction. The direct Android run reused cached test resources. The manifest regression checks the declared query. The phone check in 3.3 remains open.
 - Rerun outside the sandbox under the build lock (4 December): kudde-mobile 286 passed without VT and 349 with VT, 1 ignored each, no failures; Gradle `:app:testDebugUnitTest -Proborazzi.test.verify=true` 1,623 passed, no golden changed.
+
+## Fix round (Codex 277)
+
+- Red (4 December): 6 of 60 in `ReadAloudTest` and `SpeechTextTest` failed. 4 TalkBack cases (a running engine refuses a live answer; a synthesis error after an earlier answer was said; an answer held during a good start, then refused; answers the person stopped stay unannounced), 1 longer tilde fence with an inner shorter one, 1 hard split through a surrogate pair.
+- Green: Gradle `:app:testDebugUnitTest -Proborazzi.test.verify=true` 1,629 passed, no golden changed.
+- Not fixed, recorded as known limits in design.md Risks: an engine that dies after accepting an utterance (finding 2), a replaced log read at the old offset when `stat` fails or the file is cut and regrown (finding 1), and a log-backed image keyed without the log's generation (finding 5).

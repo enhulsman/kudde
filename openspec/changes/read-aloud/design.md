@@ -46,7 +46,10 @@ attributes; losing focus stops speech and keeps the mode on.
 ### D5. TalkBack
 
 While the mode is on, the chat does not hand new answers to TalkBack;
-TalkBack still reads whatever is focused.
+TalkBack still reads whatever is focused. Each such answer is kept until its
+speech finishes: when the engine refuses or fails before that and the mode
+turns off, the answers not yet said go to TalkBack once. Answers the person
+stopped (Stop, a tap in the message box, leaving the app) are not.
 
 ## Risks
 
@@ -59,5 +62,19 @@ TalkBack still reads whatever is focused.
   utterance; the phone check confirms it with an English answer queued
   behind a Dutch one. If it does not bind, the speaker waits for the
   previous utterance to finish before switching (`UtteranceProgressListener`).
+- Known limit: if the engine's process dies after accepting an utterance,
+  Android reports nothing, so the bar keeps "Reading aloud" until Stop or
+  the next answer (whose submission then fails and shows the note).
+  `TextToSpeech` has no public disconnect callback, and a timeout would
+  have to guess speech length.
+- Known limit: a log replaced at the same path is found by the file's
+  identity from `stat`. When `stat` fails for that read, or the same file
+  is cut and grows past the old offset between two polls, the bytes after
+  the old offset are taken as new, and their answers can be read aloud as
+  live. Both need a corrupted or rewritten log under an open chat.
+- Known limit: a log-backed image keeps its key from the log path, offset
+  and index, not the log's generation, so a log replaced in the same
+  session with another image at the same place can show the old image
+  until the chat is opened again.
 - Robolectric has no real speech engine: tests use a fake speaker; one
   phone check listens for real (Ezra's ears, as with TalkBack).
