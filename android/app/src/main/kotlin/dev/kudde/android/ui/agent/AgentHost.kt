@@ -45,7 +45,6 @@ import dev.kudde.android.ui.agents.AgentsHome
 import dev.kudde.android.ui.chat.ChatPolling
 import dev.kudde.android.ui.changes.ChangesRoute
 import dev.kudde.android.ui.chat.ChatRoute
-import dev.kudde.android.ui.chat.liveScreen
 import dev.kudde.android.ui.chat.rememberChatVisit
 import dev.kudde.android.ui.spaces.TabOverviewRoute
 import java.util.concurrent.Executor
@@ -247,11 +246,7 @@ internal fun AgentHost(
         }
         ChatPolling(
             chat, app,
-            screen = {
-                val shown = keeper.session
-                if (shown.showingWatchedFrame) emptyList()
-                else shown.grid.let { grid -> (0 until grid.rows).map(grid::rowText) }
-            },
+            terminal = { keeper.session },
         )
         val openChanges: () -> Unit = { navigate { keeper.stack.push(AgentScreen.Changes) } }
         val rename = remember(ports) { renameDialogState(ports) }
@@ -335,7 +330,7 @@ internal fun AgentHost(
                     onChanges = openChanges, onMute = onMute, map = ui.map, onMap = openOverview, hint = app.titleBarHint,
                     paneRename = ui.rename, rename = rename,
                     active = top == AgentScreen.Chat && home.openKey == key,
-                    screenLive = liveScreen(session.state?.phase),
+                    screenAttachment = session.liveAttachment,
                 ) {
                     navigate {
                         app.chatView.choose(chat = false)

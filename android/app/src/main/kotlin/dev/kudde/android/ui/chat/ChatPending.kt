@@ -63,8 +63,9 @@ data class Pending(
     val heldBack: Boolean = false,
     /** The screen showed the agent's input box free once the wait began: no dialog. */
     val freeSeen: Boolean = false,
-    /** The screen rows the wait decision last read (waiting-rows D1). */
-    val screen: List<String> = emptyList(),
+    /** The visible portion of the screen the wait decision last read (waiting-rows D1). */
+    val waitRows: List<WaitRow> = emptyList(),
+    val waitAttachment: Any? = null,
 ) {
     private val trimmed get() = text.trim()
     val slash: Boolean get() = text.trimStart().startsWith("/")
@@ -76,15 +77,28 @@ data class Pending(
     val plain: Boolean get() = slash.not() && command == null
 
     fun typed(now: Long, sure: Boolean = true) = copy(typedAt = now, sure = sure)
-    fun dismissWait() = copy(waitDismissed = true)
+    fun dismissWait() = copy(waitDismissed = true, waitRows = emptyList(), waitAttachment = null)
+
+    fun withoutWaitRows() =
+        if (waitAttachment == null && waitRows.isEmpty()) this else copy(waitRows = emptyList(), waitAttachment = null)
 
     /**
      * The terminal's screen [lines] read at [now]: once the wait has begun, a
      * free input box ends it. Earlier the box is empty for a moment before a
      * dialog opens, so a look then counts for nothing.
      */
-    fun boxSeen(agent: String, lines: List<String>, now: Long): Pending =
-        if (!waitOpen || now - sentAt < WAIT_MS) this else copy(boxChecked = true, freeSeen = boxFree(agent, lines), screen = lines)
+    fun boxSeen(
+        agent: String,
+        lines: List<String>,
+        now: Long,
+        attachment: Any = standaloneWaitScreen,
+        rows: () -> List<WaitRow> = { bottomRows(lines).map { WaitRow(it) } },
+    ): Pending {
+        if (!waitOpen || now - sentAt < WAIT_MS) return this
+        if (boxFree(agent, lines)) return withoutWaitRows().copy(boxChecked = true, freeSeen = true)
+        return copy(boxChecked = true, waitRows = rows(), waitAttachment = attachment)
+    }
+
     fun enteredAgain() = copy(enterPressed = true)
 
     /** The person's row for it: the same text, or images and no text for a photo sent alone. */
@@ -132,9 +146,6 @@ data class Pending(
     /** The waiting line shows: still waiting, and the screen showed no free box. */
     fun showsWait(now: Long): Boolean = waiting(now) && boxChecked
 
-    /** The terminal's bottom rows under the waiting line: from the rows the wait decision read. */
-    val waitRows: List<String> get() = bottomRows(screen)
-
     val waitingText: String
         get() = "Waiting for the terminal: ${trimmed.substringBefore(' ')} may have opened a dialog there."
 
@@ -144,6 +155,7 @@ data class Pending(
      * and idle are the same (neither works nor waits).
      */
     internal fun statusMoved(status: String, now: Long): Boolean {
+        if (status.isEmpty()) return false
         val typed = typedAt ?: return false
         fun calm(s: String) = if (s == "done") "idle" else s
         return now - typed >= SETTLE_MS && calm(status) != calm(statusAtSend)
@@ -193,6 +205,11 @@ fun followPending(pending: List<Pending>, rows: List<ChatRow>, status: String, n
     val taken = HashSet<Int>()
     val left = ArrayList<Pending>(pending.size)
     for (p in pending) {
+        // With no status, the screen cannot settle an open wait.
+        if (p.waitOpen && status.isEmpty()) {
+            left += p.withoutWaitRows()
+            continue
+        }
         val from = p.anchor?.let(index::get)
         val after = from?.plus(1) ?: 0
         val hit = (after until rows.size).firstOrNull { it !in taken && p.matches(rows[it]) }
@@ -208,12 +225,13 @@ fun followPending(pending: List<Pending>, rows: List<ChatRow>, status: String, n
         }
         val q = queued(p)
         val was = p.wasQueued || q
-        left += p.copy(
+        val followed = p.copy(
             queued = q,
             wasQueued = was,
             stoppedAt = if (!was || status == "working") null else p.stoppedAt ?: now,
             statusChanged = p.statusChanged || p.statusMoved(status, now),
         )
+        left += if (followed.waitOpen) followed else followed.withoutWaitRows()
     }
     return left
 }

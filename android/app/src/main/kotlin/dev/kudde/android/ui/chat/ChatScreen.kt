@@ -186,7 +186,7 @@ fun ChatScreen(
     /** The cancel button on the newest queued Claude Code bubble: takes every queued message back. */
     onTakeBack: () -> Unit = {},
     /** The terminal's screen copy is live: the waiting line's rows show only then (waiting-rows D3). */
-    screenLive: Boolean = true,
+    screenAttachment: Any? = standaloneWaitScreen,
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
@@ -217,7 +217,7 @@ fun ChatScreen(
                 when {
                     chatLooking(poll) -> Centered(LOOKING)
                     !found -> Centered(NO_CONVERSATION, onTerminal)
-                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal, files, verbTheme, ownWords, onTakeBack, screenLive)
+                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal, files, verbTheme, ownWords, onTakeBack, screenAttachment)
                 }
                 if (hint != null && map != null) {
                     dev.kudde.android.ui.hint.TitleBarHintCard(
@@ -396,7 +396,7 @@ private fun Messages(
     verbTheme: VerbTheme = VerbTheme.Default,
     ownWords: List<String> = emptyList(),
     onTakeBack: () -> Unit = {},
-    screenLive: Boolean = true,
+    screenAttachment: Any?,
 ) {
     // The list indexes these rows (kept places, following the bottom): the drawn ones, not the poll's.
     val rows = remember(poll.rows, poll.question) { shownRows(poll.rows, poll.question) }
@@ -476,7 +476,7 @@ private fun Messages(
                 PendingBubble(
                     p, now, onTerminal, onDismiss = { state.drop(p.id) }, onDismissWait = { state.update(p.id) { it.dismissWait() } },
                     dimmed = queued.any { it.id == p.id }, takeBack = back,
-                    rows = if (screenLive) p.waitRows else emptyList(), rowsMax = rowsMax,
+                    rows = if (screenAttachment != null && p.waitAttachment === screenAttachment) p.waitRows else emptyList(), rowsMax = rowsMax,
                 )
             }
             // For the whole turn, thinking or running a command alike, until the turn ends.
@@ -573,7 +573,7 @@ private fun PendingBubble(
     dimmed: Boolean = false,
     takeBack: TakeBack? = null,
     /** The terminal's bottom rows under the waiting line; empty while the screen copy is not live. */
-    rows: List<String> = emptyList(),
+    rows: List<WaitRow> = emptyList(),
     rowsMax: Dp = Dp.Infinity,
 ) {
     val c = KuddeTheme.colors

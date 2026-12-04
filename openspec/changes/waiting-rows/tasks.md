@@ -14,3 +14,17 @@
 - [x] 3.1 The panel under the waiting line, fed from the chat's screen text.
 - [x] 3.2 Disk guard, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`. (3 December: 1547 tests passed, goldens verified, debug APK built. No Rust change.)
 - [ ] 3.3 Phone check with a throwaway Claude Code session: `/model` from the chat.
+
+## Fix round (Codex 257)
+
+- Red before fixes: the locked Android route and screen tests ran directly via Kotlin/JUnit and Robolectric (20 tests, 7 failed). Gradle startup was blocked by the read-only wrapper lock, then by wildcard IP discovery with a writable Gradle home.
+  - 1: 2 failed. The route showed the old picker at Watching before the first frame; the corrected screen test also caught the old picker reappearing.
+  - 2: 2 failed. The route kept the earlier conversation's command; the separate `/clear` test kept its wait open instead of keeping only its bubble. The locked Rust bridge test also failed (1 of 1): the empty conversation lacked its ID.
+  - 3: 1 failed. The empty status removed the waiting line.
+  - 4: 1 failed. The right border was one cell to the left of the matching border.
+  - 5: Design limitation only. Poll timing is unchanged.
+  - 6: 1 failed. Changing a row above the displayed 16 replaced the pending state.
+- Rust: the conversation-ID regression passed with and without VT. The full suites had 252 passes without VT and 315 with VT, with the same two local socket test failures and one ignored test in each. Clippy with warnings denied and the format check passed.
+- The requested Gradle run with golden verification was blocked at startup by wildcard IP discovery.
+- Green via the locked Kotlin/JUnit and Robolectric run: 1,553 tests passed, including all 20 waiting-row tests. Roborazzi comparisons passed, including the six waiting-line and waiting-row images. No goldens were re-recorded.
+- Rerun outside the sandbox under the build lock (4 December): kudde-mobile 284 passed without VT and 347 with VT, 1 ignored each, no failures; Gradle `:app:testDebugUnitTest -Proborazzi.test.verify=true` 1,553 passed, no golden changed.

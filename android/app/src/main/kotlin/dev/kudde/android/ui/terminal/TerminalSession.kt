@@ -75,6 +75,14 @@ class TerminalSession(
     var showingWatchedFrame by mutableStateOf(false)
         private set
 
+    /** Changes at the end of an attachment, even if callbacks arrive between draws. */
+    var attachmentId = Any()
+        private set
+
+    /** The current attachment once its first live full frame has been applied. */
+    var liveAttachment by mutableStateOf<Any?>(null)
+        private set
+
     private var view: TerminalViewInterface? = null
     private var closed by mutableStateOf(false)
     private var followingChat by mutableStateOf(false)
@@ -89,12 +97,7 @@ class TerminalSession(
 
     val listener: TerminalListener = object : TerminalListener {
         override fun onFrame(frame: ByteArray) = main.execute { applyLive(frame) }
-        override fun onState(state: TermState) = main.execute {
-            if (!closed) {
-                this@TerminalSession.state = state
-                if (state.phase is TermPhase.Ended) markEnded()
-            }
-        }
+        override fun onState(state: TermState) = main.execute { applyState(state) }
         override fun onInterrupt(report: String) = main.execute { if (!closed) this@TerminalSession.report = report }
     }
 
@@ -130,21 +133,35 @@ class TerminalSession(
         }
     }
 
+    private fun applyState(next: TermState) {
+        if (closed) return
+        if (!liveScreen(next.phase)) {
+            if (liveScreen(state?.phase)) attachmentId = Any()
+            liveAttachment = null
+        }
+        state = next
+        if (next.phase is TermPhase.Ended) markEnded()
+    }
+
     private fun applyLive(frame: ByteArray) {
         if (closed) return
-        if (applyFrame(frame, requireComplete = showingWatchedFrame)) {
-            painted = true
-            showingWatchedFrame = false
+        val applied = applyFrame(frame, requireComplete = showingWatchedFrame) ?: return
+        painted = true
+        showingWatchedFrame = false
+        if (!grid.live) {
+            liveAttachment = null
+        } else if (applied.full && liveScreen(state?.phase)) {
+            liveAttachment = attachmentId
         }
     }
 
-    private fun applyFrame(frame: ByteArray, requireComplete: Boolean = false): Boolean {
-        val result = grid.apply(frame, requireComplete) as? FrameResult.Applied ?: return false
+    private fun applyFrame(frame: ByteArray, requireComplete: Boolean = false): FrameResult.Applied? {
+        val result = grid.apply(frame, requireComplete) as? FrameResult.Applied ?: return null
         if (result.full) damage.markAll() else damage.mark(result.rows)
         val now = GridShape(grid.cols, grid.rows, grid.live)
         if (now != shape) shape = now
         version++
-        return true
+        return result
     }
 
     /** The cached last screen, shown only while nothing live has been drawn; true when shown. */
@@ -155,12 +172,12 @@ class TerminalSession(
         if ((header.getInt(12) and TerminalGrid.RGB).toUInt() != theme.fg ||
             (header.getInt(16) and TerminalGrid.RGB).toUInt() != theme.bg
         ) return false
-        return applyFrame(frame)
+        return applyFrame(frame) != null
     }
 
     /** A complete observer image for this visit, replaced by the shown attach's first frame. */
     fun showWatched(frame: ByteArray) {
-        if (!closed && !painted && applyFrame(frame, requireComplete = true)) showingWatchedFrame = true
+        if (!closed && !painted && applyFrame(frame, requireComplete = true) != null) showingWatchedFrame = true
     }
 
     /** The person's input: ends a step's wait first ([onInputWithoutView]). */
@@ -250,6 +267,8 @@ class TerminalSession(
     fun close(): ByteArray? {
         if (closed) return null
         closed = true
+        attachmentId = Any()
+        liveAttachment = null
         view?.let {
             it.detach()
             (it as? AutoCloseable)?.close()
@@ -257,6 +276,12 @@ class TerminalSession(
         view = null
         return if (painted) grid.toFullFrameOrNull() else null
     }
+}
+
+/** An attached phase may precede the first frame. */
+internal fun liveScreen(phase: TermPhase?): Boolean = when (phase) {
+    TermPhase.Watching, TermPhase.Typing -> true
+    else -> false
 }
 
 /** What became of the compose text (design D5). */

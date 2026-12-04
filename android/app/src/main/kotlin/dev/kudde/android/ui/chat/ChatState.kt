@@ -35,8 +35,29 @@ fun refusalOf(r: ChatRefusal): Refusal = when (r) {
  * by key, so they follow a row as the log grows and is read back.
  */
 class ChatState {
+    private var lastPoll by mutableStateOf<ChatPoll?>(null)
+    private var conversation: Pair<String, String>? = null
+
     /** The last poll: drawn at once when the chat comes back (design D12). */
-    var poll by mutableStateOf<ChatPoll?>(null)
+    var poll: ChatPoll?
+        get() = lastPoll
+        set(value) {
+            val next = value?.conversationId?.let { value.agent to it }
+            if (next != null) {
+                if (conversation != null && conversation != next) {
+                    // The chat-view spec keeps the /clear bubble in the new conversation.
+                    pending = pending.mapNotNull { message ->
+                        when {
+                            !message.slash -> message
+                            message.text.trim() == "/clear" -> message.dismissWait()
+                            else -> null
+                        }
+                    }
+                }
+                conversation = next
+            }
+            lastPoll = value
+        }
     var draft by mutableStateOf("")
     var attached by mutableStateOf<List<Attachment>>(emptyList())
     private var pendingNow by mutableStateOf<List<Pending>>(emptyList())
@@ -187,8 +208,15 @@ class ChatState {
     }
 
     /** The terminal's screen read at [now]: a slash command's wait ends at a free input box. */
-    fun sawScreen(agent: String, lines: List<String>, now: Long) {
-        val seen = pending.map { it.boxSeen(agent, lines, now) }
+    fun sawScreen(
+        agent: String,
+        lines: List<String>,
+        now: Long,
+        attachment: Any = standaloneWaitScreen,
+        rows: () -> List<WaitRow> = { bottomRows(lines).map { WaitRow(it) } },
+    ) {
+        val visible by lazy(rows)
+        val seen = pending.map { it.boxSeen(agent, lines, now, attachment) { visible } }
         if (seen != pending) pending = seen
     }
 

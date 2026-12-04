@@ -27,6 +27,11 @@ When the session reports the screen is not live (disconnected or
 reconnecting), the panel is hidden rather than showing a stale copy that
 looks current.
 
+## Known limit
+
+A screen-only change at the desk reaches the panel on the next chat poll.
+While the chat is idle, that can take about 5 seconds.
+
 ## Risks
 
 - Claude Code dialogs that mark the choice only by highlight (no pointer)

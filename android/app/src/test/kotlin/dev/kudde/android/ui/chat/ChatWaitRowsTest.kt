@@ -27,6 +27,7 @@ import dev.kudde.android.testing.texts
 import dev.kudde.android.ui.agents.ProgramIcon
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalHeader
+import dev.kudde.android.ui.terminal.liveScreen
 import dev.kudde.android.ui.theme.KuddeTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -77,21 +78,32 @@ class ChatWaitRowsTest {
         val p = pendingFor(1, "/model", 0, emptyList(), "idle", now = 0).typed(0)
         val dialog = p.boxSeen("claude", claudePicker, now = 3_200)
         assertTrue("the decision this read keeps the line", dialog.showsWait(now = 3_200))
-        assertEquals(bottomRows(claudePicker), dialog.waitRows)
+        assertEquals(bottomRows(claudePicker), dialog.waitRows.map(WaitRow::text))
         // A look before the three seconds counts for nothing: no rows from it either.
         val early = p.boxSeen("claude", claudePicker, now = 1_500)
-        assertEquals(emptyList<String>(), early.waitRows)
+        assertEquals(emptyList<String>(), early.waitRows.map(WaitRow::text))
         // The next look is the one the rows follow.
         val moved = dialog.boxSeen("claude", claudeMoved, now = 4_000)
         assertTrue(moved.showsWait(now = 4_000))
-        assertEquals(bottomRows(claudeMoved), moved.waitRows)
+        assertEquals(bottomRows(claudeMoved), moved.waitRows.map(WaitRow::text))
         // Through the chat's state, as the poll feeds it.
         val s = ChatState().apply {
             val sent = sent("/model", 0, emptyList(), "idle", 0)
             update(sent.id) { it.typed(0) }
             sawScreen("codex", codexPicker, 3_500)
         }
-        assertEquals(bottomRows(codexPicker), s.pending.single().waitRows)
+        assertEquals(bottomRows(codexPicker), s.pending.single().waitRows.map(WaitRow::text))
+    }
+
+    @Test
+    fun changesAboveTheDisplayedRowsDoNotReplacePendingState() {
+        val screen = (1..25).map { "row $it" } + listOf("", " ")
+        val state = sent(screen = screen)
+        val before = state.pending
+        assertEquals(screen.subList(9, 25), before.single().waitRows.map(WaitRow::text))
+
+        state.sawScreen("claude", listOf("changed above the panel") + screen.drop(1), now + 500)
+        assertSame("only the displayed rows are held and compared", before, state.pending)
     }
 
     @Test
@@ -121,7 +133,7 @@ class ChatWaitRowsTest {
     )
 
     private var controller: ActivityController<ComponentActivity>? = null
-    private var live by mutableStateOf(true)
+    private var screenAttachment by mutableStateOf<Any?>(standaloneWaitScreen)
     private var sends = 0
     private var terminals = 0
 
@@ -150,7 +162,7 @@ class ChatWaitRowsTest {
                     ChatScreen(
                         header, actions, poll(agent), state, noImages, { now },
                         onTerminal = { terminals++ }, onPick = {}, onSend = { sends++ }, animate = false,
-                        screenLive = live,
+                        screenAttachment = screenAttachment,
                     )
                 }
             }
@@ -230,14 +242,21 @@ class ChatWaitRowsTest {
 
     @Test
     fun theRowsHideWhileTheScreenIsNotLive() {
-        live = false
-        show(sent(screen = claudePicker))
+        val s = show(sent(screen = claudePicker))
+        assertTrue(showsRows(claudePicker))
+        screenAttachment = null
+        idle()
         assertTrue("the line stays", waitText in allTexts())
         assertNotNull("with its button to the terminal", semanticsNodes().firstOrNull { "Show the terminal" in it.texts() })
         assertTrue("no stale copy", showsNoRowOf(claudePicker))
-        live = true
+        val reattached = Any()
+        screenAttachment = reattached
         idle()
-        assertTrue("live again: the rows are back", showsRows(claudePicker))
+        assertTrue("live again without a new decision: still no stale copy", showsNoRowOf(claudePicker))
+        s.sawScreen("claude", claudeMoved, now + 500, reattached)
+        idle()
+        assertTrue("the next decision shows only the new rows", showsRows(claudeMoved))
+        assertFalse(" ❯ 2. Steady                  Everyday work ✔" in allTexts())
     }
 
     @Test

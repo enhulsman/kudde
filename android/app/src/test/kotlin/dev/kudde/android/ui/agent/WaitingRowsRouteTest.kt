@@ -28,14 +28,18 @@ import dev.kudde.android.testing.texts
 import dev.kudde.android.ui.agents.AgentsHome
 import dev.kudde.android.ui.agents.AgentsRoute
 import dev.kudde.android.ui.chat.ChatWaitRowsTest
+import dev.kudde.android.ui.chat.WaitRow
 import dev.kudde.android.ui.chat.bottomRows
 import dev.kudde.android.ui.flows.MachineFlows
+import dev.kudde.android.ui.terminal.FCell
+import dev.kudde.android.ui.terminal.TerminalGrid
 import dev.kudde.android.ui.terminal.TerminalMetrics
 import dev.kudde.android.ui.terminal.cellsOf
 import dev.kudde.android.ui.terminal.frameOf
 import dev.kudde.android.ui.theme.KuddeTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -59,6 +63,7 @@ class WaitingRowsRouteTest {
     private var controller: ActivityController<AgentRouteTestActivity>? = null
     private val activity get() = controller!!.get()
     private val state get() = rig.app.chatStates.open(rig.key)
+    private val chat get() = rig.ports.chat(rig.key)
     private val opened get() = rig.ports.opens.single()
     private var routeCallbacks: Application.ActivityLifecycleCallbacks? = null
 
@@ -144,23 +149,29 @@ class WaitingRowsRouteTest {
     private fun shown(screen: List<String>) = bottomRows(screen).filter { it.isNotBlank() }
     private val waitText = "Waiting for the terminal: /model may have opened a dialog there."
 
-    @Test
-    fun theRowsAreTheTerminalsScreenAndFollowIt() {
-        showChat()
+    private fun sendWaitingCommand(command: String = "/model") {
         paint(ChatWaitRowsTest.claudeIdle)
         val field = semanticsNodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
-        assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("/model")))
+        assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(command)))
         rig.frames()
         assertTrue(nodeSaying("Send")!!.click())
         rig.frames()
         paint(ChatWaitRowsTest.claudePicker)
         rig.advance(3_200)
         rig.await("the waiting line shows with the picker's rows") {
-            waitText in allTexts() && shown(ChatWaitRowsTest.claudePicker).all { it in allTexts() }
+            state.pending.singleOrNull()?.showsWait(SystemClock.uptimeMillis()) == true &&
+                shown(ChatWaitRowsTest.claudePicker).all { it in allTexts() }
         }
+    }
+
+    @Test
+    fun theRowsAreTheTerminalsScreenAndFollowIt() {
+        showChat()
+        sendWaitingCommand()
+        assertTrue(waitText in allTexts())
         // The rows drawn are the ones the wait decision read: the session's own screen.
         val screen = ChatWaitRowsTest.claudePicker + List(DESK_ROWS - ChatWaitRowsTest.claudePicker.size) { "" }
-        assertEquals(bottomRows(screen), state.pending.single().waitRows)
+        assertEquals(bottomRows(screen), state.pending.single().waitRows.map(WaitRow::text))
 
         // A tap on a row reaches neither the terminal nor the chat's send.
         val calls = opened.view.calls.toList()
@@ -193,6 +204,109 @@ class WaitingRowsRouteTest {
         rig.await("the line and its rows go") {
             waitText !in allTexts() && shown(ChatWaitRowsTest.claudeMoved).none { it in allTexts() }
         }
+    }
+
+    private fun phase(phase: TermPhase) {
+        opened.listener.onState(TermState(phase, DESK_COLS.toUShort(), DESK_ROWS.toUShort()))
+        rig.frames()
+    }
+
+    @Test
+    fun reconnectNeedsAFreshFrameAndANewWaitDecision() {
+        showChat()
+        sendWaitingCommand()
+        chat.autoPoll = false
+        rig.await("the chat poll is paused") { chat.pollPaused }
+
+        phase(TermPhase.Waiting)
+        assertTrue(waitText in allTexts())
+        assertTrue(shown(ChatWaitRowsTest.claudePicker).none { it in allTexts() })
+        phase(TermPhase.Attaching)
+        phase(TermPhase.Watching)
+        assertTrue("Watching before the first frame must never reveal the previous picker",
+            shown(ChatWaitRowsTest.claudePicker).none { it in allTexts() })
+
+        paint(ChatWaitRowsTest.claudeMoved)
+        assertTrue("the first frame alone must not reveal either picker",
+            (shown(ChatWaitRowsTest.claudePicker) + shown(ChatWaitRowsTest.claudeMoved)).none { it in allTexts() })
+        chat.autoPoll = true
+        rig.await("a new decision shows the fresh picker") {
+            " ❯ 3. Quick                   Short answers" in allTexts()
+        }
+        assertFalse(" ❯ 2. Steady                  Everyday work ✔" in allTexts())
+    }
+
+    @Test
+    fun aDifferentConversationInTheSameTerminalDropsTheOldCommand() {
+        showChat()
+        chat.current = chat.current.copy(conversationId = "session-a")
+        rig.await("conversation A") { state.poll?.conversationId == "session-a" }
+        sendWaitingCommand()
+
+        val pickerB = listOf("Choose a model for the second session", "❯ Quick")
+        chat.current = chat.current.copy(conversationId = "session-b")
+        paint(pickerB)
+        rig.await("conversation B") { state.poll?.conversationId == "session-b" }
+        val texts = allTexts()
+        assertTrue("conversation A's pending command is gone", state.pending.isEmpty())
+        assertFalse(waitText in texts)
+        assertTrue(pickerB.none { it in texts })
+    }
+
+    @Test
+    fun clearKeepsItsBubbleWithoutAnOldConversationWait() {
+        showChat()
+        chat.current = chat.current.copy(conversationId = "session-a")
+        rig.await("conversation A") { state.poll?.conversationId == "session-a" }
+        sendWaitingCommand("/clear")
+
+        chat.current = chat.current.copy(conversationId = "session-b")
+        rig.await("conversation B") { state.poll?.conversationId == "session-b" }
+        val pending = state.pending.single()
+        assertEquals("/clear", pending.text)
+        assertFalse("the command's wait ended when the conversation changed", pending.waitOpen)
+        assertTrue(shown(ChatWaitRowsTest.claudePicker).none { it in allTexts() })
+    }
+
+    @Test
+    fun anEmptyDisconnectedStatusKeepsTheWaitUntilTheFirstStatusBack() {
+        showChat()
+        sendWaitingCommand()
+
+        phase(TermPhase.Waiting)
+        chat.current = chat.current.copy(status = "", canSend = false)
+        rig.await("the disconnected chat poll") { state.poll?.status == "" }
+        val texts = allTexts()
+        assertTrue("the wait stays after a poll without a status", waitText in texts)
+        assertTrue("Dismiss" in texts)
+        assertTrue("Show the terminal" in texts)
+        assertTrue(shown(ChatWaitRowsTest.claudePicker).none { it in texts })
+
+        phase(TermPhase.Attaching)
+        paint(ChatWaitRowsTest.claudeIdle)
+        assertTrue("even a fresh frame needs a new status", waitText in allTexts())
+        chat.current = chat.current.copy(status = "idle", canSend = true)
+        rig.await("the first status back sees a free prompt") { waitText !in allTexts() }
+    }
+
+    @Test
+    fun aWideGlyphKeepsTheRightBorderInItsDeskColumn() {
+        showChat()
+        sendWaitingCommand()
+
+        val ascii = "│Aa│"
+        val wide = "│｛│"
+        opened.listener.onFrame(frameOf(DESK_COLS, DESK_ROWS, mapOf(
+            0 to cellsOf(ascii),
+            1 to listOf(FCell("│"), FCell("｛", width = TerminalGrid.WIDTH_WIDE),
+                FCell(width = TerminalGrid.WIDTH_SPACER), FCell("│")),
+        )))
+        rig.await("both border rows") { allTexts().containsAll(listOf(ascii, wide)) }
+        val nodes = semanticsNodes()
+        val asciiNode = nodes.single { ascii in it.texts() }
+        val wideNode = nodes.single { wide in it.texts() }
+        assertEquals("the row starts share a column", asciiNode.positionInRoot.x, wideNode.positionInRoot.x, 0.5f)
+        assertEquals("the right borders share a column", asciiNode.size.width.toFloat(), wideNode.size.width.toFloat(), 1f)
     }
 
     private companion object {

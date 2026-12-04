@@ -349,7 +349,13 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     override fun poll(event: Boolean): ChatPoll = io.call { current }
     override fun watch(event: Boolean): ChatPoll = io.call { current }
     override fun older(): ChatPoll = io.call { current }
-    override fun waitChange(timeoutMs: UInt): Boolean = io.waitForEvent(signal)
+    @Volatile var autoPoll = true
+    @Volatile var pollPaused = false
+        private set
+    override fun waitChange(timeoutMs: UInt): Boolean = io.waitForEvent(signal) {
+        pollPaused = !autoPoll
+        pollPaused
+    }.also { pollPaused = false }
     override fun leave() = io.call { signal.release() }
     override fun image(key: String): ByteArray? = null
     override fun sentFile(dir: String, file: ChatSentFile, progress: SentFileProgress?): ChatFileFetch = ChatFileFetch.Failed
@@ -419,8 +425,13 @@ class AgentIoTracker {
         }
     }
 
-    fun waitForEvent(signal: Semaphore): Boolean = call {
-        if (stopped) false else signal.tryAcquire(50, TimeUnit.MILLISECONDS)
+    fun waitForEvent(signal: Semaphore, retry: () -> Boolean = { false }): Boolean = call {
+        var signalled = false
+        while (!stopped) {
+            signalled = signal.tryAcquire(50, TimeUnit.MILLISECONDS)
+            if (signalled || !retry()) break
+        }
+        signalled
     }
 
     fun stop() {
