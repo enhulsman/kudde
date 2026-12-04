@@ -22,8 +22,13 @@ sealed interface MdBlock {
 
 private val TABLE_RULE = Regex("^\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)*\\|?$")
 
-private fun cells(line: String): List<String> =
-    line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
+private val CELL_BOUNDARY = Regex("""(?<!\\)\|""")
+
+private fun cells(line: String): List<String> {
+    val cells = line.trim().removePrefix("|").split(CELL_BOUNDARY)
+    val contents = if (cells.size > 1 && cells.last().isEmpty()) cells.dropLast(1) else cells
+    return contents.map { it.trim().replace("\\|", "|") }
+}
 
 fun markdownBlocks(src: String): List<MdBlock> {
     val out = mutableListOf<MdBlock>()
@@ -39,11 +44,12 @@ fun markdownBlocks(src: String): List<MdBlock> {
         val trimmed = line.trimStart()
         val depth = (line.length - trimmed.length) / 2
         when {
-            trimmed.startsWith("```") -> {
+            trimmed.startsWith("```") || trimmed.startsWith("~~~") -> {
+                val fence = trimmed.take(3)
                 flush()
                 val code = StringBuilder()
                 i++
-                while (i < lines.size && !lines[i].trimStart().startsWith("```")) {
+                while (i < lines.size && !lines[i].trimStart().startsWith(fence)) {
                     code.appendLine(lines[i]); i++
                 }
                 out += MdBlock.Code(code.toString().trimEnd())

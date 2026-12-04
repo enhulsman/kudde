@@ -318,8 +318,9 @@ class ReadAloudTest {
         var late: (() -> Unit)? = null
         val speaker = object : Speaker by FakeSpeaker() {
             var n = 0
-            override fun speak(text: String, voice: Voice, done: () -> Unit) {
-                if (n++ == 0) late = done
+            override fun speak(text: String, voice: Voice, done: (Boolean) -> Unit): Boolean {
+                if (n++ == 0) late = { done(true) }
+                return true
             }
         }
         val rig = Rig(speaker = null)

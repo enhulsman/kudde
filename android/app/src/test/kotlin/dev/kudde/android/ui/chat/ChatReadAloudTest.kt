@@ -21,6 +21,10 @@ import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import uniffi.kudde_mobile.ChatAsk
+import uniffi.kudde_mobile.ChatFound
+import uniffi.kudde_mobile.ChatOption
+import uniffi.kudde_mobile.ChatQuestion
 import uniffi.kudde_mobile.ChatRow
 
 // read-aloud task 2.2 through the real route with a fake speaker: chat-view
@@ -208,6 +212,133 @@ class ChatReadAloudTest {
         assertEquals(ToggleableState.Off, host.checked())
         assertTrue(host.speaker().shutDown)
         assertEquals(emptyList<String>(), host.said())
+    }
+
+    @Test
+    fun aSecondTextBlockUnderTheSameAssistantMessageIdIsReadOnce() = AgentRouteScenario().use { host ->
+        host.open()
+        host.turnOn()
+        val first = row("message:1", "First block.")
+        host.arrive(first)
+        host.awaitSaid(first.text)
+        val extended = first.copy(text = "First block.\n\nSecond block.")
+        host.chat().publish(host.chat().current.copy(rows = listOf(extended)))
+        host.rig.await("the second text block is polled") { host.state.poll?.rows == listOf(extended) }
+        host.arrive(row("message:2", "Next answer."))
+        host.awaitSaid("Next answer.")
+        assertEquals(listOf("First block.", "Second block.", "Next answer."), host.said())
+    }
+
+    @Test
+    fun theFirstTranscriptAfterAnUnansweredPollIsHistory() = AgentRouteScenario().use { host ->
+        host.chat().current = host.chat().current.copy(
+            found = ChatFound.MISSED, answered = false, agent = "", generation = null, refreshed = false,
+        )
+        host.open()
+        assertNotNull(nodeSaying(LOOKING))
+        host.turnOn()
+        val initial = listOf(row("1:0:0", "Existing answer."))
+        host.chat().publish(host.chat().current.copy(
+            found = ChatFound.FOUND, answered = true, agent = "claude", rows = initial, generation = 1uL, refreshed = true,
+        ))
+        host.rig.await("the initial transcript is drawn") { host.state.poll?.rows == initial }
+        host.arrive(row("1:100:0", "Live answer."))
+        host.awaitSaid("Live answer.")
+        assertEquals(listOf("Live answer."), host.said())
+    }
+
+    @Test
+    fun aReplacementTranscriptIsHistoryEvenWithPriorSpeechInTheQueue() = AgentRouteScenario().use { host ->
+        host.open(row("1:0:0", "Original answer."))
+        host.turnOn()
+        host.awaitSaid("Original answer.")
+        val replacement = listOf(row("2:0:0", "Replacement history."))
+        host.chat().publish(host.chat().current.copy(rows = replacement, generation = 2uL))
+        host.rig.await("the replacement transcript is drawn") { host.state.poll?.rows == replacement }
+        host.arrive(row("2:100:0", "Live answer."))
+        host.awaitSaid("Live answer.")
+        assertEquals(listOf("Original answer.", "Live answer."), host.said())
+        assertEquals(listOf("Live answer."), host.speaker().queued.map { it.text })
+    }
+
+    @Test
+    fun stoppingTheActivityDropsSpeechAndTheFirstPollBackIsHistory() = AgentRouteScenario().use { host ->
+        host.open(row("1", "Reading now."))
+        host.turnOn()
+        host.awaitSaid("Reading now.")
+        host.arrive(row("2", "Queued now."))
+        host.awaitSaid("Queued now.")
+
+        val controller = host.controller!!
+        controller.pause().stop()
+        host.rig.frames()
+        val queuedAtStop = host.speaker().queued.toList()
+        val focusedAtStop = host.speaker().focused
+        val missed = row("3", "Arrived while stopped.")
+        host.chat().answer(missed)
+        controller.restart().start().resume().visible()
+        host.rig.await("the first poll back is drawn") { missed in host.state.poll?.rows.orEmpty() }
+        assertEquals(ToggleableState.On, host.checked())
+        host.arrive(row("4", "Arrived while visible."))
+        host.awaitSaid("Arrived while visible.")
+        assertEquals(listOf("Reading now.", "Queued now.", "Arrived while visible."), host.said())
+        assertTrue("the queue was empty at ON_STOP", queuedAtStop.isEmpty())
+        assertFalse("audio focus was released at ON_STOP", focusedAtStop)
+    }
+
+    @Test
+    fun aLiveAnswerHeldDuringAFailedStartGoesToTalkBackOnce() = AgentRouteScenario().use { host ->
+        val manager = host.rig.app.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val reader = shadowOf(manager)
+        reader.setEnabled(true)
+        reader.setTouchExplorationEnabled(true)
+        fun heard(text: String) = reader.sentAccessibilityEvents.count { event ->
+            event.eventType == AccessibilityEvent.TYPE_ANNOUNCEMENT && event.text.any { it.toString() == text }
+        }
+
+        host.rig.ports.speakerEnglish = false
+        host.rig.ports.speakerStartsImmediately = false
+        host.open(row("1", "History."))
+        host.turnOn()
+        val answer = row("2", "Arrived during startup.")
+        host.arrive(answer)
+        host.rig.frames(12)
+        assertEquals(0, heard(answer.text))
+        assertTrue(host.said().isEmpty())
+
+        host.speaker().comeUp()
+        host.rig.await("the failed start's note is drawn") { nodeSaying(NO_VOICE) != null }
+        assertEquals(1, heard(answer.text))
+        assertEquals(0, heard("History."))
+        assertTrue(host.said().isEmpty())
+    }
+
+    @Test
+    fun theNoVoiceNoteKeepsTheSendRefusalAndItsAction() = AgentRouteScenario().use { host ->
+        host.rig.ports.speakerEnglish = false
+        host.open()
+        val refusal = Refusal("The agent is waiting for you in the terminal", terminal = true)
+        host.state.refusal = refusal
+        host.rig.frames()
+        assertNotNull(nodeSaying(SHOW_TERMINAL))
+        host.turnOn()
+        assertNotNull(nodeSaying(NO_VOICE))
+        assertEquals(refusal, host.state.refusal)
+        assertNotNull(nodeSaying(refusal.text))
+        assertNotNull(nodeSaying(SHOW_TERMINAL))
+    }
+
+    @Test
+    fun theNoVoiceNoteIsVisibleWithAQuestionCard() = AgentRouteScenario().use { host ->
+        host.rig.ports.speakerEnglish = false
+        val ask = ChatAsk("Which checks?", "Checks", false, true, listOf(ChatOption("Unit", "", null)))
+        val question = ChatQuestion("checks", true, listOf(ask), emptyList(), 0u, false)
+        host.chat().current = host.chat().current.copy(question = question)
+        host.open()
+        assertNotNull(nodeSaying(ask.text))
+        host.turnOn()
+        assertNotNull(nodeSaying(NO_VOICE))
+        assertNotNull(nodeSaying(ask.text))
     }
 
     @Test

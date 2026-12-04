@@ -35,7 +35,7 @@ class TtsSpeaker(context: Context) : Speaker {
     private val app = context.applicationContext ?: context
     private val main = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
-    private val done = HashMap<String, () -> Unit>()
+    private val done = HashMap<String, (Boolean) -> Unit>()
     private var ids = 0L
     private val audio = app.getSystemService(AudioManager::class.java)
     private var focused: AudioFocusRequest? = null
@@ -55,17 +55,17 @@ class TtsSpeaker(context: Context) : Speaker {
         engine.setAudioAttributes(attributes)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String) = Unit
-            override fun onDone(utteranceId: String) = finished(utteranceId)
+            override fun onDone(utteranceId: String) = finished(utteranceId, completed = true)
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String) = finished(utteranceId)
-            override fun onError(utteranceId: String, errorCode: Int) = finished(utteranceId)
-            override fun onStop(utteranceId: String, interrupted: Boolean) = finished(utteranceId)
+            override fun onError(utteranceId: String) = finished(utteranceId, completed = false)
+            override fun onError(utteranceId: String, errorCode: Int) = finished(utteranceId, completed = false)
+            override fun onStop(utteranceId: String, interrupted: Boolean) = finished(utteranceId, completed = false)
         })
         tts = engine
     }
 
-    private fun finished(id: String) {
-        main.post { done.remove(id)?.invoke() }
+    private fun finished(id: String, completed: Boolean) {
+        main.post { done.remove(id)?.invoke(completed) }
     }
 
     override fun has(voice: Voice): Boolean =
@@ -73,19 +73,14 @@ class TtsSpeaker(context: Context) : Speaker {
 
     override val maxInput: Int get() = TextToSpeech.getMaxSpeechInputLength()
 
-    override fun speak(text: String, voice: Voice, done: () -> Unit) {
-        val engine = tts
-        if (engine == null) {
-            main.post(done)
-            return
-        }
+    override fun speak(text: String, voice: Voice, done: (Boolean) -> Unit): Boolean {
+        val engine = tts ?: return false
+        if (engine.setLanguage(voice.locale()) < TextToSpeech.LANG_AVAILABLE) return false
         val id = "read-${ids++}"
         this.done[id] = done
-        engine.setLanguage(voice.locale())
-        if (engine.speak(text, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) {
-            this.done.remove(id)
-            main.post(done)
-        }
+        if (engine.speak(text, TextToSpeech.QUEUE_ADD, null, id) == TextToSpeech.SUCCESS) return true
+        this.done.remove(id)
+        return false
     }
 
     override fun stop() {
@@ -93,26 +88,29 @@ class TtsSpeaker(context: Context) : Speaker {
         tts?.stop()
     }
 
-    override fun focus(lost: () -> Unit) {
-        if (focused != null) return
-        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+    override fun focus(lost: () -> Unit): Boolean {
+        if (focused != null) return true
+        lateinit var request: AudioFocusRequest
+        request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
             .setAudioAttributes(attributes)
             .setOnAudioFocusChangeListener({ change ->
-                // A duck request lowers us and is no loss; a call or another player taking over is.
-                if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) lost()
+                if (focused === request &&
+                    (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+                ) lost()
             }, main)
             .build()
-        focused = request
-        // Refused (a call is going): as if lost at once.
-        if (audio?.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_FAILED) {
-            focused = null
-            main.post(lost)
+        if (audio?.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            audio?.abandonAudioFocusRequest(request)
+            return false
         }
+        focused = request
+        return true
     }
 
     override fun unfocus() {
-        focused?.let { audio?.abandonAudioFocusRequest(it) }
+        val request = focused ?: return
         focused = null
+        audio?.abandonAudioFocusRequest(request)
     }
 
     override fun shutdown() {

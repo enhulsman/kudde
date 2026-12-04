@@ -15,7 +15,7 @@ class FakeSpeaker(
 
     /** Every utterance handed over, in order. */
     val said = mutableListOf<Said>()
-    private val queue = ArrayDeque<Pair<Said, () -> Unit>>()
+    private val queue = ArrayDeque<Pair<Said, (Boolean) -> Unit>>()
     var stops = 0
         private set
     var shutDown = false
@@ -44,15 +44,16 @@ class FakeSpeaker(
         Voice.Dutch -> dutch
     }
 
-    override fun speak(text: String, voice: Voice, done: () -> Unit) {
+    override fun speak(text: String, voice: Voice, done: (Boolean) -> Unit): Boolean {
         val s = Said(text, voice)
         said += s
         queue += s to done
+        return true
     }
 
     /** The engine finishes the oldest utterance. */
     fun finish() {
-        queue.removeFirstOrNull()?.second?.invoke()
+        queue.removeFirstOrNull()?.second?.invoke(true)
     }
 
     fun finishAll() {
@@ -64,10 +65,11 @@ class FakeSpeaker(
         queue.clear()
     }
 
-    override fun focus(lost: () -> Unit) {
+    override fun focus(lost: () -> Unit): Boolean {
         focused = true
         focusRequests++
         this.lost = lost
+        return true
     }
 
     /** Another app takes the audio focus (a call). */

@@ -3,9 +3,12 @@ package dev.kudde.android.ui.chat
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.os.Bundle
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import dev.kudde.android.testing.KuddeTestRunner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -16,7 +19,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowTextToSpeech
+import uniffi.kudde_mobile.ChatRow
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 import java.util.Locale
 
 // read-aloud tasks 2.1a and 2.2 on Android's side: the engine's readiness
@@ -99,6 +109,119 @@ class TtsSpeakerTest {
         assertEquals(listOf("Klaar.", "Done."), shadow.spokenTextList)
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("each utterance reports done on the main thread", 2, done)
+    }
+
+    @Test
+    fun theManifestDeclaresVisibilityForSpeechEngines() {
+        val document = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(File("src/main/AndroidManifest.xml"))
+        val queries = document.getElementsByTagName("queries")
+        val android = "http://schemas.android.com/apk/res/android"
+        val actions = (0 until queries.length).flatMap { index ->
+            val entries = (queries.item(index) as org.w3c.dom.Element).getElementsByTagName("action")
+            (0 until entries.length).map {
+                (entries.item(it) as org.w3c.dom.Element).getAttributeNS(android, "name")
+            }
+        }
+        assertTrue(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE in actions)
+    }
+
+    private fun answer(key: String) = ChatRow(key, "said", "Answer $key.", "", emptyList(), emptyList())
+
+    private fun turnOn(noVoice: () -> Unit): ReadAloud {
+        ShadowTextToSpeech.addLanguageAvailability(Locale.US)
+        val mode = ReadAloud(
+            { TtsSpeaker(context) }, { Languages { 0f } }, noVoice,
+            CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined,
+        )
+        mode.turnOn(emptyList())
+        val tts = ShadowTextToSpeech.getLastTextToSpeechInstance()
+        shadowOf(tts).onInitListener.onInit(TextToSpeech.SUCCESS)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(mode.on)
+        return mode
+    }
+
+    private fun ReadAloud.arrive() {
+        val rows = listOf(answer("one"))
+        val live = LiveRows().apply { saw(rows, 1, live = true) }
+        next(rows, live)
+    }
+
+    @Test
+    @Config(shadows = [VoiceAtSubmission::class])
+    fun theLanguageIsSetBeforeEachSubmission() {
+        val (speaker, _) = started(TextToSpeech.SUCCESS, Locale.US, Locale.forLanguageTag("nl-NL"))
+        val shadow = Shadow.extract<VoiceAtSubmission>(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        speaker.speak("Klaar.", Voice.Dutch) {}
+        speaker.speak("Done.", Voice.English) {}
+        assertEquals(listOf("nl", "en"), shadow.languagesAtSpeak)
+    }
+
+    @Test
+    @Config(shadows = [VoiceAtSubmission::class])
+    fun aVoiceThatFailsToLoadIsNeverSubmittedWithThePreviousVoice() {
+        var noVoice = 0
+        val mode = turnOn { noVoice++ }
+        val engine = ShadowTextToSpeech.getLastTextToSpeechInstance()
+        ShadowTextToSpeech.addLanguageAvailability(Locale.forLanguageTag("nl-NL"))
+        engine.language = Locale.forLanguageTag("nl-NL")
+        val shadow = Shadow.extract<VoiceAtSubmission>(engine)
+        shadow.failEnglish = true
+        mode.arrive()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(shadow.languagesAtSpeak.isEmpty())
+        assertFalse(mode.on)
+        assertEquals(1, noVoice)
+    }
+
+    @Test
+    @Config(shadows = [VoiceAtSubmission::class])
+    fun aSynthesisErrorTakesTheNoVoicePath() {
+        var noVoice = 0
+        val mode = turnOn { noVoice++ }
+        val shadow = Shadow.extract<VoiceAtSubmission>(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        shadow.holdSynthesis = true
+        mode.arrive()
+        assertTrue(mode.speaking)
+        shadow.utteranceProgressListener.onError(shadow.lastId, TextToSpeech.ERROR_SYNTHESIS)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(mode.on)
+        assertFalse(mode.speaking)
+        assertEquals(1, noVoice)
+    }
+
+    @Test
+    fun refusedFocusAbandonsItsRequestAndNeverSubmitsSpeech() {
+        val mode = turnOn { throw AssertionError("an audio focus refusal is not a voice failure") }
+        val audio = shadowOf(context.getSystemService(AudioManager::class.java))
+        audio.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        mode.arrive()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).spokenTextList.isEmpty())
+        assertNotNull(audio.lastAudioFocusRequest.audioFocusRequest)
+        assertSame(audio.lastAudioFocusRequest.audioFocusRequest, audio.lastAbandonedAudioFocusRequest)
+        assertTrue(mode.on)
+        assertFalse(mode.speaking)
+    }
+
+    @Implements(TextToSpeech::class)
+    class VoiceAtSubmission : ShadowTextToSpeech() {
+        val languagesAtSpeak = mutableListOf<String?>()
+        var failEnglish = false
+        var holdSynthesis = false
+        var lastId: String? = null
+
+        @Implementation
+        override fun setLanguage(locale: Locale): Int =
+            if (failEnglish && locale.language == "en") TextToSpeech.LANG_MISSING_DATA else super.setLanguage(locale)
+
+        @Implementation
+        override fun speak(text: CharSequence, queueMode: Int, params: Bundle?, utteranceId: String): Int {
+            languagesAtSpeak += currentLanguage?.language
+            lastId = utteranceId
+            return if (holdSynthesis) TextToSpeech.SUCCESS else super.speak(text, queueMode, params, utteranceId)
+        }
     }
 
     @Test

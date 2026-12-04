@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.kudde.android.KuddeApp
@@ -59,6 +60,9 @@ class ChatVisit(
 ) {
     /** poll, watch and older all change what the hub holds: one at a time. */
     val lock = Mutex()
+
+    /** The next fresh poll establishes what arrived while the screen was stopped. */
+    var awaitingForegroundPoll = false
 }
 
 @Composable
@@ -75,8 +79,9 @@ fun rememberChatVisit(
         val state = app.chatStates.open(key)
         // What the hub holds is drawn at once; rows read back were dropped on leaving.
         val held = chat?.held()
+        state.live.saw(held?.rows.orEmpty(), SystemClock.uptimeMillis(), live = false)
         state.poll = held
-        val readAloud = ReadAloud(openSpeaker, languages, noVoice = { state.refusal = Refusal(NO_VOICE, terminal = false) }, app.chatScope)
+        val readAloud = ReadAloud(openSpeaker, languages, noVoice = { state.noVoice = true }, app.chatScope)
         ChatVisit(key, chat, state, ChatSwitch(app.chatView.chat, held), readAloud)
     }
 }
@@ -103,24 +108,27 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
     // Host lifetime: answers are heard on arrival even while a cover shows.
     val readerOn by rememberUpdatedState(rememberScreenReaderOn())
     val view = LocalView.current
-    LaunchedEffect(visit, state.poll?.rows) {
-        val rows = state.poll?.rows
-        val heard = rows?.let { state.announced.next(it, state.live) }.orEmpty()
-        rows?.let { visit.readAloud.next(it, state.live) }
-        // Read aloud speaks new answers itself: TalkBack is not handed them as well (D5).
-        if (readerOn && !visit.readAloud.on) heard.forEach(view::announceForAccessibility)
-    }
     // The question card: its arrival, a step change and a refusal, each heard once.
     LaunchedEffect(visit, state.poll?.question, state.card.problem, state.card.at) {
         val heard = state.cardHeard.next(state.poll?.question, state.card.problem?.text, state.card.at)
         if (readerOn) heard.forEach(view::announceForAccessibility)
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(visit, showing) {
+    DisposableEffect(visit, showing, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (showing && event == Lifecycle.Event.ON_STOP) {
+                visit.awaitingForegroundPoll = true
+                visit.readAloud.stop()
+            }
+        }
+        lifecycle.addObserver(observer)
         if (showing) app.chatStates.shown = visit.key
-        onDispose { if (app.chatStates.shown == visit.key) app.chatStates.shown = null }
+        onDispose {
+            lifecycle.removeObserver(observer)
+            if (app.chatStates.shown == visit.key) app.chatStates.shown = null
+        }
     }
-    LaunchedEffect(visit, showing) {
+    LaunchedEffect(visit, showing, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var event = false
             try {
@@ -133,8 +141,20 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
                         if (state.enterAgain(p.agent, screen(), now, canSend = p.canSend && !p.exited) != null) {
                             withContext(Dispatchers.IO) { chat.enterAgain() }
                         }
-                        // Rows first seen now arrived live; the first read and rows read back are history.
-                        state.live.saw(p.rows, now, live = state.poll != null)
+                        val replaced = p.generation != state.poll?.generation
+                        val live = !replaced && p.generation != null && !visit.awaitingForegroundPoll
+                        state.live.saw(p.rows, now, live)
+                        if (replaced && state.poll?.generation != null) visit.readAloud.stop()
+                        if (live) {
+                            val heard = state.announced.next(p.rows, state.live)
+                            if (readerOn) visit.readAloud.announce(heard) { text ->
+                                if (readerOn) view.announceForAccessibility(text)
+                            }
+                            visit.readAloud.next(p.rows, state.live)
+                        } else {
+                            visit.readAloud.history(p.rows)
+                        }
+                        if (p.refreshed) visit.awaitingForegroundPoll = false
                     } else {
                         state.live.saw(p.rows, now, live = false)
                     }
@@ -263,6 +283,7 @@ fun ChatRoute(
                     try {
                         val older = visit.lock.withLock { withContext(Dispatchers.IO) { chat.older() } }
                         state.live.saw(older.rows, SystemClock.uptimeMillis(), live = false)
+                        visit.readAloud.history(older.rows)
                         val before = state.poll
                         state.poll = if (before != null) older.copy(status = before.status, canSend = before.canSend, question = before.question) else older
                     } finally {
@@ -279,7 +300,10 @@ fun ChatRoute(
         readAloud = ReadAloudControls(
             on = readAloud.on,
             speaking = readAloud.speaking,
-            onToggle = { readAloud.toggle(state.poll?.rows.orEmpty()) },
+            onToggle = {
+                state.noVoice = false
+                readAloud.toggle(state.poll?.rows.orEmpty())
+            },
             onStop = readAloud::stop,
         ),
         onBoxTap = { if (readAloud.speaking) readAloud.stop() },

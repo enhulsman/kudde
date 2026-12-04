@@ -178,7 +178,7 @@ class ChatScreenshotTest {
     fun readingAloud() = capture("reading-aloud", poll(), readAloud = ReadAloudControls(on = true, speaking = true, onToggle = {}, onStop = {}))
 
     @Test
-    fun noVoice() = capture("no-voice", poll()) { ChatState().apply { refusal = Refusal(NO_VOICE, terminal = false) } }
+    fun noVoice() = capture("no-voice", poll()) { ChatState().apply { noVoice = true } }
 
     private val codex get() = poll(agent = "codex", used = 223_000u, window = 475_000u, percent = 47u)
 

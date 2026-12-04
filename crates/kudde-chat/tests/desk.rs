@@ -40,6 +40,7 @@ fn tail_gives_only_whole_new_lines_and_where_to_go_on() {
     let path = f.to_str().unwrap();
 
     let c = tail::parse_chunk(&run(tail::SCRIPT, &[path, "0"])).unwrap();
+    assert!(c.file.is_some(), "a real read reports the file identity");
     assert_eq!(c.text, format!("{a}{b}"));
     assert_eq!(c.next, (a.len() + b.len()) as u64, "the partial line waits");
 
@@ -54,7 +55,8 @@ fn tail_gives_only_whole_new_lines_and_where_to_go_on() {
             partial: true,
             from: c.next,
             next: c.next,
-            size: c.size
+            size: c.size,
+            file: c.file,
         }
     );
 }

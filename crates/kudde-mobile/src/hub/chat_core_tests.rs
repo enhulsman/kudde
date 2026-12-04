@@ -58,6 +58,7 @@ fn chunk(lines: &[String], at: u64, size: u64) -> Chunk {
         from: at,
         next,
         size: size.max(next),
+        file: None,
     }
 }
 fn end_of(c: &Chunk) -> u64 {
@@ -458,6 +459,7 @@ fn a_read_back_that_finds_no_whole_line_reads_wider() {
     );
     // Nothing whole in the window: the script reports `from` at the end.
     let none = Chunk {
+        file: None,
         text: String::new(),
         offsets: vec![],
         skipped: None,

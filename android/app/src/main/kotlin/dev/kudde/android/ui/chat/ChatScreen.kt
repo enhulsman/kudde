@@ -200,6 +200,7 @@ fun ChatScreen(
                 }
             }
             if (found && readAloud?.speaking == true) ReadingBar(readAloud.onStop)
+            if (state.noVoice) Bottom(NO_VOICE, null)
             when {
                 !found -> Unit
                 broken -> Bottom(BROKEN, onTerminal)

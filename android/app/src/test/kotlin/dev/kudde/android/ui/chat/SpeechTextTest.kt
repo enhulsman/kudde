@@ -122,6 +122,28 @@ class SpeechTextTest {
     }
 
     @Test
+    fun tildeFencesReadAsCode() {
+        assertEquals(listOf("Code, 2 lines."), speechParts("~~~sh\nmake\nls\n~~~"))
+    }
+
+    @Test
+    fun anEscapedPipeStaysInItsCellEvenAtTheEndOfTheRow() {
+        val md = "| Name | Status |\n|---|---|\n| a\\|b | ready\\|"
+        assertEquals(listOf("Table, 1 row.", "Name: a|b, Status: ready|."), speechParts(md))
+    }
+
+    @Test
+    fun aLongSentenceSplitsAtTabsAndUnicodeWhitespace() {
+        assertEquals(listOf("alpha bravo", "charlie."), speechChunks("alpha\tbravo\u2003charlie.", max = 11))
+    }
+
+    @Test
+    fun anOversizedTableRowSplitsBetweenCellsFirst() {
+        val md = "| Name | Status |\n|---|---|\n| website staging | ready now |"
+        assertEquals(listOf("Table, 1 row.", "Name: website staging,", "Status: ready now."), speechChunks(md, max = 26))
+    }
+
+    @Test
     fun aLongTableIsSplitBetweenRows() {
         val rows = (1..40).joinToString("\n") { "| service$it | running |" }
         val md = "| Name | Status |\n|---|---|\n$rows"

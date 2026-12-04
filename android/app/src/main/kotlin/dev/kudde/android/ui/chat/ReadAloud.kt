@@ -45,14 +45,14 @@ interface Speaker {
     /** The longest text one utterance takes. */
     val maxInput: Int
 
-    /** Queues [text] behind what is queued, read in [voice]; [done] runs once it was read, stopped or failed. */
-    fun speak(text: String, voice: Voice, done: () -> Unit)
+    /** Queues [text] in [voice]. Returns false on refusal; [done] reports whether synthesis completed. */
+    fun speak(text: String, voice: Voice, done: (Boolean) -> Unit): Boolean
 
     /** Ends speech at once and drops the queue. */
     fun stop()
 
-    /** Transient, ducking audio focus for a burst; [lost] runs when another app takes it (a call). */
-    fun focus(lost: () -> Unit)
+    /** Returns whether transient, ducking focus was granted; [lost] runs on subsequent loss. */
+    fun focus(lost: () -> Unit): Boolean
 
     fun unfocus()
 
@@ -99,8 +99,11 @@ class ReadAloud(
     private var detect: Languages = Languages { 0f }
     private var ready = false
 
-    /** Answers read or passed over, by row key; only answers not in here are read. */
-    private val read = HashSet<String>()
+    /** Latest text read, queued or passed over, by row key. */
+    private val read = HashMap<String, String>()
+
+    /** Live TalkBack announcements held until the engine's start succeeds or fails. */
+    private val heldAnnouncements = mutableListOf<() -> Unit>()
 
     /** Answers not yet handed to the speaker, in order. */
     private val waiting = ArrayDeque<String>()
@@ -125,8 +128,7 @@ class ReadAloud(
             noVoice()
             return
         }
-        read.clear()
-        answers.mapTo(read) { it.key }
+        history(answers)
         waiting.clear()
         answers.lastOrNull()?.let { waiting += it.text }
         detect = runCatching(languages).getOrDefault(Languages { 0f })
@@ -139,10 +141,12 @@ class ReadAloud(
             if (speaker !== sp) return@start
             if (ok) {
                 ready = true
+                heldAnnouncements.clear()
                 pump()
             } else {
-                turnOff()
-                noVoice()
+                val announcements = heldAnnouncements.toList()
+                voiceFailed()
+                announcements.forEach { it() }
             }
         }
     }
@@ -157,17 +161,47 @@ class ReadAloud(
         refresh()
     }
 
-    /** A poll's rows: each live answer not read yet is queued. */
+    /** Records a transcript window whose contents were already present. */
+    fun history(rows: List<ChatRow>) {
+        read.clear()
+        for (row in rows) if (row.kind == SAID) read[row.key] = row.text
+    }
+
+    /** A live poll can append another text block to an existing assistant row. */
     fun next(rows: List<ChatRow>, live: LiveRows) {
         if (!on) return
-        for (r in rows) if (r.kind == SAID && live.since(r.key) != null && read.add(r.key)) waiting += r.text
+        read.keys.retainAll(rows.mapTo(HashSet()) { it.key })
+        for (row in rows) {
+            if (row.kind != SAID) continue
+            val previous = read.put(row.key, row.text)
+            val added = when {
+                previous == null && live.since(row.key) != null -> row.text
+                previous != null && row.text.startsWith(previous) -> row.text.substring(previous.length).trimStart()
+                else -> ""
+            }
+            if (added.isNotBlank()) waiting += added
+        }
         pump()
+    }
+
+    fun announce(answers: List<String>, announce: (String) -> Unit) {
+        if (!on) {
+            answers.forEach(announce)
+        } else if (!ready && answers.isNotEmpty()) {
+            heldAnnouncements += { answers.forEach(announce) }
+        }
+    }
+
+    private fun voiceFailed() {
+        turnOff()
+        noVoice()
     }
 
     /** "Stop" and a tap in the message box: speech ends at once, the mode stays on. */
     fun stop() {
         round++
         waiting.clear()
+        heldAnnouncements.clear()
         busy = false
         out = 0
         speaker?.stop()
@@ -191,14 +225,25 @@ class ReadAloud(
                 val dutch = withContext(detectOn) { runCatching { detect.dutch(pieces.joinToString(" ")) }.getOrDefault(0f) }
                 if (r != round) return@launch
                 val voice = pickVoice(dutch, sp.has(Voice.Dutch))
-                if (out == 0) sp.focus(::stop)
+                if (out == 0 && !sp.focus(::stop)) {
+                    stop()
+                    return@launch
+                }
                 for (p in pieces) {
                     out++
-                    sp.speak(p, voice) {
+                    val queued = sp.speak(p, voice) { completed ->
                         if (r == round) {
-                            out--
-                            settle()
+                            if (completed) {
+                                out--
+                                settle()
+                            } else {
+                                voiceFailed()
+                            }
                         }
+                    }
+                    if (!queued) {
+                        voiceFailed()
+                        return@launch
                     }
                 }
             } finally {

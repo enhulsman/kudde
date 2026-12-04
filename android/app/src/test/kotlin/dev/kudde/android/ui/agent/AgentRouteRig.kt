@@ -310,7 +310,9 @@ class FakeAgentPorts : AgentPorts {
     val speakers = CopyOnWriteArrayList<FakeSpeaker>()
     @Volatile var speakerEnglish = true
     @Volatile var dutch: Map<String, Float> = emptyMap()
-    override fun openSpeaker(context: Context): Speaker = FakeSpeaker(english = speakerEnglish).also { speakers += it }
+    var speakerStartsImmediately = true
+    override fun openSpeaker(context: Context): Speaker =
+        FakeSpeaker(english = speakerEnglish, startNow = speakerStartsImmediately).also { speakers += it }
     override fun languages(context: Context): Languages = FakeLanguages(dutch)
 
     override fun openChanges(key: AgentKey): ChangesInterface {
@@ -331,7 +333,7 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
         found = ChatFound.FOUND, answered = true, agent = "claude", title = "", version = "", status = "idle",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false,
         rows = emptyList(), gaugeUsed = null, gaugeWindow = null, gaugePercent = null,
-        queued = emptyList(), timings = "",
+        queued = emptyList(), timings = "", generation = 1uL, refreshed = true,
     )
     private val signal = io.signal()
     override fun held(): ChatPoll = current
@@ -348,7 +350,11 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     override fun answerQuestion(id: String, step: UInt, choice: ChatChoice): ChatAnswer = io.call { ChatAnswer.Done }
     override fun sendAnswers(id: String, answers: List<ChatChoice>, from: UInt): ChatAnswer = io.call { ChatAnswer.Done }
     fun answer(row: ChatRow) {
-        current = current.copy(rows = current.rows + row)
+        publish(current.copy(rows = current.rows + row))
+    }
+
+    fun publish(poll: ChatPoll) {
+        current = poll
         signal.release()
     }
 }
