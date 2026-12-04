@@ -163,7 +163,7 @@ claude_title() {
         }
         $0 ~ record && field($0, "type", 1) == "\"custom-title\"" && field($0, "sessionId", 1) != "" {
             t = field($0, "customTitle", 1)
-            if (t != "" && t !~ /^\"([[:space:]]|\\[nrt])*\"$/) title = substr(t, 2, 200)
+            if (t != "" && t !~ /^"([[:space:]]|\\[nrt])*"$/) title = substr(t, 2, 200)
         }
         END { if (title != "") print "title " title }
     ' "$1"
@@ -184,7 +184,7 @@ read_index() {
         $0 ~ record {
             id = field($0, "id", 1)
             t = field($0, "thread_name", 1)
-            if (id ~ /^\"[a-f0-9-]+\"$/ && t != "") {
+            if (id ~ /^"[a-f0-9-]+"$/ && t != "") {
                 t = substr(t, 2, 200)
                 if (t ~ none) delete names[id]
                 else names[id] = t
@@ -233,6 +233,20 @@ awk 'BEGIN { RS = "\0" } {
     gsub(/\n/, "\\0012")
     print
 }' "$scratch/sorted" > "$scratch/lines" || exit 1
+
+# The read stopped inside the excerpt: its 200 bytes are at most 256 bytes
+# on. Without the budget for them the listing is cut.
+settle_first() {
+    [ "$first" = more ] || return 0
+    codex_read "$f" "$consumed" 256 || return 1
+    consumed=$((consumed + bytes))
+    cat "$scratch/chunk" >> "$scratch/head" || return 1
+    first=$(first_message "$scratch/head" "$((consumed < size))") || return 1
+    if [ "$first" = more ]; then
+        echo cut
+        exit 0
+    fi
+}
 
 n=0
 while IFS= read -r record; do
@@ -285,6 +299,9 @@ while IFS= read -r record; do
         first=
         if [ -z "$title" ]; then
             first=$(first_message "$scratch/head" "$((consumed < size))") || exit 1
+            # An excerpt cut at the probe can turn out to be a wrapper: the
+            # read to 512 KiB then still follows.
+            settle_first || exit 1
             if [ -z "$first" ] && [ "$consumed" -lt "$size" ]; then
                 codex_read "$f" "$consumed" "$((far - consumed))" || exit 1
                 consumed=$((consumed + bytes))
@@ -294,18 +311,7 @@ while IFS= read -r record; do
                     echo cut
                     exit 0
                 fi
-            fi
-            # The read stopped inside the excerpt: its 200 bytes are at most
-            # this far on. Without the budget for them the listing is cut.
-            if [ "$first" = more ]; then
-                codex_read "$f" "$consumed" 256 || exit 1
-                consumed=$((consumed + bytes))
-                cat "$scratch/chunk" >> "$scratch/head" || exit 1
-                first=$(first_message "$scratch/head" "$((consumed < size))") || exit 1
-                if [ "$first" = more ]; then
-                    echo cut
-                    exit 0
-                fi
+                settle_first || exit 1
             fi
         fi
     fi

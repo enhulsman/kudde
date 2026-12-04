@@ -61,6 +61,12 @@ fn run(agent: Agent, log: &Path, current: &str) -> String {
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+    // The hub fails a listing with anything on stderr ("unexpected output").
+    assert!(
+        out.stderr.is_empty(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -975,6 +981,7 @@ exec /usr/bin/{tool} "$@"
     write_index(&root, &entries);
     let out = run_with_tools(Agent::Codex, &current, &tools);
     assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
     let Some(Listing::Sessions(got)) = sessions::parse(&String::from_utf8_lossy(&out.stdout))
     else {
         panic!("{out:?}")
@@ -1047,6 +1054,7 @@ cat "$temp"
     }
     let out = run_with_tools(Agent::Codex, &current, &tools);
     assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
     assert_eq!(
         sessions::parse(&String::from_utf8_lossy(&out.stdout)),
         Some(Listing::Cut)
@@ -1301,9 +1309,67 @@ exec /usr/bin/sort "$@"
     );
     let out = run_with_tools(Agent::Claude, &current, &tools);
     assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
     let scratch = fs::read_to_string(tools.join("sort-scratch")).expect("sort -T <folder>");
     assert!(
         !Path::new(&scratch).exists(),
         "the script's temporary folder, removed at exit: {scratch}"
     );
+}
+
+// ---- Fix round (Claude 289c)
+
+#[test]
+fn a_claude_folder_with_another_session_lists_without_a_warning() {
+    // Every candidate's title read runs the record pattern; gawk 5 warned
+    // on it, and the hub fails a listing with stderr.
+    let (dir, current) = claude_folder("claude-no-warning");
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[
+            claude_user("Add a health route"),
+            custom_title("health route", &id(1)),
+        ],
+        10,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(
+        got.iter()
+            .map(|s| (s.title.as_deref(), s.first.as_deref()))
+            .collect::<Vec<_>>(),
+        [(Some("health route"), Some("Add a health route"))]
+    );
+}
+
+#[test]
+fn a_codex_listing_with_a_session_index_lists_without_a_warning() {
+    let (root, current) = codex_tree("codex-index-no-warning");
+    write(
+        &rollout(&root, "12/02", &id(1)),
+        &[meta(&id(1), "/work/api"), codex_user("Add a health route")],
+        10,
+    );
+    write_index(&root, &[index_entry(&id(1), "Health route")]);
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter().map(|s| s.title.as_deref()).collect::<Vec<_>>(),
+        [Some("Health route")]
+    );
+}
+
+#[test]
+fn a_wrapper_cut_by_the_header_probe_still_leads_to_the_real_message() {
+    // The first 8 KiB end ten bytes into a wrapper message; the person's
+    // own message lies some 20 KB further on, within the 512 KiB read.
+    let (root, current) = codex_tree("codex-probe-wrapper");
+    let mut lines = message_at(
+        &id(1),
+        8192 - 10,
+        "<environment_context>\n  <cwd>/work/api</cwd>\n</environment_context>",
+    );
+    lines.push(filler(20_000));
+    lines.push(codex_user("Real first message"));
+    write(&rollout(&root, "12/02", &id(1)), &lines, 10);
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(got[0].first.as_deref(), Some("Real first message"));
 }

@@ -360,6 +360,8 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     @Volatile var beforeListReturns: () -> Unit = {}
     @Volatile var beforeSwitchReturns: () -> Unit = {}
     val switched = CopyOnWriteArrayList<String>()
+    /** The opening each [switchSession] call carried, in order. */
+    val switchedOpenings = CopyOnWriteArrayList<ULong>()
     override fun sessions(): ChatSessions = io.call {
         listed.incrementAndGet()
         beforeListReturns()
@@ -372,6 +374,7 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     }
     override fun switchSession(id: String, opening: ULong): ChatSent = io.call {
         switched += id
+        switchedOpenings += opening
         beforeSwitchReturns()
         switchAnswer
     }

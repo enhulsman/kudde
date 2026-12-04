@@ -16,7 +16,9 @@ the newest 20 matching session files by modification time and prints the
 id and time per file, plus title and message excerpts of up to 200 bytes.
 Folder checks may read candidate headers before a row counts toward the limit.
 Claude Code reads the first 64 KiB for the folder and message, and the last
-64 KiB for title records. The phone parses the response as untrusted text.
+64 KiB for title records. A first message that starts in the last 200 bytes
+of those 64 KiB shows cut short. The phone parses the response as untrusted
+text.
 
 ### D2. Resume by the agent's own command
 
@@ -27,6 +29,9 @@ terminal status again immediately before sending. A turn can still start
 between that read and the write, a known limit shared by every chat send
 to a done agent.
 The phone never edits the session file or starts a process.
+A pick is tied to the connection its list came from. After a reconnect, a
+pick from the open sheet is refused with "Not a session"; the person opens
+the sheet again.
 
 ### D3. Codex
 
@@ -54,22 +59,28 @@ desk protocol.
 
 - The session in the terminal can change on the desk between the phone's
   last lookup and `terminal.send`. That call has no session precondition,
-  so `/resume` can reach the new session. For the same reason, a reused
-  process id running the same session cannot be told apart.
+  so `/resume` can reach the new session. Separately, the opening records
+  the process id but not its start time, so a reused process id running the
+  same session cannot be told apart.
 - A valid pick from a second sheet can be refused when the first sheet's
   list call reaches the hub after the second's. The person opens the sheet
   again.
-- Leaving after `terminal.send` has gone out cannot take it back: the desk
-  may still type the command.
+- Leaving, or opening the sheet again, after `terminal.send` has gone out
+  cannot take it back: the desk may still type the command, and the chat
+  does not count it as sent.
 - The listing follows symlinks in the parent folders of the session
   folders. It accepts a Claude Code log that records no folder. A folder
   name with non-ASCII characters, written in a different but equivalent
-  JSON spelling, can leave a session out.
+  JSON spelling, can leave a session out. A session folder that is itself a
+  symlink lists no other sessions.
 - A checked file replaced by a FIFO between its check and its read can be
   read as empty and listed untitled. A current log whose parent folder
   cannot be searched is reported as "the log is gone".
 - A kill that cannot be caught (SIGKILL) leaves the script's temporary
   folder behind.
+- The listing needs GNU coreutils and findutils and an awk that reads
+  NUL-separated records; on other desks the sheet reads "Could not read the
+  sessions: unexpected output".
 
 ## Risks
 

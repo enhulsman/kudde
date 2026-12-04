@@ -139,6 +139,22 @@ class ChatSessionRouteTest {
     }
 
     @Test
+    fun thePickCarriesTheOpeningItsListCameFrom() {
+        // The hub refuses a pick whose opening is not the list's own.
+        chat.listing = ChatSessions.Listed(
+            listOf(ChatSession(other, "upload retry", "", 1_800_000_000u)),
+            opening = 7uL,
+        )
+        showChat()
+        tap("More options")
+        tap("Switch session")
+        rig.await("the list arrives") { semanticsNodes().any { "upload retry" in it.texts() } }
+        tap("upload retry")
+        rig.await("the switch is sent") { chat.switched.toList() == listOf(other) }
+        assertEquals(listOf(7uL), chat.switchedOpenings.toList())
+    }
+
+    @Test
     fun aRefusedSwitchSaysWhyAndTheDraftStays() {
         chat.listing = ChatSessions.Listed(listOf(ChatSession(other, "upload retry", "", 1_800_000_000u)))
         chat.switchAnswer = ChatSent.Refused(ChatRefusal.Changed)

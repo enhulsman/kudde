@@ -44,3 +44,12 @@
 - The listing suite also passed with mawk as `awk` (44 of 44).
 - Green, 4 December, all under the build lock: `cargo fmt --all`; Clippy with warnings denied, workspace and `kudde-mobile --features vt`, zero warnings; `cargo test --workspace` 850 passed, 1 ignored (841 before: 8 listing tests and 1 hub test added); `cargo test -p kudde-mobile --features vt` 369 passed, 1 ignored; `./gradlew :app:testDebugUnitTest -Proborazzi.test.verify=true` 1,557 passed (JUnit XML), no golden changed.
 - Known limits in design.md: the six bullets under "Known limits" after D3.
+
+## Fix round (Claude 289c)
+
+- Red before implementation, 4 December: `kudde-chat --test sessions` had 28 failures and 19 passes. The listing tests' `run()` now asserts an empty stderr, as the hub does, and the `run_with_tools` callers that expect success assert it too. With GNU Awk 5.2.1 as `awk`, 27 failed on its warning about `\"` in a regex literal (`claude_title` and `read_index`), the two new cases among them: a Claude Code folder with another session, and a Codex listing with a session index. The 28th, a wrapper message cut at the 8 KiB probe with the person's message 20 KB further on, listed no first message.
+- H1: the two regex literals drop the backslash before `"`, which no awk needs. The listing suite passed with gawk (47 of 47) and with mawk as `awk` (47 of 47). BusyBox awk and macOS awk are not installed here; `nawk` is gawk.
+- L1: resolving an excerpt cut by a read (256 bytes more) is one function, run after the probe and again after the read to 512 KiB. An excerpt at the probe that turns out to be a wrapper now leads on to the long read.
+- L2, L3: design.md states the Claude Code first message cut at its 64 KiB head, the corrected reason for the process-id limit, opening the sheet again during a switch, a symlinked session folder, a pick refused after a reconnect (D2), and the GNU tools and NUL-reading awk the listing needs.
+- L4: the route fake records the opening each switch carried, and `ChatSessionRouteTest.thePickCarriesTheOpeningItsListCameFrom` asserts it is the listing's. Mutation red: with the route passing `0uL`, 1 of 6 failed on that assertion.
+- Green, 4 December, all under the build lock: `cargo fmt --all --check`; `cargo test --locked --workspace` 853 passed, 1 ignored (850 before: 3 listing tests added); `cargo test --locked --workspace --features kudde-mobile/vt` 916 passed, 1 ignored; `./gradlew :app:testDebugUnitTest` 1,558 passed (JUnit XML; 1,557 before). No Android main code or UI changed, so no Roborazzi run.
