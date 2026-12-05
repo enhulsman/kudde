@@ -113,15 +113,19 @@ with the fields locked. The earliest address in the code's order that
 answered with a listed key, within one second of the first such answer,
 SHALL be kept: step 1 SHALL fill Address, User and Port with it, derive
 the name as today (from the code's `.local` name when it carries one,
-whichever address was kept), and list the machine with that fingerprint confirmed
-and held in the same change (design D3, which also says which hub call
-runs for a machine already listed). A held machine SHALL make no
-connection until step 2's "Connect" or a finished password run releases
-it, across restarts, the background and process death. Such a key SHALL
-count as compared: step 2 SHALL read "The host key came from the scanned
-code.", "Add it yourself" SHALL show the Phone key variant of the command
-and "Connect" in place of "Compare the fingerprint", and the password way
-SHALL show no trust dialog. The phone key SHALL sign nothing and no
+whichever address was kept), and list the machine with that fingerprint
+confirmed in the same change (design D3, which also says which hub call
+runs for a machine already listed). A machine that has never connected
+SHALL be listed held: the hub SHALL make no connection to it, stopping any
+task it had, across retries, restarts, the background, process death and
+a cold launch, until step 2's "Connect" or the password way's run releases
+it; a typed change of host or port SHALL release it too. A held machine's
+card SHALL read "Its setup is not finished." with "Continue setup", never
+"Paused". A machine that has connected before SHALL get the new address
+and pin without being held. While held, step 2 SHALL read "The host key
+came from the scanned code.", "Add it yourself" SHALL show the Phone key
+variant of the command with "Connect" in place of "Compare the
+fingerprint", and the password way SHALL show no trust dialog. The phone key SHALL sign nothing and no
 password or user name SHALL be sent during the search. Back during the
 search SHALL stop it and keep the scanned keys held.
 
@@ -137,8 +141,28 @@ search SHALL stop it and keep the scanned keys held.
 
 #### Scenario: A held machine stays quiet
 - **GIVEN** workstation was listed from a scan and is held
-- **WHEN** the app restarts, goes to the background and back, or the process dies
-- **THEN** no connection to workstation starts until "Connect" or a finished password run
+- **WHEN** the app restarts, goes to the background and back, the process dies, or the person taps "Try again" anywhere
+- **THEN** the hub makes no connection to workstation until "Connect" or the password way's run
+
+#### Scenario: Held while a retry was waiting
+- **GIVEN** workstation has never connected, is unpinned and waits to retry after "No answer from 192.0.2.99."
+- **WHEN** a scan from step 1 finds it at `192.0.2.10` with key A
+- **THEN** its waiting retry is stopped, it is held with A, and no attempt reaches `192.0.2.10` before "Connect"
+
+#### Scenario: The card of a held machine
+- **GIVEN** workstation is held and the person left setup at step 2
+- **WHEN** they open Machines
+- **THEN** its card reads "Its setup is not finished." with "Continue setup", which opens step 2 with "Connect"
+
+#### Scenario: Connect releases the hold
+- **GIVEN** workstation is held and step 2 shows "Add it yourself"
+- **WHEN** the person taps "Connect"
+- **THEN** the first attempt starts, and its outcome shows as after "Trust and connect"
+
+#### Scenario: A typed address releases the hold
+- **GIVEN** workstation is held, and the person went back to step 1 and tapped "Forget the scanned code"
+- **WHEN** they type `192.0.2.20` and tap "Continue"
+- **THEN** the pin is cleared, workstation is no longer held, and the flow is today's, with "Compare the fingerprint" in step 2
 
 #### Scenario: The password way after a scan
 - **GIVEN** a machine listed from a scan with A confirmed
@@ -158,15 +182,15 @@ search SHALL stop it and keep the scanned keys held.
 - **WHEN** a code finds only `workstation.local`
 - **THEN** nothing is listed, the Name field says "There is already a machine called workstation.", and the keys from the code are held
 
-#### Scenario: Scanning for a machine already listed
+#### Scenario: Scanning for a machine that worked before
 - **GIVEN** workstation has connected before, and step 1 shows for it from "Change the address"
 - **WHEN** a code finds it at `192.0.2.20` with key A
-- **THEN** workstation keeps its name, its address becomes `192.0.2.20`, A is confirmed and the machine held, in one change, and step 2 shows
+- **THEN** workstation keeps its name, its address becomes `192.0.2.20` with A confirmed in one change, it is not held, and it connects as after "Trust and connect"
 
 #### Scenario: A reinstalled machine
 - **GIVEN** workstation at `192.0.2.10:22` pins key A, and step 1 shows for it
 - **WHEN** a code finds `192.0.2.10` with key C
-- **THEN** nothing is written, and the changed-key screen shows A and C with its confirmed forget action; after that forget, "Continue" searches again with the keys still held
+- **THEN** nothing is written, the hub retries under A, and the changed-key screen shows A and C with its confirmed forget action; after that forget the flow is today's
 
 #### Scenario: Back during the search
 - **GIVEN** step 1 reads "Code read. Looking for the machine…"
@@ -176,7 +200,7 @@ search SHALL stop it and keep the scanned keys held.
 ### Requirement: A code that finds nothing keeps its keys
 When the search kept no address, step 1 SHALL keep the code's keys, fill
 User and Port from the code, leave Address empty, and show "Keys from the
-scanned code are kept." under the fields with "Forget the scanned code".
+scanned code are kept: once it answers at the address you type, there is nothing to compare." under the fields with "Forget the scanned code".
 Above the fields it SHALL say what happened: when an address answered with
 another key, "<address> answered with a different key than the code: it is
 another machine, or something is in between. Check the port, or type the
@@ -188,18 +212,20 @@ addresses. Type the address you use to reach it.". "Continue" SHALL then
 try the typed address alone in the same way: a listed key lists the
 machine as above; another key shows the mismatch line for that address and
 lists nothing; any other failure shows today's text for its kind, with the
-keys still held. The held keys and the keys that answered as a mismatch
-SHALL be part of step 1's saved state, surviving rotation, the background
-and process death, and SHALL NOT be written to the machine list before a
-match. Back from step 1 or a new scan SHALL drop both; "Forget the scanned
-code" SHALL drop the held keys only. A typed setup in the same visit whose
-machine presents a key that answered as a mismatch SHALL show the mismatch
-line for that address and list nothing.
+keys still held. While keys are held, "Continue" SHALL always run this
+search. The held keys and the keys that answered as a mismatch SHALL be
+part of step 1's saved state and of the setup checkpoint, surviving
+rotation, the background, process death and a cold launch, and SHALL NOT
+be written to the machine list before a match. Back from step 1 or a new
+scan SHALL drop both; "Forget the scanned code" SHALL drop the held keys
+only. When a typed setup in the same visit reaches a machine that presents
+a key that answered as a mismatch, the app SHALL remove the machine this
+visit added and show the mismatch line for that address.
 
 #### Scenario: Nothing answered
 - **GIVEN** a code whose addresses do not answer from this network
 - **WHEN** every address has failed or 20 seconds pass
-- **THEN** step 1 reads "The code was read, but the machine did not answer at any of its addresses. Type the address you use to reach it.", User and Port are filled, Address is empty, and "Keys from the scanned code are kept." shows with "Forget the scanned code"
+- **THEN** step 1 reads "The code was read, but the machine did not answer at any of its addresses. Type the address you use to reach it.", User and Port are filled, Address is empty, and "The machine's keys from the scanned code are kept: once it answers at the address you type, there is nothing to compare." shows with "Forget the scanned code"
 
 #### Scenario: A wrong port in the code
 - **GIVEN** a code with `p=22` for a machine whose SSH listens on 8022
@@ -224,7 +250,7 @@ line for that address and list nothing.
 #### Scenario: The ruled-out key after forgetting
 - **GIVEN** `192.0.2.10` answered with key B as a mismatch, and the person tapped "Forget the scanned code"
 - **WHEN** the person types `192.0.2.10`, taps "Continue", and the machine presents B
-- **THEN** step 1 shows the mismatch line for `192.0.2.10`, nothing is listed, and B is not offered for comparison
+- **THEN** the machine this visit listed is removed again, step 1 shows the mismatch line for `192.0.2.10`, and B is not offered for comparison
 
 #### Scenario: The typed address does not answer
 - **GIVEN** the keys from the code are held
@@ -234,7 +260,12 @@ line for that address and list nothing.
 #### Scenario: Looking up the address at the desk
 - **GIVEN** the keys from the code are held after "nothing answered"
 - **WHEN** the person switches to another app, the phone locks and the process dies, and they open kudde again
-- **THEN** step 1 shows with User and Port filled and "Keys from the scanned code are kept."
+- **THEN** step 1 shows with User and Port filled and the line that the keys are kept
+
+#### Scenario: A cold launch keeps the keys
+- **GIVEN** the keys from the code are held in first setup's step 1
+- **WHEN** the person swipes kudde away from the recent apps and opens it again
+- **THEN** step 1 shows with User and Port filled and the line that the keys are kept
 
 #### Scenario: Forgetting the code
 - **WHEN** the person taps "Forget the scanned code"
@@ -249,14 +280,16 @@ line for that address and list nothing.
 The repository SHALL ship `scripts/kudde-pair.sh`, a POSIX `sh` script.
 The Setup guide (README "Setting up" and `docs/pairing.md`) SHALL give it
 as one line that downloads it at the release tag and runs it with `sh`,
-with its SHA-256 and a note that it can be read first, and SHALL say to
+with its SHA-256, the commands that check it on Linux and macOS, and a note
+that it can be read first, and SHALL say to
 scan only a code your own machine's terminal shows. Run as the user who
 will sign in, the script SHALL print the code of design D1 with `qrencode
 -t ansiutf8 -l L -m 2`: up to eight host key fingerprints from `/etc/ssh`,
 the user from `id -un`, the port from `-p <port>`, else `sshd -T` when
 readable, else the first `Port` line of the `sshd_config.d` drop-ins and
-then `sshd_config`, else 22, and up to five addresses, VPN interfaces
-first, then the host name with `.local`, then the others. After the code
+then `sshd_config`, else 22, and up to five addresses: the host name with
+`.local` first, then local addresses, VPN interfaces last, and no
+Tailscale address when Tailscale SSH is on. After the code
 it SHALL print "Scan this in kudde: on "Where is it?", tap "Scan the code
 from the machine".", then "SSH port <port>. If SSH listens on another
 port, run this again with -p and that port.", and under WSL also "Under
@@ -264,20 +297,25 @@ WSL the phone may not reach these addresses. If kudde says it found
 nothing, type the address you use for this machine.". It SHALL exit 1
 without a code, with one line saying why: run through `sudo` ("Run this
 without sudo, as the user kudde signs in as."); a user name that fails
-D1's check ("kudde cannot sign in as <user>. Run this as the user kudde
+D1's check or is not plain ASCII ("kudde cannot sign in as <user>. Run this as the user kudde
 signs in as."); `qrencode` missing ("qrencode is not installed. Install it
 with "sudo apt install qrencode" (Debian, Ubuntu) or "brew install
 qrencode" (macOS), then run this again."); no host key found ("No SSH host
 keys found in /etc/ssh. Is the OpenSSH server installed?"); a terminal
-narrower or shorter than the rendered code, the lines printed after it and
-one line for the prompt ("Widen the terminal to at least <columns> columns
-and <lines> lines, then run this again.", with those numbers). A wrong
+narrower or shorter than the rendered code, the rows the lines after it
+wrap to and one row for the prompt ("Make the terminal at least <columns>
+columns wide and <lines> lines high, then run this again.", with those
+numbers). A wrong
 argument SHALL print "Usage: kudde-pair.sh [-p port]" and exit 2.
 
 #### Scenario: A Linux machine on Wi-Fi and a VPN
 - **GIVEN** host keys ECDSA and ED25519, user dev, host name workstation, `wlan0` 192.0.2.10 and `tailscale0` 198.51.100.5
 - **WHEN** the script runs
-- **THEN** the code reads `KUDDE1;u=dev;p=22;k=SHA256:<ecdsa>,SHA256:<ed25519>;a=198.51.100.5,workstation.local,192.0.2.10`, and the two lines after it say what to do and name port 22
+- **THEN** the code reads `KUDDE1;u=dev;p=22;k=SHA256:<ecdsa>,SHA256:<ed25519>;a=workstation.local,192.0.2.10,198.51.100.5`, and the two lines after it say what to do and name port 22
+
+#### Scenario: Tailscale SSH is on
+- **GIVEN** the same machine, and `tailscale debug prefs` reports `"RunSSH": true`
+- **THEN** the code reads `…;a=workstation.local,192.0.2.10`, without the Tailscale address
 
 #### Scenario: No qrencode
 - **WHEN** `qrencode` is not on the PATH
@@ -301,7 +339,7 @@ argument SHALL print "Usage: kudde-pair.sh [-p port]" and exit 2.
 
 #### Scenario: A terminal too small
 - **GIVEN** the rendered code is 61 columns wide and 31 lines high, and the terminal is 80 by 24
-- **THEN** the script prints "Widen the terminal to at least 61 columns and 34 lines, then run this again." and exits 1 without a code
+- **THEN** the script prints "Make the terminal at least 61 columns wide and 35 lines high, then run this again." (31 for the code, 1 and 2 rows for the lines after it, 1 for the prompt) and exits 1 without a code
 
 #### Scenario: Under WSL
 - **GIVEN** `/proc/version` names Microsoft
@@ -322,9 +360,12 @@ and start reaching it, showing "Connecting to <address>:<port>…" with the
 fields locked; after 5 seconds without an answer the step SHALL add "Still
 no answer. This can take 20 seconds." Reaching SHALL stop before any use of
 the phone key: the first connection only reads the machine's host key.
-After a scanned code found the machine ("A scanned code finds the machine
-and trusts its key"), the search is the reach: the machine is listed held,
-step 1 shows no "Connecting to…" line, and step 2 follows at once.
+While keys from a scanned code are held, "Continue" SHALL search first and
+list only on a match ("A code that finds nothing keeps its keys"). After a
+scanned code found a machine that has never connected ("A scanned code
+finds the machine and trusts its key"), the search is the reach: the
+machine is listed held, step 1 shows no "Connecting to…" line, and step 2
+follows at once.
 
 #### Scenario: The shortest path
 - **WHEN** the person types `workstation.example.net` as Address and `dev` as User and taps "Continue"
@@ -408,7 +449,7 @@ dialog alone.
 #### Scenario: A key found through a scan
 - **GIVEN** workstation was listed from a scanned code with key A confirmed
 - **WHEN** step 2 shows "Add it yourself"
-- **THEN** "The host key came from the scanned code." shows, the command is the Phone key variant without the host key part, "Connect" shows where "Compare the fingerprint" would be, and after "Connect" a presented key B shows the changed-key screen as for any confirmed key
+- **THEN** while it is held, "The host key came from the scanned code." shows, the command is the Phone key variant without the host key part, and "Connect" shows where "Compare the fingerprint" would be; after "Connect" both lines go, and a presented key B shows the changed-key screen as for any confirmed key
 
 ### Requirement: After trust, each outcome says what to do
 Step 2 SHALL follow the connection after "Trust and connect" (for a
@@ -504,3 +545,160 @@ retry.
 - **GIVEN** the command ran on workstation, listed from a scanned code
 - **WHEN** the person taps "Connect" within 30 minutes of unlocking the phone
 - **THEN** step 2 reads "Connecting to workstation…" and step 3 shows without another tap
+
+### Requirement: One command at the machine adds the key and shows the host key
+The "Add it yourself" detail of step 2 SHALL show one command to run on the machine, as the user of step 1,
+and SHALL say so with the machine's name and the user. The command SHALL:
+create `~/.ssh` when missing and correct its mode to 700 even when it
+already exists; establish mode 600 on `authorized_keys` before appending
+(including an owner-owned 0400 file); append to
+`~/.ssh/authorized_keys` exactly the line the app generates today (`restrict`
+plus the forced herdr-core command, machine-connection spec, "The key is
+restricted to herdr-core on each machine"), on a line of its own also when
+the file did not end in a line break; set that file's mode to 600; and
+print the fingerprint of the machine's host key of the type the machine
+presented in step 1, only after every creation, permission correction and
+append succeeded. For a machine whose host key is already confirmed, by
+comparison or by a scanned code, the detail SHALL show the Phone key
+variant instead (there is nothing left to compare), and the note under it
+SHALL begin "It adds this phone's key." in place of today's first sentence,
+with today's words on what the key is limited to after it. Any installation failure SHALL exit nonzero and print no
+fingerprint. The command SHALL print no messages of its own, SHALL NOT
+change ownership or use privilege escalation, and SHALL stay short enough
+to read (design D3). The command SHALL contain no secret and no other
+action, SHALL work pasted as it is into sh, bash and zsh, and SHALL be
+built next to the line (one source for both). Under the command the step
+SHALL say what it does and what the key is limited to, in the words the
+phone key screen uses today. Step 2 SHALL keep "Add it yourself" available from the password detail
+(see "The app can run the setup with the password once"); selecting it SHALL
+show the command without requiring a password or losing this machine's step. The app SHALL NOT ask for a password anywhere
+else.
+
+The Phone key row under "This phone" SHALL show the same command without
+the host key part, and "Copy only the key line" for people who manage
+`authorized_keys` another way.
+
+#### Scenario: The command for a machine that presented an Ed25519 key
+- **GIVEN** workstation presented an ED25519 host key in step 1
+- **WHEN** the person chooses "Add it yourself" on step 2
+- **THEN** it reads "On workstation, signed in as dev, paste this into a terminal and press Enter:", and the command's fingerprint invocation prints the fingerprint of `/etc/ssh/ssh_host_ed25519_key.pub`
+
+#### Scenario: Running it on a clean account
+- **GIVEN** a user with no `~/.ssh`
+- **WHEN** the command runs in sh, in bash and in zsh
+- **THEN** `~/.ssh` has mode 700, `authorized_keys` has mode 600 and holds exactly the app's restricted line, the host key's fingerprint is printed, and a connection with the phone key runs herdr-core's `connect`
+
+#### Scenario: An authorized_keys without a final line break
+- **GIVEN** `authorized_keys` ends in another key with no line break after it
+- **WHEN** the command runs
+- **THEN** both keys work: the phone's line starts on its own line
+
+#### Scenario: Running it twice
+- **WHEN** the command runs a second time
+- **THEN** the phone key still works, and no other key in the file is changed
+
+#### Scenario: An existing directory has mode 0775
+- **GIVEN** the current user owns `~/.ssh` with mode 0775
+- **WHEN** the command runs
+- **THEN** the directory becomes 700, the file becomes 600, the fingerprint prints and authentication works with sshd `StrictModes yes`
+
+#### Scenario: An existing file is read-only
+- **GIVEN** the current user owns `authorized_keys` with mode 0400
+- **WHEN** the command runs
+- **THEN** its mode becomes 600 before appending, existing contents survive and the fingerprint prints only after the append succeeds
+
+#### Scenario: Installation cannot finish
+- **GIVEN** directory creation, chmod or append fails, for instance because the home directory cannot be written or `~/.ssh` belongs to another user
+- **WHEN** the command runs
+- **THEN** it exits nonzero, the shell's own error shows, no fingerprint prints and ownership is not changed
+
+#### Scenario: The line and the command cannot drift
+- **WHEN** the forced command changes in the code
+- **THEN** the command shows the new line without a second edit, and a test that extracts the line from the command and compares it with the generated line passes
+
+#### Scenario: A host key type the app has no file name for
+- **GIVEN** the machine presented a host key of a type other than ED25519, ECDSA or RSA
+- **WHEN** the manual detail of step 2 shows
+- **THEN** the command's fingerprint invocation prints the fingerprints of every `/etc/ssh/ssh_host_*_key.pub`
+
+#### Scenario: From the Phone key row
+- **WHEN** the person opens Phone key under "This phone"
+- **THEN** the command adds the key and prints no host key, and "Copy only the key line" copies the restricted line alone
+
+#### Scenario: The command for a machine whose key is confirmed
+- **GIVEN** workstation's host key A is confirmed, from a scanned code or a comparison
+- **WHEN** the person chooses "Add it yourself" on step 2
+- **THEN** the command is the Phone key variant without the host key part, and the note under it begins "It adds this phone's key." and goes on with what the key is limited to
+
+### Requirement: A machine that cannot be reached says why
+When reaching a machine fails, in step 1 or later, the step SHALL stay on
+screen with the fields open again and SHALL say what happened and what to
+check, by kind:
+
+| Kind | When | The step says |
+|---|---|---|
+| No answer | the connection timed out | "No answer from <address>." and to check the network or VPN and the address |
+| Refused | the address answered and refused the port | "<address> answered, but nothing listens on port <port>." and to check the OpenSSH server and the port |
+| Name not found | the name lookup failed | "The phone cannot find a machine called <address>." and to check the spelling and the VPN |
+| No route | the network says the address is out of reach | "This network has no way to <address>." and to join the same Wi-Fi or turn the VPN on |
+| Network off | the system refuses the app any socket (GrapheneOS) | today's "Network permission is off" with "Open settings" |
+| Other | anything else | "Could not connect to <address>: <reason>", with the reason as reported |
+
+The hub SHALL report the kind with the failure, so no screen has to read it
+out of an error text. The step SHALL offer "Try again", and SHALL NOT send
+the person to the Machines screen on a failure. A changed Address, User,
+Port or Name SHALL change the machine setup is about and SHALL NOT list a
+second one. A confirmed host key SHALL be preserved whenever host and port
+are unchanged, regardless of `lastConnectedMs`, including User or Name edits
+before the first successful authentication or core handshake. A changed host
+or port SHALL clear the pin and require comparison again, unless the new
+address comes from a scanned code, whose key `update_machine_pinned` sets
+in the same commit (see "A scanned code finds the machine and trusts its
+key"). Only an unpinned,
+never-connected machine may be removed and added again for a new name;
+otherwise use `update_machine`, keep the listed name and lock the Name field.
+A derived name follows an edited address only on that unpinned replacement. The Machines screen's
+card SHALL use the same words for the same kind, and the card of a machine
+that cannot be reached SHALL offer "Change the address", which opens step
+1 with that machine's fields filled in.
+
+#### Scenario: Wrong address on the same network
+- **WHEN** the person sets up `192.0.2.99`, where nothing answers, and 20 seconds pass
+- **THEN** step 1 reads "No answer from 192.0.2.99." with what to check, the fields can be edited, and "Try again" shows
+
+#### Scenario: The SSH server is not running
+- **WHEN** the machine refuses the connection on port 22
+- **THEN** step 1 reads "192.0.2.10 answered, but nothing listens on port 22." and to check the OpenSSH server and the port
+
+#### Scenario: The VPN is off
+- **WHEN** the person sets up `workstation`, a name only the VPN knows, with the VPN off
+- **THEN** step 1 reads "The phone cannot find a machine called workstation." and names the VPN as a thing to check
+
+#### Scenario: Fixing the address
+- **GIVEN** step 1 reads "No answer from 192.0.2.99." for the machine "192.0.2.99"
+- **WHEN** the person changes Address to `192.0.2.10` and taps "Try again"
+- **THEN** one machine is listed, named "192.0.2.10" with that address, and it is being reached
+
+#### Scenario: Moving a machine that worked before
+- **GIVEN** workstation has connected before and its card now reads "No answer from 192.0.2.10."
+- **WHEN** the person taps "Change the address" on the card, types `192.0.2.20` in step 1 and taps "Try again"
+- **THEN** workstation keeps its name, its trusted host key is forgotten, and step 2 asks to compare the fingerprint again
+
+#### Scenario: Trust survives an edit before authentication succeeds
+- **GIVEN** fingerprint A was confirmed, `lastConnectedMs` is null and the machine is `KeyRejected`
+- **WHEN** User changes with host and port unchanged and setup retries
+- **THEN** the same listed machine still pins A; a presented B is `HostKeyMismatch`, with both fingerprints and only the existing confirmed forget action
+
+#### Scenario: Trust survives an edit before the core handshake succeeds
+- **GIVEN** fingerprint A was confirmed, `lastConnectedMs` is null and the machine is `NotInstalled`
+- **WHEN** step 1 is opened for editing
+- **THEN** Name is filled and locked; changing User preserves A, and changing host or port clears A and requires comparison again
+
+#### Scenario: A reason the app does not know
+- **WHEN** the connection fails with a reason outside the table
+- **THEN** the step reads "Could not connect to 192.0.2.10: " followed by that reason
+
+#### Scenario: A new address from a scan keeps trust
+- **GIVEN** workstation has connected before and its card reads "No answer from 192.0.2.10."
+- **WHEN** the person taps "Change the address" and scans a code that finds it at `192.0.2.20` with key A
+- **THEN** workstation keeps its name, its address is `192.0.2.20` with A confirmed, and no comparison is asked

@@ -27,8 +27,8 @@ the pairing line from the Setup guide; a QR code appears in the terminal.
 They scan it; kudde finds the machine and lists it with its key already
 trusted, without asking them to compare anything, and goes straight to
 step 2. There, "Add it yourself" shows the command and a "Connect" button
-in place of "Compare the fingerprint"; the password way skips its trust
-dialog. Typing the address and comparing by eye stay for anyone who does
+in place of "Compare the fingerprint"; nothing connects before that tap or
+the password way, which skips its trust dialog. Typing the address and comparing by eye stay for anyone who does
 not scan.
 
 **Texts, word for word** (for approval; none ships before it):
@@ -50,13 +50,13 @@ not scan.
 | 13 | Step 1, after 5 seconds (today's) | Still no answer. This can take 20 seconds. |
 | 14 | Step 1, another key answered (revised) | <address> answered with a different key than the code: it is another machine, or something is in between. Check the port, or type the address you use for this machine. |
 | 15 | Step 1, nothing answered | The code was read, but the machine did not answer at any of its addresses. Type the address you use to reach it. |
-| 16 | Step 1, under the fields while scanned keys are held (revised) | Keys from the scanned code are kept. |
+| 16 | Step 1, under the fields while scanned keys are held (revised) | The machine's keys from the scanned code are kept: once it answers at the address you type, there is nothing to compare. |
 | 17 | Step 1, remove the held keys | Forget the scanned code |
 | 18 | Desk script, after the code (revised) | Scan this in kudde: on "Where is it?", tap "Scan the code from the machine". |
 | 19 | Desk script, under WSL | Under WSL the phone may not reach these addresses. If kudde says it found nothing, type the address you use for this machine. |
 | 20 | Desk script, without qrencode | qrencode is not installed. Install it with "sudo apt install qrencode" (Debian, Ubuntu) or "brew install qrencode" (macOS), then run this again. |
 | 21 | Desk script, without host keys | No SSH host keys found in /etc/ssh. Is the OpenSSH server installed? |
-| 22 | Desk script, terminal too small (revised; the numbers are the code's own) | Widen the terminal to at least <columns> columns and <lines> lines, then run this again. |
+| 22 | Desk script, terminal too small (revised; the numbers are what the code needs) | Make the terminal at least <columns> columns wide and <lines> lines high, then run this again. |
 | 23 | Desk script, a wrong argument | Usage: kudde-pair.sh [-p port] |
 | 24 | Step 2 for a scanned machine, above the choices (new) | The host key came from the scanned code. |
 | 25 | Step 2, "Add it yourself" for a scanned machine, in place of "Compare the fingerprint" (new) | Connect |
@@ -64,9 +64,12 @@ not scan.
 | 27 | Desk script, after line 18 (new) | SSH port <port>. If SSH listens on another port, run this again with -p and that port. |
 | 28 | Desk script, run through sudo (new) | Run this without sudo, as the user kudde signs in as. |
 | 29 | Desk script, a user name kudde cannot use (new) | kudde cannot sign in as <user>. Run this as the user kudde signs in as. |
+| 30 | Step 2, "Add it yourself" for a machine whose key is confirmed, first sentence of the note under the command (new; today's "It adds this phone's key, then prints the machine's host key." stays for an unconfirmed key, and the rest of the note is today's) | It adds this phone's key. |
 
-Lines 14, 15 and 26 replace each other's place above the fields; with
-Network off or a refused port, today's texts for those show instead.
+Lines 8 and 26 replace line 2 under the button. Lines 14 and 15 show
+above the fields; with Network off or a refused port, today's texts for
+those show there instead. A held machine's card reuses today's "Its setup
+is not finished." with "Continue setup".
 
 **Questions:**
 
@@ -103,8 +106,10 @@ Two things make it worth its cost:
   code, and adding a machine with that key already trusted.
 - On the phone: the button on step 1, the scan screen (CameraX, ZXing), the
   camera permission, and the outcomes above. A scanned machine is listed
-  with its key trusted but makes no connection until step 2's "Connect"
-  or the password way; a scanned key counts as compared.
+  with its key trusted; one that has never connected makes no connection
+  until step 2's "Connect" or the password way; a scanned key counts as
+  compared. Once a key is confirmed, "Add it yourself" shows the command
+  without the host key part.
 - The Setup guide (README "Setting up") and `docs/pairing.md` get the
   pairing line, pinned to the release, with the script's SHA-256 and the
   WSL note.
@@ -121,8 +126,10 @@ phone), finding machines without a code, iOS.
   camera use.
 - A new desk dependency, `qrencode`, only for people who scan.
 - Spec: `first-run` gains requirements; "Step 1 asks where the machine
-  is", "The host key is compared before it is trusted" and "After trust,
-  each outcome says what to do" gain the scanned key. The open change
+  is", "A machine that cannot be reached says why", "One command at the
+  machine adds the key and shows the host key", "The host key is compared
+  before it is trusted" and "After trust, each outcome says what to do"
+  gain the scanned key. The open change
   `android-client-v1` (machine-connection, "Host keys are confirmed once
   and then enforced") says the first connection shows the fingerprint; the
   scan is a second way to confirm, recorded in `decisions.md` and carried
