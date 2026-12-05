@@ -76,16 +76,20 @@ output hits the 8 MiB transport cap, the reader gets metadata and stats
 separately from subjects. Each subject can then use its capped prefix without
 losing the next row.
 
-Known limits (Codex 283, review 287c, Codex 287):
+Known limits (Codex 283, review 287c, Codex 287, review 291):
 
 - On a desk with that older Git, the probe and the call are two processes:
   a repository made a partial clone between them is read once without the
   guard.
-- On that older Git the probe must also find the format record every
-  repository's own config holds, so a `GIT_CONFIG` the core inherited
-  (which redirects `git config` alone) makes the section stay away rather
-  than pass. One pointing at another repository's config still passes,
-  as that file has the record too.
+- On that older Git the probe must also find the format record that
+  `git init` and `git clone` write into a repository's own config, so a
+  `GIT_CONFIG` the core inherited (which redirects `git config` alone)
+  makes the section stay away rather than pass. One pointing at another
+  repository's config still passes, as that file has the record too, and
+  so does one pointing at a file with the record but not all of the
+  repository's config (a promisor kept in an included file, for one). A
+  repository whose config lacks the record hides the section on that Git,
+  as a partial clone does.
 - The desk's Git is read once per connection: a Git replaced on the desk by
   an older one while the phone stays connected keeps the earlier reading
   until the next connection.
@@ -101,6 +105,9 @@ Known limits (Codex 283, review 287c, Codex 287):
   or more on Git 2.25 to 2.30 (a stat read and its probe for each merge
   too). These are the subject reads alone; the other calls of the section
   come on top.
+- A commit's files reply that lands after a refresh dropped the commit is
+  not kept. No test fails without that half of the tap fix; the next
+  refresh's prune removes such an entry anyway.
 
 ## Risks
 
