@@ -13,6 +13,10 @@ mod term;
 #[cfg(feature = "vt")]
 mod vt;
 
+pub use pairing::{
+    PairingCode, PairingError, SearchLimits, SearchOutcome, parse_pairing_code,
+    search_pairing_code, search_pairing_code_limits,
+};
 pub use password_setup::{
     ProbeOutcome, SetupCancel, SetupLimits, SetupListener, SetupOutcome, SetupPassword,
     probe_password_methods, setup_with_password, setup_with_password_limits,

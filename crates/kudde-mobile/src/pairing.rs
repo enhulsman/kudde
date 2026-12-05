@@ -2,7 +2,16 @@
 //! design D1): `KUDDE1;u=<user>;p=<port>;k=SHA256:<fp>,...;a=<addr>,...`.
 //! Parsed here once, for every platform.
 
+use std::sync::{Arc, Mutex};
+
+use russh::client;
+use russh::keys::PublicKeyOrCertificate;
+use russh::keys::ssh_key::HashAlg;
+use tokio::time::{Duration, Instant};
+
 use crate::machines::{host_ok, user_ok};
+use crate::password_setup::{SetupCancel, runtime};
+use crate::ssh::{ReachKind, SshError, connect_error, host_key_type};
 
 /// What a valid version 1 code carries.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -117,6 +126,243 @@ fn fingerprint_ok(fp: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
     })
+}
+
+/// Time limits of the search: all of it, and how long a match waits for one
+/// earlier in the code's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct SearchLimits {
+    pub total_ms: u64,
+    pub window_ms: u64,
+}
+
+/// What the search after a scan found (design D2).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum SearchOutcome {
+    /// `address` answered with `fingerprint`, a key the code lists.
+    Found {
+        address: String,
+        fingerprint: String,
+        key_type: String,
+    },
+    /// No match; `address` is the first in the code's list that answered with
+    /// another key. `ruled_out` holds every such key, for the rest of the visit.
+    Mismatch {
+        address: String,
+        ruled_out: Vec<String>,
+    },
+    /// The system refuses the app any socket.
+    NetworkOff,
+    /// No key at all; `address` answered and refused the port.
+    Refused {
+        address: String,
+    },
+    NothingAnswered,
+    Cancelled,
+}
+
+/// How one address ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Dialed {
+    Mismatch(String),
+    NetworkOff,
+    Failed(ReachKind),
+}
+
+/// The outcome without a match, from each address's end in the code's order
+/// (`None`: still open when time ran out).
+fn without_match(addresses: &[String], ends: &[Option<Dialed>]) -> SearchOutcome {
+    let mut ruled_out: Vec<String> = Vec::new();
+    let mut first_mismatch = None;
+    for (i, end) in ends.iter().enumerate() {
+        if let Some(Dialed::Mismatch(fp)) = end {
+            first_mismatch.get_or_insert(i);
+            if !ruled_out.contains(fp) {
+                ruled_out.push(fp.clone());
+            }
+        }
+    }
+    if let Some(i) = first_mismatch {
+        return SearchOutcome::Mismatch {
+            address: addresses[i].clone(),
+            ruled_out,
+        };
+    }
+    if ends.contains(&Some(Dialed::NetworkOff)) {
+        return SearchOutcome::NetworkOff;
+    }
+    // The machine answered, so the port is what to check.
+    if let Some(i) = ends
+        .iter()
+        .position(|e| *e == Some(Dialed::Failed(ReachKind::Refused)))
+    {
+        return SearchOutcome::Refused {
+            address: addresses[i].clone(),
+        };
+    }
+    SearchOutcome::NothingAnswered
+}
+
+/// Accepts only a key the code lists, and keeps what was presented.
+struct CodeKeys {
+    listed: Vec<String>,
+    presented: Arc<Mutex<Option<(String, String)>>>,
+}
+
+impl client::Handler for CodeKeys {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let PublicKeyOrCertificate::PublicKey { key, .. } = server_public_key else {
+            return Ok(false);
+        };
+        let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
+        let listed = self.listed.contains(&fingerprint);
+        *self.presented.lock().unwrap() = Some((fingerprint, host_key_type(key)));
+        Ok(listed)
+    }
+}
+
+enum End {
+    Match {
+        fingerprint: String,
+        key_type: String,
+    },
+    Other(Dialed),
+}
+
+/// One address: connect, and stop at the host key check. A refused key ends
+/// the connection inside key exchange; an accepted one is dropped unused, so
+/// no authentication request reaches any address.
+async fn dial(host: String, port: u16, listed: Vec<String>) -> End {
+    let presented = Arc::new(Mutex::new(None));
+    let handler = CodeKeys {
+        listed: listed.clone(),
+        presented: presented.clone(),
+    };
+    let config = Arc::new(client::Config::default());
+    let connected = client::connect(config, (host.as_str(), port), handler).await;
+    let seen = presented.lock().unwrap().clone();
+    match (connected, seen) {
+        (Ok(handle), Some((fingerprint, key_type))) if listed.contains(&fingerprint) => {
+            drop(handle);
+            End::Match {
+                fingerprint,
+                key_type,
+            }
+        }
+        (_, Some((fingerprint, _))) if !listed.contains(&fingerprint) => {
+            End::Other(Dialed::Mismatch(fingerprint))
+        }
+        (Ok(_), _) => End::Other(Dialed::Failed(ReachKind::Other)),
+        (Err(e), _) => End::Other(match connect_error(e) {
+            SshError::NetworkPermissionOff => Dialed::NetworkOff,
+            SshError::Connect { kind, .. } => Dialed::Failed(kind),
+            _ => Dialed::Failed(ReachKind::Other),
+        }),
+    }
+}
+
+async fn search_async(
+    addresses: &[String],
+    port: u16,
+    fingerprints: &[String],
+    limits: SearchLimits,
+    cancel: &SetupCancel,
+) -> SearchOutcome {
+    let deadline = Instant::now() + Duration::from_millis(limits.total_ms);
+    let mut dials = tokio::task::JoinSet::new();
+    for (i, address) in addresses.iter().enumerate() {
+        let (address, listed) = (address.clone(), fingerprints.to_vec());
+        dials.spawn(async move { (i, dial(address, port, listed).await) });
+    }
+    let mut ends: Vec<Option<Dialed>> = vec![None; addresses.len()];
+    // The earliest match in list order so far, and when its window closes.
+    let mut best: Option<(usize, String, String)> = None;
+    let mut window_ends = None;
+    let found = |(i, fingerprint, key_type): (usize, String, String)| SearchOutcome::Found {
+        address: addresses[i].clone(),
+        fingerprint,
+        key_type,
+    };
+    loop {
+        if let Some((i, ..)) = &best
+            && ends[..*i].iter().all(Option::is_some)
+        {
+            // Nothing earlier in the list can still answer.
+            return found(best.unwrap());
+        }
+        let wake = window_ends.map_or(deadline, |w: Instant| w.min(deadline));
+        tokio::select! {
+            () = cancel.cancelled() => return SearchOutcome::Cancelled,
+            () = tokio::time::sleep_until(wake) => {
+                // Dropping the set aborts every dial still running.
+                return match best {
+                    Some(b) => found(b),
+                    None => without_match(addresses, &ends),
+                };
+            }
+            joined = dials.join_next() => match joined {
+                None => {
+                    return match best {
+                        Some(b) => found(b),
+                        None => without_match(addresses, &ends),
+                    };
+                }
+                Some(Err(_)) => {}
+                Some(Ok((i, End::Match { fingerprint, key_type }))) => {
+                    if best.as_ref().is_none_or(|(b, ..)| i < *b) {
+                        best = Some((i, fingerprint, key_type));
+                    }
+                    window_ends.get_or_insert_with(|| {
+                        Instant::now() + Duration::from_millis(limits.window_ms)
+                    });
+                }
+                Some(Ok((i, End::Other(end)))) => ends[i] = Some(end),
+            },
+        }
+    }
+}
+
+/// Searches for the machine of a scanned code: every address at once, at
+/// most 20 seconds, a match waiting one second for an earlier one.
+#[uniffi::export]
+pub fn search_pairing_code(
+    addresses: Vec<String>,
+    port: u16,
+    fingerprints: Vec<String>,
+    cancel: Arc<SetupCancel>,
+) -> Result<SearchOutcome, SshError> {
+    search_pairing_code_limits(
+        addresses,
+        port,
+        fingerprints,
+        SearchLimits {
+            total_ms: 20_000,
+            window_ms: 1_000,
+        },
+        cancel,
+    )
+}
+
+/// [`search_pairing_code`] with other limits (tests use short ones).
+pub fn search_pairing_code_limits(
+    addresses: Vec<String>,
+    port: u16,
+    fingerprints: Vec<String>,
+    limits: SearchLimits,
+    cancel: Arc<SetupCancel>,
+) -> Result<SearchOutcome, SshError> {
+    Ok(runtime()?.block_on(search_async(
+        &addresses,
+        port,
+        &fingerprints,
+        limits,
+        &cancel,
+    )))
 }
 
 #[cfg(test)]
@@ -347,5 +593,73 @@ mod tests {
             "h".repeat(1000)
         );
         not_kudde(&long);
+    }
+
+    mod ranking {
+        use super::super::*;
+        use crate::ssh::ReachKind;
+
+        fn addrs(n: usize) -> Vec<String> {
+            (1..=n).map(|i| format!("192.0.2.{i}")).collect()
+        }
+
+        #[test]
+        fn a_mismatch_comes_first_with_every_key() {
+            let ends = [
+                Some(Dialed::Failed(ReachKind::Refused)),
+                Some(Dialed::Mismatch("SHA256:b".into())),
+                Some(Dialed::NetworkOff),
+                Some(Dialed::Mismatch("SHA256:c".into())),
+                Some(Dialed::Mismatch("SHA256:b".into())),
+            ];
+            assert_eq!(
+                without_match(&addrs(5), &ends),
+                SearchOutcome::Mismatch {
+                    address: "192.0.2.2".into(),
+                    ruled_out: vec!["SHA256:b".into(), "SHA256:c".into()],
+                }
+            );
+        }
+
+        #[test]
+        fn network_off_before_refused() {
+            let ends = [
+                Some(Dialed::Failed(ReachKind::Refused)),
+                Some(Dialed::NetworkOff),
+            ];
+            assert_eq!(without_match(&addrs(2), &ends), SearchOutcome::NetworkOff);
+        }
+
+        #[test]
+        fn the_first_refused_address() {
+            let ends = [
+                Some(Dialed::Failed(ReachKind::NameNotFound)),
+                None,
+                Some(Dialed::Failed(ReachKind::Refused)),
+                Some(Dialed::Failed(ReachKind::Refused)),
+            ];
+            assert_eq!(
+                without_match(&addrs(4), &ends),
+                SearchOutcome::Refused {
+                    address: "192.0.2.3".into()
+                }
+            );
+        }
+
+        #[test]
+        fn anything_else_is_nothing_answered() {
+            let ends = [
+                Some(Dialed::Failed(ReachKind::NoAnswer)),
+                Some(Dialed::Failed(ReachKind::NoRoute)),
+                Some(Dialed::Failed(ReachKind::NameNotFound)),
+                Some(Dialed::Failed(ReachKind::Other)),
+                None,
+            ];
+            assert_eq!(
+                without_match(&addrs(5), &ends),
+                SearchOutcome::NothingAnswered
+            );
+            assert_eq!(without_match(&[], &[]), SearchOutcome::NothingAnswered);
+        }
     }
 }
