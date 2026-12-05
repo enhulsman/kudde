@@ -266,15 +266,18 @@ last=$(tail -n 1 "$scratch/lines") || exit 1
 # The read stopped inside the excerpt: its 200 bytes are at most 256 bytes
 # on. Without the budget for them the listing is cut. Only the line the
 # read cut is looked at again: a message that starts in those 256 bytes
-# was not within the read, and waits for the next one (or, past 512 KiB,
-# is outside the window).
+# was not within the read, and waits for the 512 KiB read ($1 = probe), or
+# past 512 KiB is outside the window ($1 = far). A file that ends in those
+# bytes has no next read, so after the probe all of it is looked at.
 settle_first() {
     [ "$first" = more ] || return 0
     cut_line=$(wc -l < "$scratch/head") || return 1
     codex_read "$f" "$consumed" 256 || return 1
     consumed=$((consumed + bytes))
     cat "$scratch/chunk" >> "$scratch/head" || return 1
-    first=$(first_message "$scratch/head" "$((consumed < size))" "$((cut_line + 1))") || return 1
+    stop=$((cut_line + 1))
+    [ "$1" = far ] || [ "$consumed" -lt "$size" ] || stop=0
+    first=$(first_message "$scratch/head" "$((consumed < size))" "$stop") || return 1
     if [ "$first" = more ]; then
         echo cut
         exit 0
@@ -335,7 +338,7 @@ while IFS= read -r record; do
             first=$(first_message "$scratch/head" "$((consumed < size))") || exit 1
             # An excerpt cut at the probe can turn out to be a wrapper: the
             # read to 512 KiB then still follows.
-            settle_first || exit 1
+            settle_first probe || exit 1
             if [ -z "$first" ] && [ "$consumed" -lt "$size" ]; then
                 codex_read "$f" "$consumed" "$((far - consumed))" || exit 1
                 consumed=$((consumed + bytes))
@@ -345,7 +348,7 @@ while IFS= read -r record; do
                     echo cut
                     exit 0
                 fi
-                settle_first || exit 1
+                settle_first far || exit 1
             fi
         fi
     fi

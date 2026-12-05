@@ -1603,3 +1603,27 @@ fn only_direct_text_blocks_of_the_content_array_are_read() {
         [(id(1), None), (id(2), Some("Add a health route"))]
     );
 }
+
+#[test]
+fn a_message_after_a_cut_wrapper_in_a_file_that_ends_there_is_the_label() {
+    // The probe ends inside a wrapper; the person's message starts and the
+    // file ends within the next 256 bytes, with or without a last newline.
+    // No 512 KiB read follows, so the message is found in what was read.
+    for (i, newline) in [(1, true), (2, false)] {
+        let (root, current) = codex_tree(&format!("codex-probe-wrapper-file-end-{i}"));
+        let lines = wrapper_cut_at(&id(1), 8192, "Fix the login bug");
+        let path = rollout(&root, "12/02", &id(1));
+        write(&path, &lines, 10);
+        if !newline {
+            fs::write(&path, lines.join("\n")).unwrap();
+            touch(&path, 10);
+        }
+        assert!(fs::metadata(&path).unwrap().len() < 8192 + 256);
+        let got = listed(Agent::Codex, &current, CURRENT);
+        assert_eq!(
+            got[0].first.as_deref(),
+            Some("Fix the login bug"),
+            "newline: {newline}"
+        );
+    }
+}
