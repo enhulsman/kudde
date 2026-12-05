@@ -79,3 +79,11 @@
 - Low 6 (Android, test only): `ChatSessionRouteTest` waits for the switched id and then reads the opening the fake records just after it; a pause between the two writes in the fake can fail the assertion. How often is unknown; left as is, Android is untouched this round.
 - Known-limit wording, tightened: equivalent JSON spellings can leave ASCII folder names out too; the awk guard checks the line count and the last record, not each earlier one.
 - Green, 5 December, under the build lock: `cargo fmt -p kudde-chat --check`; Clippy on `kudde-chat`, all targets, warnings denied, zero warnings; `cargo test --locked --workspace` 861 passed, 1 ignored (856 before: 5 listing tests added). Listing suite with gawk, gawk `--posix` and mawk: 55 of 55, empty stderr. No new text a person reads, and no Android file changed.
+
+## Review of the last round (5 December)
+
+- A fresh Opus reviewer (read-only) on 7d19d44..3f8d2ea: OK after small fixes, nothing high, one medium, four low. Each new test failed with its fix reverted; the suite passed with gawk, gawk `--posix` and mawk.
+- Medium, a regression from M1's fix: when a Codex rollout ends inside the 256-byte continuation, a message that starts there was dropped (the row untitled), because no 512 KiB read follows. Red first: `a_message_after_a_cut_wrapper_in_a_file_that_ends_there_is_the_label` (with and without a last newline) got no label.
+- Fix: after the probe, the rescan stops at the cut line only while the file goes on; a file that ends in the continuation is looked at whole. After the 512 KiB read the stop stays, for the window.
+- Lows, as known-limit wording in design.md: a raw DEL in a block before the person's text; a split escaped surrogate pair ending a Codex title; the title-record limit is about object and list values only, and an escaped `cwd` key counts as no folder; the text-block limit is the literal block start.
+- Green, 5 December, under the build lock: listing suite 56 of 56 with gawk, gawk `--posix` and mawk, empty stderr; `cargo fmt -p kudde-chat --check`; Clippy on `kudde-chat`, all targets, warnings denied, zero warnings; `cargo test --locked --workspace` 862 passed, 1 ignored (861 before: 1 listing test added). No Android file and no text a person reads changed.

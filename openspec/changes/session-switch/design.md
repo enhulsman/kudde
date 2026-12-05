@@ -76,14 +76,22 @@ desk protocol.
   other sessions.
 - Records are matched in the spelling the agents write. A metadata key
   written with an escaped character (in `type`, `payload`, `id` or `cwd`)
-  is not recognised, and a Claude Code title record with a field beyond
-  its three is passed over: the session is then left out or listed
-  without its title. None of the logs checked use such spellings.
-- The first message is taken from a Claude Code text block only when its
-  `type` key comes before `text`, as Claude Code writes it. A user record
-  that also holds a tool result is passed over, text block included. A
-  wrapper whose opening `<` is written as an escape is not recognised as
-  a wrapper and can become the label.
+  is not recognised, and a Claude Code title record with a field whose
+  value is an object or a list is passed over: the session is then left
+  out, listed without its title, or (a Claude Code log whose `cwd` key is
+  escaped) taken as a log that records no folder. None of the logs
+  checked use such spellings.
+- The first message is taken from a Claude Code text block only when the
+  block starts `{"type":"text","text":"`, as Claude Code writes it, with no
+  other key or space before the text. A user record that also holds a
+  tool result is passed over, text block included. A wrapper whose
+  opening `<` is written as an escape is not recognised as a wrapper and
+  can become the label. A raw DEL character in a block before the
+  person's text ends the search in that record.
+- A Codex title whose 200-byte excerpt ends in a split escaped surrogate
+  pair (an emoji written as two escapes) keeps the title, which the phone
+  then shows as "Untitled session" without falling back to the first
+  message. The agents write such characters as UTF-8, not as escapes.
 - A Codex rollout that grows while it is listed can show the start of its
   first message as the label: its size is read before its first read, and
   a record appended in between that crosses the read's end is taken as
