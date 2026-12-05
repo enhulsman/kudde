@@ -307,6 +307,57 @@ fn exec_replies() {
         exec_of(Ok(exec_out(b"x", 0))),
         kudde_changes::Exec::Ran { code: Some(0), .. }
     ));
+    assert!(matches!(
+        exec_of(Ok(json!({"stdout": "", "stderr": "", "code": null,
+                          "timed_out": true, "truncated": false, "ms": 30}))),
+        kudde_changes::Exec::Ran {
+            code: None,
+            timed_out: true,
+            ..
+        }
+    ));
+}
+
+/// Codex 287: a reply outside the core's `ExecResult` schema is an error,
+/// never empty output with both flags false.
+#[test]
+fn a_malformed_exec_reply_is_an_error() {
+    let b64 = base64::engine::general_purpose::STANDARD.encode(FULL_CONFIG);
+    let good = exec_out(FULL_CONFIG, 0);
+    let without = |key: &str| {
+        let mut v = good.clone();
+        v.as_object_mut().unwrap().remove(key);
+        v
+    };
+    let with = |key: &str, value: Value| {
+        let mut v = good.clone();
+        v[key] = value;
+        v
+    };
+    for (name, reply) in [
+        ("Codex's case", json!({"code": 1, "stdout": "!"})),
+        ("only code and stdout", json!({"code": 0, "stdout": b64})),
+        ("no stdout", without("stdout")),
+        ("no stderr", without("stderr")),
+        ("no truncated", without("truncated")),
+        ("no timed_out", without("timed_out")),
+        ("stdout not base64", with("stdout", json!("!"))),
+        ("stderr not base64", with("stderr", json!("!"))),
+        ("stdout not a string", with("stdout", json!(7))),
+        ("truncated not a boolean", with("truncated", json!("false"))),
+        ("timed_out not a boolean", with("timed_out", json!(0))),
+        ("code a string", with("code", json!("0"))),
+        ("code a fraction", with("code", json!(0.5))),
+        ("not an object", json!("ok")),
+    ] {
+        let got = exec_of(Ok(reply));
+        assert!(
+            matches!(got, kudde_changes::Exec::Error(_)),
+            "{name}: {got:?}"
+        );
+        assert!(!kudde_changes::full_repository(got), "{name}");
+    }
+    assert!(kudde_changes::full_repository(exec_of(Ok(good))));
 }
 
 #[test]

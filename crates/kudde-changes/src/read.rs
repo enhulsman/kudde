@@ -29,22 +29,33 @@ pub enum Exec {
 }
 
 impl Exec {
-    /// A `machine.exec` result (`stdout` and `stderr` in base64).
+    /// A `machine.exec` result (`stdout` and `stderr` in base64). One
+    /// outside the core's `ExecResult` schema is an error, never empty
+    /// output (Codex 287): `stdout`, `stderr`, `truncated` and `timed_out`
+    /// present and typed, `code` a 32-bit integer or null.
     pub fn from_result(result: &serde_json::Value) -> Exec {
+        Self::checked(result).unwrap_or_else(|| Exec::Error("malformed reply".to_owned()))
+    }
+
+    fn checked(result: &serde_json::Value) -> Option<Exec> {
         use base64::Engine;
         let b64 = |k: &str| {
-            result[k]
-                .as_str()
-                .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
-                .unwrap_or_default()
+            base64::engine::general_purpose::STANDARD
+                .decode(result.get(k)?.as_str()?)
+                .ok()
         };
-        Exec::Ran {
-            code: result["code"].as_i64().map(|c| c as i32),
-            stdout: b64("stdout"),
-            stderr: b64("stderr"),
-            truncated: result["truncated"] == true,
-            timed_out: result["timed_out"] == true,
-        }
+        let flag = |k: &str| result.get(k)?.as_bool();
+        let code = match result.get("code") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(c) => Some(i32::try_from(c.as_i64()?).ok()?),
+        };
+        Some(Exec::Ran {
+            code,
+            stdout: b64("stdout")?,
+            stderr: b64("stderr")?,
+            truncated: flag("truncated")?,
+            timed_out: flag("timed_out")?,
+        })
     }
 }
 
