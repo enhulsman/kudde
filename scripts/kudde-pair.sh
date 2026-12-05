@@ -7,11 +7,13 @@
 #
 # The code is one line of text (openspec/changes/qr-pairing, design D1):
 #   KUDDE1;u=<user>;p=<port>;k=SHA256:<fp>,...;a=<address>,...
-# with every host key fingerprint in /etc/ssh, your user name, the SSH port
-# (-p, else what `sshd -T` says when it can be read, else 22) and up to five
-# addresses this machine knows for itself, the local network before a VPN.
-# Nothing secret is in it. It changes nothing on this machine. It needs
-# qrencode to draw the code.
+# with up to eight host key fingerprints from /etc/ssh, your user name, the
+# SSH port (-p; else what `sshd -T` says when it can be read; else the first
+# Port line of /etc/ssh/sshd_config.d/*.conf, then /etc/ssh/sshd_config;
+# else 22) and up to five addresses this machine knows for itself: VPN
+# first, so the address kudde keeps also works away from home, then the
+# .local name, then the rest. Nothing secret is in it. It changes nothing
+# on this machine. It needs qrencode to draw the code.
 #
 # Tests: scripts/test-kudde-pair.sh.
 
@@ -32,6 +34,13 @@ esac
 if [ -n "$port" ] || [ $# -eq 2 ]; then
     case $port in ''|*[!0-9]*|0*) usage;; esac
     [ "${#port}" -le 5 ] && [ "$port" -le 65535 ] || usage
+fi
+
+# Through sudo the code would name root, and kudde would set up a root
+# login nobody asked for. A plain root login is allowed.
+if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    echo 'Run this without sudo, as the user kudde signs in as.' >&2
+    exit 1
 fi
 
 if ! command -v qrencode > /dev/null 2>&1; then
@@ -56,23 +65,38 @@ if [ -z "$keys" ]; then
     exit 1
 fi
 
-columns=${COLUMNS:-}
-if [ -z "$columns" ] && [ -t 1 ]; then
-    columns=$(tput cols 2> /dev/null)
-fi
-case $columns in ''|*[!0-9]*) ;; *)
-    if [ "$columns" -lt 60 ]; then
-        echo 'Widen the terminal to at least 60 columns, then run this again.' >&2
-        exit 1
-    fi;;
-esac
-
+# The hub's user check (machines.rs validate, MachineForm.kt): 1 to 64
+# characters, no leading -, no white space, control character or @.
 user=$(id -un) || exit 1
+case $user in
+    ''|-*|*[[:space:]]*|*[[:cntrl:]]*|*@*) bad_user=1;;
+    *) bad_user=;;
+esac
+if [ -n "$bad_user" ] || [ "${#user}" -gt 64 ]; then
+    echo "kudde cannot sign in as $user. Run this as the user kudde signs in as." >&2
+    exit 1
+fi
 
+valid_port() {
+    case $1 in ''|*[!0-9]*|0*) return 1;; esac
+    [ "${#1}" -le 5 ] && [ "$1" -le 65535 ]
+}
+
+# `sshd -T` needs root to read the host keys; the configuration files do
+# not. Debian and Ubuntu include the drop-ins before their own Port line,
+# and sshd keeps the first value it reads.
 if [ -z "$port" ]; then
     sshd=$(command -v sshd 2> /dev/null || echo /usr/sbin/sshd)
     port=$("$sshd" -T 2> /dev/null | awk '$1 == "port" { print $2; exit }')
-    case $port in ''|*[!0-9]*) port=22;; esac
+    if ! valid_port "$port"; then
+        port=
+        for conf in "$ssh_dir"/sshd_config.d/*.conf "$ssh_dir"/sshd_config; do
+            [ -r "$conf" ] || continue
+            port=$(awk 'tolower($1) == "port" { print $2; exit }' "$conf")
+            [ -n "$port" ] && break
+        done
+        valid_port "$port" || port=22
+    fi
 fi
 
 # Interface name and IPv4 address, one pair a line.
@@ -89,24 +113,32 @@ interfaces() {
     fi
 }
 
-# Local network first, VPN interfaces last; loopback, containers and
-# bridges left out.
+# VPN interfaces first, then the rest; loopback, link-local, containers,
+# virtual machines and bridges left out.
 pairs=$(interfaces)
 addresses=$(printf '%s\n' "$pairs" | awk '
     NF != 2 { next }
-    $1 ~ /^(lo|lo0|docker|br-|veth|virbr|cni|flannel)/ { next }
-    $2 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || $2 ~ /^127\./ { next }
+    $1 ~ /^(lo|lo0|docker|br-|bridge|veth|virbr|vboxnet|lxcbr|podman|cni|flannel)/ { next }
+    $2 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || $2 ~ /^(127|169\.254)\./ { next }
     $1 ~ /^(tailscale|wg|tun|utun)/ { vpn[++v] = $2; next }
     { lan[++l] = $2 }
     END {
-        for (i = 1; i <= l; i++) print lan[i]
-        for (i = 1; i <= v; i++) print vpn[i]
+        for (i = 1; i <= v; i++) print "vpn", vpn[i]
+        for (i = 1; i <= l; i++) print "lan", lan[i]
     }')
+vpn=$(printf '%s\n' "$addresses" | awk '$1 == "vpn" { print $2 }')
+lan=$(printf '%s\n' "$addresses" | awk '$1 == "lan" { print $2 }')
 
-host=$(hostname 2> /dev/null | cut -d. -f1)
+# The name the network knows over mDNS: on macOS the Bonjour name, which
+# often differs from the host name.
+if command -v scutil > /dev/null 2>&1; then
+    host=$(scutil --get LocalHostName 2> /dev/null)
+else
+    host=$(hostname 2> /dev/null | cut -d. -f1)
+fi
 list=
 count=0
-for a in ${host:+$host.local} $addresses; do
+for a in $vpn ${host:+$host.local} $lan; do
     [ "$count" -lt 5 ] || break
     case ",$list," in *",$a,"*) continue;; esac
     list=${list:+$list,}$a
@@ -114,8 +146,35 @@ for a in ${host:+$host.local} $addresses; do
 done
 
 code="KUDDE1;u=$user;p=$port;k=$keys${list:+;a=$list}"
-qrencode -t ansiutf8 "$code" || exit 1
-echo 'Scan this in kudde: Set up a machine, then Scan the code from the machine.'
+qr=$(qrencode -t ansiutf8 -l L -m 2 "$code") || exit 1
+
+after='Scan this in kudde: on "Where is it?", tap "Scan the code from the machine".'
+after="$after
+SSH port $port. If SSH listens on another port, run this again with -p and that port."
 if grep -qi microsoft "$proc_version" 2> /dev/null; then
-    echo 'Under WSL the phone may not reach these addresses. If kudde says it found nothing, type the address you use for this machine.'
+    after="$after
+Under WSL the phone may not reach these addresses. If kudde says it found nothing, type the address you use for this machine."
 fi
+
+# The code must fit whole, or the phone cannot read it. ansiutf8 draws two
+# modules to a line, and the module count plus the 2-module margin is odd,
+# so the code is (2 x its lines - 1) columns wide. Height: the code, the
+# lines after it and one for the prompt. Unknown size: no check.
+code_lines=$(printf '%s\n' "$qr" | wc -l | tr -d ' ')
+need_columns=$((2 * code_lines - 1))
+need_lines=$((code_lines + $(printf '%s\n' "$after" | wc -l | tr -d ' ') + 1))
+columns=${COLUMNS:-}
+lines=${LINES:-}
+if [ -t 1 ]; then
+    [ -n "$columns" ] || columns=$(tput cols 2> /dev/null)
+    [ -n "$lines" ] || lines=$(tput lines 2> /dev/null)
+fi
+too_small=
+case $columns in ''|*[!0-9]*) ;; *) [ "$columns" -ge "$need_columns" ] || too_small=1;; esac
+case $lines in ''|*[!0-9]*) ;; *) [ "$lines" -ge "$need_lines" ] || too_small=1;; esac
+if [ -n "$too_small" ]; then
+    echo "Widen the terminal to at least $need_columns columns and $need_lines lines, then run this again." >&2
+    exit 1
+fi
+
+printf '%s\n%s\n' "$qr" "$after"

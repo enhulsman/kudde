@@ -33,9 +33,11 @@ setup() {
   printf 'Linux version 6.6.0 (gcc) #1 SMP\n' > "$case_dir/version"
   # The stand-in ssh-keygen reads the fingerprint from the .pub file itself.
   stub ssh-keygen '[ "$1" = -lf ] || exit 2; read -r f t < "$2" || exit 1; echo "256 $f root@workstation ($t)"'
-  stub id '[ "$1" = -un ] && echo dev'
+  stub id 'case $1 in -un) echo dev;; -u) echo 1000;; *) exit 2;; esac'
   stub hostname 'echo workstation'
-  stub qrencode "printf '%s\n' \"\$@\" > '$case_dir/qr-args'; echo '[the code]'"
+  # The stand-in qrencode writes its arguments to a file and draws a block
+  # of qr_lines lines (default one: "[the code]").
+  stub qrencode "printf '%s\n' \"\$@\" > '$case_dir/qr-args'; n=\${QR_LINES:-1}; if [ \"\$n\" = 1 ]; then echo '[the code]'; else i=0; while [ \$i -lt \$n ]; do echo '[row]'; i=\$((i + 1)); done; fi"
   key ecdsa "$EC" ECDSA
   key ed25519 "$ED" ED25519
 }
@@ -58,9 +60,10 @@ run() {
   status=0
   out=$(cd "$case_dir" && env -i PATH="$stubs:$base" HOME="$case_dir" \
     KUDDE_PAIR_SSH_DIR="$keys" KUDDE_PAIR_PROC_VERSION="$case_dir/version" \
-    ${columns:+COLUMNS=$columns} /bin/sh "$pair" "$@" 2> "$scratch/err$count") || status=$?
+    ${columns:+COLUMNS=$columns} ${lines:+LINES=$lines} ${qr_lines:+QR_LINES=$qr_lines} \
+    ${sudo_user:+SUDO_USER=$sudo_user} /bin/sh "$pair" "$@" 2> "$scratch/err$count") || status=$?
   err=$(cat "$scratch/err$count")
-  code=$(sed -n 3p "$case_dir/qr-args" 2> /dev/null || true)
+  code=$(tail -n 1 "$case_dir/qr-args" 2> /dev/null || true)
 }
 
 fail() {
@@ -81,7 +84,8 @@ expect_refusal() {
   [[ ! -e $case_dir/qr-args ]] || fail "a code was drawn"
 }
 
-after_code='Scan this in kudde: Set up a machine, then Scan the code from the machine.'
+after_code='Scan this in kudde: on "Where is it?", tap "Scan the code from the machine".'
+port_line() { printf 'SSH port %s. If SSH listens on another port, run this again with -p and that port.' "$1"; }
 wsl_line='Under WSL the phone may not reach these addresses. If kudde says it found nothing, type the address you use for this machine.'
 
 test_wifi_and_vpn() {
@@ -93,9 +97,9 @@ test_wifi_and_vpn() {
     'br-1a2b3c        UP             172.18.0.1/16 ' \
     'veth12ab@if5     UP             172.18.0.9/16 '
   run
-  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10,198.51.100.5"
-  [[ $(sed -n 1p "$case_dir/qr-args") == "-t" ]] || fail "qrencode not asked for -t"
-  [[ $out == "[the code]"$'\n'"$after_code" ]] || fail "output"
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=198.51.100.5,workstation.local,192.0.2.10"
+  [[ $(head -n 6 "$case_dir/qr-args" | tr '\n' ' ') == "-t ansiutf8 -l L -m 2 " ]] || fail "qrencode arguments"
+  [[ $out == "[the code]"$'\n'"$after_code"$'\n'"$(port_line 22)" ]] || fail "output"
 }
 
 test_no_qrencode() {
@@ -124,18 +128,81 @@ test_unreadable_fingerprints_are_left_out() {
   expect_refusal "No SSH host keys found in $keys. Is the OpenSSH server installed?"
 }
 
-test_narrow_terminal() {
+# A code of 31 lines is 61 columns wide (2 x 31 - 1: an odd module count
+# plus a 2-module margin, two modules to a line); it needs its own lines,
+# the two lines after it and one for the prompt.
+test_terminal_too_short() {
   setup
   ip_lines 'wlan0 UP 192.0.2.10/24'
-  columns=59 run
-  expect_refusal 'Widen the terminal to at least 60 columns, then run this again.'
+  qr_lines=31 columns=80 lines=24 run
+  [[ $status -eq 1 ]] || fail "exit $status, wanted 1"
+  [[ $err == 'Widen the terminal to at least 61 columns and 34 lines, then run this again.' ]] || fail "stderr"
+  [[ $out == "" ]] || fail "a code was printed"
 }
 
-test_wide_enough_terminal() {
+test_terminal_too_narrow() {
   setup
   ip_lines 'wlan0 UP 192.0.2.10/24'
-  columns=60 run
+  qr_lines=45 columns=88 lines=60 run
+  [[ $status -eq 1 ]] || fail "exit $status, wanted 1"
+  [[ $err == 'Widen the terminal to at least 89 columns and 48 lines, then run this again.' ]] || fail "stderr"
+  [[ $out == "" ]] || fail "a code was printed"
+}
+
+test_terminal_just_large_enough() {
+  setup
+  ip_lines 'wlan0 UP 192.0.2.10/24'
+  qr_lines=31 columns=61 lines=34 run
   expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10"
+  [[ $(printf '%s\n' "$out" | grep -c '^\[row\]$') -eq 31 ]] || fail "the code was not printed whole"
+}
+
+test_wsl_counts_its_line() {
+  setup
+  printf 'Linux version 6.6.87.2-microsoft-standard-WSL2 (root@host) #1 SMP\n' > "$case_dir/version"
+  ip_lines 'eth0 UP 192.0.2.30/20'
+  qr_lines=31 columns=61 lines=34 run
+  [[ $status -eq 1 ]] || fail "exit $status, wanted 1"
+  [[ $err == 'Widen the terminal to at least 61 columns and 35 lines, then run this again.' ]] || fail "stderr"
+}
+
+test_size_unknown_is_not_checked() {
+  setup
+  ip_lines 'wlan0 UP 192.0.2.10/24'
+  qr_lines=45 run
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10"
+}
+
+test_through_sudo() {
+  setup
+  stub id 'case $1 in -un) echo root;; -u) echo 0;; *) exit 2;; esac'
+  ip_lines 'wlan0 UP 192.0.2.10/24'
+  sudo_user=dev run
+  expect_refusal 'Run this without sudo, as the user kudde signs in as.'
+}
+
+test_root_login_is_allowed() {
+  setup
+  stub id 'case $1 in -un) echo root;; -u) echo 0;; *) exit 2;; esac'
+  ip_lines 'wlan0 UP 192.0.2.10/24'
+  run
+  expect_code "KUDDE1;u=root;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10"
+}
+
+test_user_kudde_cannot_use() {
+  for bad in 'dev@corp.example.org' '-dev' 'Domain User'; do
+    setup
+    stub id "case \$1 in -un) echo '$bad';; -u) echo 1000;; *) exit 2;; esac"
+    ip_lines 'wlan0 UP 192.0.2.10/24'
+    run
+    expect_refusal "kudde cannot sign in as $bad. Run this as the user kudde signs in as."
+  done
+  setup
+  stub id "case \$1 in -un) printf 'u%.0s' \$(seq 65);; -u) echo 1000;; *) exit 2;; esac"
+  ln -sf "$(command -v seq)" "$stubs/seq"
+  ip_lines 'wlan0 UP 192.0.2.10/24'
+  run
+  [[ $status -eq 1 && $err == "kudde cannot sign in as "* ]] || fail "a 65-character user"
 }
 
 test_port_given_by_hand() {
@@ -152,6 +219,37 @@ test_port_from_sshd() {
   stub sshd '[ "$1" = -T ] && printf "port 4022\naddressfamily any\n"'
   run
   expect_code "KUDDE1;u=dev;p=4022;k=$EC,$ED;a=workstation.local,192.0.2.10"
+}
+
+test_port_from_a_drop_in() {
+  setup
+  ip_lines 'wlan0 UP 192.0.2.10/24'
+  stub sshd 'echo "sshd: no hostkeys available -- exiting." >&2; exit 1'
+  mkdir -p "$keys/sshd_config.d"
+  printf '# Port 9999\nPasswordAuthentication no\n' > "$keys/sshd_config.d/05-auth.conf"
+  printf '  port 8022\nPort 8023\n' > "$keys/sshd_config.d/10-port.conf"
+  printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 8024\n' > "$keys/sshd_config"
+  run
+  expect_code "KUDDE1;u=dev;p=8022;k=$EC,$ED;a=workstation.local,192.0.2.10"
+  [[ $out == *"$(port_line 8022)" ]] || fail "port line"
+}
+
+test_port_from_sshd_config() {
+  setup
+  ip_lines 'wlan0 UP 192.0.2.10/24'
+  stub sshd 'exit 1'
+  printf '#Port 22\nPort 8024\n' > "$keys/sshd_config"
+  run
+  expect_code "KUDDE1;u=dev;p=8024;k=$EC,$ED;a=workstation.local,192.0.2.10"
+}
+
+test_bad_port_in_config_means_22() {
+  setup
+  ip_lines 'wlan0 UP 192.0.2.10/24'
+  stub sshd 'exit 1'
+  printf 'Port 70000\n' > "$keys/sshd_config"
+  run
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10"
 }
 
 test_sshd_unreadable_means_22() {
@@ -179,7 +277,7 @@ test_under_wsl() {
   ip_lines 'eth0 UP 192.0.2.30/20'
   run
   expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.30"
-  [[ $out == "[the code]"$'\n'"$after_code"$'\n'"$wsl_line" ]] || fail "WSL line"
+  [[ $out == "[the code]"$'\n'"$after_code"$'\n'"$(port_line 22)"$'\n'"$wsl_line" ]] || fail "WSL line"
 }
 
 test_at_most_five_addresses() {
@@ -188,7 +286,7 @@ test_at_most_five_addresses() {
     'eth0 UP 192.0.2.1/24' 'eth1 UP 192.0.2.2/24' 'eth2 UP 192.0.2.3/24' \
     'eth3 UP 192.0.2.4/24' 'eth4 UP 192.0.2.5/24'
   run
-  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4"
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=198.51.100.9,workstation.local,192.0.2.1,192.0.2.2,192.0.2.3"
 }
 
 test_several_addresses_and_duplicates() {
@@ -220,8 +318,17 @@ test_macos_ifconfig() {
   setup
   printf 'lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n\tinet 127.0.0.1 netmask 0xff000000\nutun3: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280\n\tinet 198.51.100.5 --> 198.51.100.5 netmask 0xffffffff\nen0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n\tinet6 fe80::1%%en0 prefixlen 64 scopeid 0x6\n\tinet 192.0.2.40 netmask 0xffffff00 broadcast 192.0.2.255\nen1: flags=8822<BROADCAST,SMART,SIMPLEX,MULTICAST> mtu 1500\n\tinet 192.0.2.41 netmask 0xffffff00\n' > "$case_dir/ifconfig-out"
   stub ifconfig "cat '$case_dir/ifconfig-out'"
+  stub scutil '[ "$1 $2" = "--get LocalHostName" ] && echo Studio-Mac'
   run
-  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.40,198.51.100.5"
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=198.51.100.5,Studio-Mac.local,192.0.2.40"
+}
+
+test_more_left_out() {
+  setup
+  ip_lines 'vboxnet0 UP 192.0.2.50/24' 'lxcbr0 UP 192.0.2.51/24' 'podman0 UP 192.0.2.52/24' \
+    'bridge100 UP 192.0.2.53/24' 'eth0 UP 169.254.10.1/16 192.0.2.10/24'
+  run
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10"
 }
 
 test_no_address_tool() {
@@ -240,7 +347,7 @@ test_nothing_written() {
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
-  columns=
+  columns= lines= qr_lines= sudo_user=
   "$t"
 done
 
