@@ -17,42 +17,64 @@ draft):
    is asked only when "Scan" is tapped. Two new Android dependencies.
 4. **When:** 1.x, after the open fix rounds merge.
 
-**Still yours:** the new texts below, word for word, and the render of the
-scan screen before it is built.
+**Still yours:** the texts below, word for word (lines marked "revised"
+or "new" come from the review of this spec), two questions, and the render
+of the scan screen before it is built.
 
 **What changes for people:** on "Where is it?", a button "Scan the code
 from the machine" sits above the address field. At the machine they run
-one line from the Setup guide; a QR code appears in the terminal. They scan
-it; kudde finds the machine, trusts its key without asking them to compare
-anything, and goes on to step 2 as today. Typing the address and comparing
-by eye stay for anyone who does not scan.
+the pairing line from the Setup guide; a QR code appears in the terminal.
+They scan it; kudde finds the machine and lists it with its key already
+trusted, without asking them to compare anything, and goes straight to
+step 2. There, "Add it yourself" shows the command and a "Connect" button
+in place of "Compare the fingerprint"; the password way skips its trust
+dialog. Typing the address and comparing by eye stay for anyone who does
+not scan.
 
-**New texts, word for word** (for approval; none ships before it):
+**Texts, word for word** (for approval; none ships before it):
 
-| Where | Text |
-|---|---|
-| Step 1, button above Address | Scan the code from the machine |
-| Under the button | On the machine, run the line from the Setup guide. |
-| Scan screen title | Scan the code |
-| Scan screen, under the viewfinder | Point the camera at the code in the terminal. |
-| Scan screen, close | Cancel |
-| Before the camera permission | kudde uses the camera only to read the code. |
-| Before the camera permission, buttons | Not now, Continue |
-| Camera refused (step 1, in place of the button's line) | kudde cannot use the camera. Type the address below, or allow the camera in Settings. |
-| Camera refused, button | Open settings |
-| Scan screen, a code that is not kudde's | This is not a code from the kudde setup line. |
-| Scan screen, a code from a newer kudde | This code is from a newer kudde. Update kudde on this phone. |
-| Step 1, after a scan | Code read. Looking for the machine… |
-| Step 1, after 5 seconds | Still no answer. This can take 20 seconds. (today's text) |
-| Step 1, another key answered | Something answered at <address> with a different key than the code. Do not continue on this network. |
-| Step 1, nothing answered | The code was read, but the machine did not answer at any of its addresses. Type the address you use to reach it. |
-| Step 1, under the fields while a scanned key is held | Host key from the code: <type> <fingerprint> |
-| Step 1, remove the held key | Forget the scanned code |
-| Desk script, after the code | Scan this in kudde: Set up a machine, then Scan the code from the machine. |
-| Desk script, under WSL | Under WSL the phone may not reach these addresses. If kudde says it found nothing, type the address you use for this machine. |
-| Desk script, without qrencode | qrencode is not installed. Install it with "sudo apt install qrencode" (Debian, Ubuntu) or "brew install qrencode" (macOS), then run this again. |
-| Desk script, without host keys | No SSH host keys found in /etc/ssh. Is the OpenSSH server installed? |
-| Desk script, terminal too narrow | Widen the terminal to at least 60 columns, then run this again. |
+| # | Where | Text |
+|---|---|---|
+| 1 | Step 1, button above Address | Scan the code from the machine |
+| 2 | Under the button (revised; "Setup guide" is the link the app already has) | On the machine, run the pairing line from the Setup guide. |
+| 3 | Scan screen title | Scan the code |
+| 4 | Scan screen, under the viewfinder | Point the camera at the code in the terminal. |
+| 5 | Scan screen, close | Cancel |
+| 6 | Before the camera permission | kudde uses the camera only to read the code. |
+| 7 | Before the camera permission, buttons | Not now, Continue |
+| 8 | Camera refused, in place of line 2 (revised) | kudde may not use the camera. Type the address below, or allow the camera in Settings. |
+| 9 | Camera refused, button (today's) | Open settings |
+| 10 | Scan screen, a code that is not kudde's | This is not a code from the kudde setup line. |
+| 11 | Scan screen, a code from a newer kudde | This code is from a newer kudde. Update kudde on this phone. |
+| 12 | Step 1, after a scan | Code read. Looking for the machine… |
+| 13 | Step 1, after 5 seconds (today's) | Still no answer. This can take 20 seconds. |
+| 14 | Step 1, another key answered (revised) | <address> answered with a different key than the code: it is another machine, or something is in between. Check the port, or type the address you use for this machine. |
+| 15 | Step 1, nothing answered | The code was read, but the machine did not answer at any of its addresses. Type the address you use to reach it. |
+| 16 | Step 1, under the fields while scanned keys are held (revised) | Keys from the scanned code are kept. |
+| 17 | Step 1, remove the held keys | Forget the scanned code |
+| 18 | Desk script, after the code (revised) | Scan this in kudde: on "Where is it?", tap "Scan the code from the machine". |
+| 19 | Desk script, under WSL | Under WSL the phone may not reach these addresses. If kudde says it found nothing, type the address you use for this machine. |
+| 20 | Desk script, without qrencode | qrencode is not installed. Install it with "sudo apt install qrencode" (Debian, Ubuntu) or "brew install qrencode" (macOS), then run this again. |
+| 21 | Desk script, without host keys | No SSH host keys found in /etc/ssh. Is the OpenSSH server installed? |
+| 22 | Desk script, terminal too small (revised; the numbers are the code's own) | Widen the terminal to at least <columns> columns and <lines> lines, then run this again. |
+| 23 | Desk script, a wrong argument | Usage: kudde-pair.sh [-p port] |
+| 24 | Step 2 for a scanned machine, above the choices (new) | The host key came from the scanned code. |
+| 25 | Step 2, "Add it yourself" for a scanned machine, in place of "Compare the fingerprint" (new) | Connect |
+| 26 | Step 1, the camera is allowed but cannot be opened (new) | The camera cannot be opened. Type the address below. |
+| 27 | Desk script, after line 18 (new) | SSH port <port>. If SSH listens on another port, run this again with -p and that port. |
+| 28 | Desk script, run through sudo (new) | Run this without sudo, as the user kudde signs in as. |
+| 29 | Desk script, a user name kudde cannot use (new) | kudde cannot sign in as <user>. Run this as the user kudde signs in as. |
+
+Lines 14, 15 and 26 replace each other's place above the fields; with
+Network off or a refused port, today's texts for those show instead.
+
+**Questions:**
+
+- Line 19 shows on every run of the script on a WSL desk. Keep it? Pick:
+  keep.
+- Show the pairing line itself in step 1, with Copy and Share as step 2
+  does with its command? Pick: no, it stays in the Setup guide; step 1
+  keeps one line of text.
 
 ## Why
 
@@ -64,7 +86,11 @@ Two things make it worth its cost:
   account's password to whatever answered at the address. Today that rests
   on trust on first use, because few people compare a fingerprint. With a
   scanned code the key is pinned before any password exists, so an
-  impostor gets nothing.
+  impostor on the network gets nothing. What it does not cover: a code
+  from somewhere other than your own machine's terminal (a web page, a
+  chat, a screenshot) is trusted just the same, and the password would go
+  to that machine. The guide says to scan only a code your own terminal
+  shows.
 - **No typing and no comparing.** An address and a 43-character
   fingerprint are the two most error-prone moments of setup.
 
@@ -76,9 +102,12 @@ Two things make it worth its cost:
   code's addresses at once and keeps one that answers with a key from the
   code, and adding a machine with that key already trusted.
 - On the phone: the button on step 1, the scan screen (CameraX, ZXing), the
-  camera permission, and the outcomes above. Step 2 and later are
-  unchanged; a scanned key counts as compared.
-- The Setup guide and `docs/` get the one line and the WSL note.
+  camera permission, and the outcomes above. A scanned machine is listed
+  with its key trusted but makes no connection until step 2's "Connect"
+  or the password way; a scanned key counts as compared.
+- The Setup guide (README "Setting up") and `docs/pairing.md` get the
+  pairing line, pinned to the release, with the script's SHA-256 and the
+  WSL note.
 
 Out: installing the phone key by scanning (the machine cannot scan the
 phone), finding machines without a code, iOS.
@@ -91,5 +120,10 @@ phone), finding machines without a code, iOS.
 - The first runtime permission besides notifications, and the first
   camera use.
 - A new desk dependency, `qrencode`, only for people who scan.
-- Spec: `first-run` gains requirements; "The host key is compared before
-  it is trusted" gains the scanned key as a way to compare.
+- Spec: `first-run` gains requirements; "Step 1 asks where the machine
+  is", "The host key is compared before it is trusted" and "After trust,
+  each outcome says what to do" gain the scanned key. The open change
+  `android-client-v1` (machine-connection, "Host keys are confirmed once
+  and then enforced") says the first connection shows the fingerprint; the
+  scan is a second way to confirm, recorded in `decisions.md` and carried
+  into machine-connection when that change archives.
