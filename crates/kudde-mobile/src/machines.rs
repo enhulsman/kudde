@@ -107,26 +107,34 @@ pub fn validate(name: &str, host: &str, port: u16, user: &str) -> Result<(), Lis
     if name != name.trim() {
         return invalid("the name must not start or end with a space");
     }
-    if host.is_empty()
-        || host.len() > HOST_MAX
-        || host.chars().any(|c| c.is_whitespace() || c.is_control())
-        || host.starts_with('-')
-    {
+    if !host_ok(host) {
         return invalid("the host must be a name or address without spaces");
     }
     if port == 0 {
         return invalid("the port must be 1 to 65535");
     }
-    if user.is_empty()
+    if !user_ok(user) {
+        return invalid("the user must be a login name without spaces or @");
+    }
+    Ok(())
+}
+
+/// The host part of [`validate`]; also checks a pairing code's addresses.
+pub(crate) fn host_ok(host: &str) -> bool {
+    !(host.is_empty()
+        || host.len() > HOST_MAX
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || host.starts_with('-'))
+}
+
+/// The user part of [`validate`]; also checks a pairing code's user.
+pub(crate) fn user_ok(user: &str) -> bool {
+    !(user.is_empty()
         || user.len() > USER_MAX
         || user
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '@')
-        || user.starts_with('-')
-    {
-        return invalid("the user must be a login name without spaces or @");
-    }
-    Ok(())
+        || user.starts_with('-'))
 }
 
 impl MachineList {

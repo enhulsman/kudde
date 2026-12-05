@@ -4,6 +4,7 @@ mod hub;
 pub mod keys_row;
 mod link;
 mod machines;
+mod pairing;
 mod password_setup;
 mod ssh;
 mod synthetic;
