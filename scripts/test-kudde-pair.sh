@@ -97,7 +97,7 @@ test_wifi_and_vpn() {
     'br-1a2b3c        UP             172.18.0.1/16 ' \
     'veth12ab@if5     UP             172.18.0.9/16 '
   run
-  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=198.51.100.5,workstation.local,192.0.2.10"
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10,198.51.100.5"
   [[ $(head -n 6 "$case_dir/qr-args" | tr '\n' ' ') == "-t ansiutf8 -l L -m 2 " ]] || fail "qrencode arguments"
   [[ $out == "[the code]"$'\n'"$after_code"$'\n'"$(port_line 22)" ]] || fail "output"
 }
@@ -129,14 +129,15 @@ test_unreadable_fingerprints_are_left_out() {
 }
 
 # A code of 31 lines is 61 columns wide (2 x 31 - 1: an odd module count
-# plus a 2-module margin, two modules to a line); it needs its own lines,
-# the two lines after it and one for the prompt.
+# plus a 2-module margin, two modules to a line). It needs its own lines,
+# the rows the lines after it wrap to at the width it will have (76 and 82
+# characters; WSL adds 125), and one row for the prompt.
 test_terminal_too_short() {
   setup
   ip_lines 'wlan0 UP 192.0.2.10/24'
   qr_lines=31 columns=80 lines=24 run
   [[ $status -eq 1 ]] || fail "exit $status, wanted 1"
-  [[ $err == 'Widen the terminal to at least 61 columns and 34 lines, then run this again.' ]] || fail "stderr"
+  [[ $err == 'Make the terminal at least 61 columns wide and 35 lines high, then run this again.' ]] || fail "stderr"
   [[ $out == "" ]] || fail "a code was printed"
 }
 
@@ -145,25 +146,33 @@ test_terminal_too_narrow() {
   ip_lines 'wlan0 UP 192.0.2.10/24'
   qr_lines=45 columns=88 lines=60 run
   [[ $status -eq 1 ]] || fail "exit $status, wanted 1"
-  [[ $err == 'Widen the terminal to at least 89 columns and 48 lines, then run this again.' ]] || fail "stderr"
+  [[ $err == 'Make the terminal at least 89 columns wide and 48 lines high, then run this again.' ]] || fail "stderr"
   [[ $out == "" ]] || fail "a code was printed"
 }
 
 test_terminal_just_large_enough() {
   setup
   ip_lines 'wlan0 UP 192.0.2.10/24'
-  qr_lines=31 columns=61 lines=34 run
+  qr_lines=31 columns=61 lines=36 run
   expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10"
   [[ $(printf '%s\n' "$out" | grep -c '^\[row\]$') -eq 31 ]] || fail "the code was not printed whole"
+}
+
+test_wrapped_lines_count() {
+  setup
+  ip_lines 'wlan0 UP 192.0.2.10/24'
+  qr_lines=31 columns=61 lines=35 run
+  [[ $status -eq 1 ]] || fail "exit $status, wanted 1"
+  [[ $err == 'Make the terminal at least 61 columns wide and 36 lines high, then run this again.' ]] || fail "stderr"
 }
 
 test_wsl_counts_its_line() {
   setup
   printf 'Linux version 6.6.87.2-microsoft-standard-WSL2 (root@host) #1 SMP\n' > "$case_dir/version"
   ip_lines 'eth0 UP 192.0.2.30/20'
-  qr_lines=31 columns=61 lines=34 run
+  qr_lines=31 columns=61 lines=36 run
   [[ $status -eq 1 ]] || fail "exit $status, wanted 1"
-  [[ $err == 'Widen the terminal to at least 61 columns and 35 lines, then run this again.' ]] || fail "stderr"
+  [[ $err == 'Make the terminal at least 61 columns wide and 39 lines high, then run this again.' ]] || fail "stderr"
 }
 
 test_size_unknown_is_not_checked() {
@@ -190,7 +199,7 @@ test_root_login_is_allowed() {
 }
 
 test_user_kudde_cannot_use() {
-  for bad in 'dev@corp.example.org' '-dev' 'Domain User'; do
+  for bad in 'dev@corp.example.org' '-dev' 'Domain User' 'dév'; do
     setup
     stub id "case \$1 in -un) echo '$bad';; -u) echo 1000;; *) exit 2;; esac"
     ip_lines 'wlan0 UP 192.0.2.10/24'
@@ -286,7 +295,7 @@ test_at_most_five_addresses() {
     'eth0 UP 192.0.2.1/24' 'eth1 UP 192.0.2.2/24' 'eth2 UP 192.0.2.3/24' \
     'eth3 UP 192.0.2.4/24' 'eth4 UP 192.0.2.5/24'
   run
-  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=198.51.100.9,workstation.local,192.0.2.1,192.0.2.2,192.0.2.3"
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4"
 }
 
 test_several_addresses_and_duplicates() {
@@ -320,7 +329,23 @@ test_macos_ifconfig() {
   stub ifconfig "cat '$case_dir/ifconfig-out'"
   stub scutil '[ "$1 $2" = "--get LocalHostName" ] && echo Studio-Mac'
   run
-  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=198.51.100.5,Studio-Mac.local,192.0.2.40"
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=Studio-Mac.local,192.0.2.40,198.51.100.5"
+}
+
+test_tailscale_ssh_leaves_its_address_out() {
+  setup
+  ip_lines 'tailscale0 UNKNOWN 198.51.100.5/32' 'wg0 UNKNOWN 198.51.100.9/32' 'wlan0 UP 192.0.2.10/24'
+  stub tailscale '[ "$1 $2" = "debug prefs" ] && printf "{\n  \"RunSSH\": true,\n  \"WantRunning\": true\n}\n"'
+  run
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10,198.51.100.9"
+}
+
+test_tailscale_without_ssh_keeps_its_address() {
+  setup
+  ip_lines 'tailscale0 UNKNOWN 198.51.100.5/32' 'wlan0 UP 192.0.2.10/24'
+  stub tailscale '[ "$1 $2" = "debug prefs" ] && printf "{\n  \"RunSSH\": false\n}\n"'
+  run
+  expect_code "KUDDE1;u=dev;p=22;k=$EC,$ED;a=workstation.local,192.0.2.10,198.51.100.5"
 }
 
 test_more_left_out() {

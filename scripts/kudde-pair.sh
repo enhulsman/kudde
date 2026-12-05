@@ -10,9 +10,10 @@
 # with up to eight host key fingerprints from /etc/ssh, your user name, the
 # SSH port (-p; else what `sshd -T` says when it can be read; else the first
 # Port line of /etc/ssh/sshd_config.d/*.conf, then /etc/ssh/sshd_config;
-# else 22) and up to five addresses this machine knows for itself: VPN
-# first, so the address kudde keeps also works away from home, then the
-# .local name, then the rest. Nothing secret is in it. It changes nothing
+# else 22) and up to five addresses this machine knows for itself: the
+# .local name, then local addresses, VPN addresses last. With Tailscale SSH
+# on, the Tailscale address is left out: Tailscale SSH answers there and
+# ignores the phone key. Nothing secret is in it. It changes nothing
 # on this machine. It needs qrencode to draw the code.
 #
 # Tests: scripts/test-kudde-pair.sh.
@@ -66,10 +67,11 @@ if [ -z "$keys" ]; then
 fi
 
 # The hub's user check (machines.rs validate, MachineForm.kt): 1 to 64
-# characters, no leading -, no white space, control character or @.
+# characters, no leading -, no white space, control character or @; and
+# plain ASCII, as the code must be.
 user=$(id -un) || exit 1
 case $user in
-    ''|-*|*[[:space:]]*|*[[:cntrl:]]*|*@*) bad_user=1;;
+    ''|-*|*[!!-~]*|*@*) bad_user=1;;
     *) bad_user=;;
 esac
 if [ -n "$bad_user" ] || [ "${#user}" -gt 64 ]; then
@@ -84,7 +86,9 @@ valid_port() {
 
 # `sshd -T` needs root to read the host keys; the configuration files do
 # not. Debian and Ubuntu include the drop-ins before their own Port line,
-# and sshd keeps the first value it reads.
+# and sshd keeps the first value it reads. Not read: launchd's port on
+# macOS, `Port=<n>`, `ListenAddress host:port`, and an Include placed last;
+# the port line after the code shows what was used.
 if [ -z "$port" ]; then
     sshd=$(command -v sshd 2> /dev/null || echo /usr/sbin/sshd)
     port=$("$sshd" -T 2> /dev/null | awk '$1 == "port" { print $2; exit }')
@@ -113,11 +117,18 @@ interfaces() {
     fi
 }
 
-# VPN interfaces first, then the rest; loopback, link-local, containers,
-# virtual machines and bridges left out.
+# Local addresses first, VPN interfaces last; loopback, link-local,
+# containers, virtual machines and bridges left out, and Tailscale's when
+# Tailscale SSH is on.
+skip_tailscale=
+if command -v tailscale > /dev/null 2>&1 &&
+    tailscale debug prefs 2> /dev/null | grep -q '"RunSSH": *true'; then
+    skip_tailscale=1
+fi
 pairs=$(interfaces)
-addresses=$(printf '%s\n' "$pairs" | awk '
+addresses=$(printf '%s\n' "$pairs" | awk -v skip_tailscale="$skip_tailscale" '
     NF != 2 { next }
+    skip_tailscale != "" && $1 ~ /^tailscale/ { next }
     $1 ~ /^(lo|lo0|docker|br-|bridge|veth|virbr|vboxnet|lxcbr|podman|cni|flannel)/ { next }
     $2 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || $2 ~ /^(127|169\.254)\./ { next }
     $1 ~ /^(tailscale|wg|tun|utun)/ { vpn[++v] = $2; next }
@@ -138,7 +149,7 @@ else
 fi
 list=
 count=0
-for a in $vpn ${host:+$host.local} $lan; do
+for a in ${host:+$host.local} $lan $vpn; do
     [ "$count" -lt 5 ] || break
     case ",$list," in *",$a,"*) continue;; esac
     list=${list:+$list,}$a
@@ -156,24 +167,44 @@ if grep -qi microsoft "$proc_version" 2> /dev/null; then
 Under WSL the phone may not reach these addresses. If kudde says it found nothing, type the address you use for this machine."
 fi
 
-# The code must fit whole, or the phone cannot read it. ansiutf8 draws two
-# modules to a line, and the module count plus the 2-module margin is odd,
-# so the code is (2 x its lines - 1) columns wide. Height: the code, the
-# lines after it and one for the prompt. Unknown size: no check.
+# The code must fit whole, or the phone cannot read it. With an even
+# margin, qrencode's ansiutf8 prints half the margin above and below and
+# two modules to a line, and the module count is odd, so the code is
+# (2 x its lines - 1) columns wide. Height: the code, the rows the lines
+# after it wrap to at the width the terminal will have, and one for the
+# prompt. Unknown size: no check.
 code_lines=$(printf '%s\n' "$qr" | wc -l | tr -d ' ')
 need_columns=$((2 * code_lines - 1))
-need_lines=$((code_lines + $(printf '%s\n' "$after" | wc -l | tr -d ' ') + 1))
 columns=${COLUMNS:-}
 lines=${LINES:-}
-if [ -t 1 ]; then
-    [ -n "$columns" ] || columns=$(tput cols 2> /dev/null)
-    [ -n "$lines" ] || lines=$(tput lines 2> /dev/null)
+if [ -t 1 ] && { [ -z "$columns" ] || [ -z "$lines" ]; }; then
+    size=$(stty size < /dev/tty 2> /dev/null)
+    case $size in
+        *[0-9]' '[0-9]*)
+            [ -n "$lines" ] || lines=${size% *}
+            [ -n "$columns" ] || columns=${size#* };;
+        *)
+            [ -n "$columns" ] || columns=$(tput cols 2> /dev/null)
+            [ -n "$lines" ] || lines=$(tput lines 2> /dev/null);;
+    esac
 fi
+case $columns in ''|*[!0-9]*) columns=;; esac
+case $lines in ''|*[!0-9]*) lines=;; esac
+width=$need_columns
+if [ -n "$columns" ] && [ "$columns" -gt "$width" ]; then width=$columns; fi
+need_lines=$((code_lines + 1))
+while IFS= read -r line; do
+    rows=$(((${#line} + width - 1) / width))
+    [ "$rows" -ge 1 ] || rows=1
+    need_lines=$((need_lines + rows))
+done << EOF
+$after
+EOF
 too_small=
-case $columns in ''|*[!0-9]*) ;; *) [ "$columns" -ge "$need_columns" ] || too_small=1;; esac
-case $lines in ''|*[!0-9]*) ;; *) [ "$lines" -ge "$need_lines" ] || too_small=1;; esac
+if [ -n "$columns" ] && [ "$columns" -lt "$need_columns" ]; then too_small=1; fi
+if [ -n "$lines" ] && [ "$lines" -lt "$need_lines" ]; then too_small=1; fi
 if [ -n "$too_small" ]; then
-    echo "Widen the terminal to at least $need_columns columns and $need_lines lines, then run this again." >&2
+    echo "Make the terminal at least $need_columns columns wide and $need_lines lines high, then run this again." >&2
     exit 1
 fi
 
