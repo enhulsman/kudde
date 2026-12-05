@@ -63,3 +63,19 @@
 - Red before fix 2: `a_short_read_split_on_blank_lines_is_a_listing_failure` (an awk emulating BusyBox, newest name `a\n\nb\n\nc.jsonl`) and `an_awk_that_escapes_a_backslash_wrongly_is_a_listing_failure` both got exit 0.
 - Fix 2: the script appends a check record, a backslash and a newline, after the sorted list. The listing fails unless the awk wrote exactly one line per record and the last line is that record escaped (`end\0134\0012`); the loop stops at it. With real BusyBox awk the blank-line folder and a folder holding only the current log now exit 1; gawk and mawk list them as before.
 - Green, 5 December, under the build lock: `cargo fmt -p kudde-chat --check`; Clippy on `kudde-chat`, all targets, warnings denied, zero warnings; `cargo test --locked --workspace` 856 passed, 1 ignored (853 before: 3 listing tests added). Listing suite with gawk, gawk `--posix` and mawk: 50 of 50, empty stderr. With BusyBox awk every listing fails (exit 1), the known limit. No text a person sees changed: a failed listing shows the existing "Could not read the sessions: unexpected output". macOS awk is still unchecked (not on this machine).
+
+## Last round (Codex 289)
+
+- Codex 289 (read-only recheck of 7d19d44): needs rework, three medium findings and three low ones; no further Codex round. This round fixes M1 and M3, and M2 within the content array; the rest are known limits in design.md.
+- Red before implementation, five tests from Codex's fixtures:
+  - `a_message_starting_after_a_wrapper_the_probe_cut_is_read_on_not_cut` (M1): the probe ends ten bytes into a wrapper that ends within the next 256 bytes, where the person's message starts and runs past them. Got a listing panic on `cut`.
+  - `a_message_starting_past_the_512_kib_read_is_not_the_label` (M1, the window): the same shape at 512 KiB. Got "Beyond the window" as the label, from outside D3's window.
+  - `a_codex_title_of_an_escaped_space_falls_back_to_the_first_message` (M3): an index title of the escape for a space. Got no title and no message.
+  - `a_whole_character_that_ends_the_title_excerpt_keeps_the_title` (M3): 198 spaces and "é" fill the 200 bytes. Got the first message instead of the title "é".
+  - `only_direct_text_blocks_of_the_content_array_are_read` (M2): a wrapper block then a sibling field outside `content`, and a text object nested in another block. Got "wrong" and "nested".
+- Fix M1: after the 256-byte continuation the script looks again only up to the line the read cut. A message that starts in those bytes waits for the 512 KiB read, or past it is outside the window.
+- Fix M3: the escape for an ordinary space counts as blank, and only a lead byte with fewer continuation bytes than it announces counts as a cut character.
+- Fix M2 (inside `content` only): the Claude Code scan walks the content array and reads only its direct text blocks, to the array's end. Key order, an escaped wrapper opener and a record holding a tool result plus a text block stay known limits, with lows 4 and 5.
+- Low 6 (Android, test only): `ChatSessionRouteTest` waits for the switched id and then reads the opening the fake records just after it; a pause between the two writes in the fake can fail the assertion. How often is unknown; left as is, Android is untouched this round.
+- Known-limit wording, tightened: equivalent JSON spellings can leave ASCII folder names out too; the awk guard checks the line count and the last record, not each earlier one.
+- Green, 5 December, under the build lock: `cargo fmt -p kudde-chat --check`; Clippy on `kudde-chat`, all targets, warnings denied, zero warnings; `cargo test --locked --workspace` 861 passed, 1 ignored (856 before: 5 listing tests added). Listing suite with gawk, gawk `--posix` and mawk: 55 of 55, empty stderr. No new text a person reads, and no Android file changed.

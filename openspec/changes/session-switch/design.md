@@ -70,9 +70,24 @@ desk protocol.
   does not count it as sent.
 - The listing follows symlinks in the parent folders of the session
   folders. It accepts a Claude Code log that records no folder. A folder
-  name with non-ASCII characters, written in a different but equivalent
-  JSON spelling, can leave a session out. A session folder that is itself a
-  symlink lists no other sessions.
+  name written in a different but equivalent JSON spelling can leave a
+  session out, plain ASCII names included (`"/work/api"` written as
+  `"\/work\/api"`). A session folder that is itself a symlink lists no
+  other sessions.
+- Records are matched in the spelling the agents write. A metadata key
+  written with an escaped character (in `type`, `payload`, `id` or `cwd`)
+  is not recognised, and a Claude Code title record with a field beyond
+  its three is passed over: the session is then left out or listed
+  without its title. None of the logs checked use such spellings.
+- The first message is taken from a Claude Code text block only when its
+  `type` key comes before `text`, as Claude Code writes it. A user record
+  that also holds a tool result is passed over, text block included. A
+  wrapper whose opening `<` is written as an escape is not recognised as
+  a wrapper and can become the label.
+- A Codex rollout that grows while it is listed can show the start of its
+  first message as the label: its size is read before its first read, and
+  a record appended in between that crosses the read's end is taken as
+  whole.
 - A checked file replaced by a FIFO between its check and its read can be
   read as empty and listed untitled. A current log whose parent folder
   cannot be searched is reported as "the log is gone".
@@ -82,8 +97,10 @@ desk protocol.
   NUL-separated records (gawk and mawk do; BusyBox awk does not); on other
   desks the sheet reads "Could not read the sessions: unexpected output".
   The script ends the list with a check record (a backslash and a
-  newline) and fails the listing unless the awk wrote it back escaped, as
-  the last of exactly one line per record.
+  newline) and fails the listing unless the awk wrote it back escaped as
+  the last line, with as many lines as records. That checks the count and
+  the last record, not each earlier one: an awk that swapped or repeated
+  earlier records would pass. None of the awks checked does.
 
 ## Risks
 
