@@ -1395,6 +1395,88 @@ async fn a_commit_tap_after_the_section_failed_changes_nothing() {
     core.quiet().await;
 }
 
+const ONE_FILE: &[u8] = b":100644 100644 aaa bbb M\0src/a.ts\x001\t1\tsrc/a.ts\0";
+
+/// Codex 287: a files reply that lands after a refresh took the section
+/// away is not kept, and a tap queued from the old list changes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_late_files_reply_after_the_section_went_away_opens_nothing() {
+    let mut r = rig("ch-tap-late-files");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    core.serves_clean_list().await;
+    core.exec(Shape::Version, TOP, b"git version 2.45.0\n", 0)
+        .await;
+    let cs = three();
+    core.serves_old_section(&log_of(&cs)).await;
+    read.await.unwrap();
+
+    // The commit's files are asked for, and the reply is held.
+    let plain = commit_of(&cs[1]);
+    let c = ch.clone();
+    let id = cs[1].id.clone();
+    let open = spawn(async move { c.open_commit_async(Some(id)).await });
+    core.probe(false).await;
+    let files = core.expect("machine.exec").await;
+    assert_eq!(
+        files["params"],
+        build(Shape::CommitFiles(&plain), TOP)[0].params()
+    );
+
+    // A refresh meets a partial clone: the section goes, the commit with it.
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.serves_clean_list().await;
+    core.probe(true).await;
+    let absent = read.await.unwrap();
+    assert_eq!((&absent.commits, &absent.commit), (&None, &None));
+
+    // The held reply lands, then the tap queued from the old list.
+    core.reply(&files, exec_out(ONE_FILE, 0)).await;
+    open.await.unwrap();
+    let v = ch.open_commit_async(Some(cs[1].id.clone())).await;
+    assert_eq!(v, absent);
+    core.quiet().await;
+}
+
+/// Codex 287: a read commit a refresh no longer lists stays open, but once
+/// left it does not open again from a tap queued from the old list.
+#[tokio::test(start_paused = true)]
+async fn a_read_commit_no_longer_listed_does_not_reopen_after_back() {
+    let mut r = rig("ch-tap-unlisted-read");
+    let (mut core, ch) = connected(&mut r).await;
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    core.changes_subscribed().await;
+    let cs = three();
+    core.serves_read_with_log(&log_of(&cs)).await;
+    read.await.unwrap();
+
+    let plain = commit_of(&cs[2]);
+    let c = ch.clone();
+    let id = cs[2].id.clone();
+    let open = spawn(async move { c.open_commit_async(Some(id)).await });
+    core.exec(Shape::CommitFiles(&plain), TOP, ONE_FILE, 0)
+        .await;
+    open.await.unwrap();
+
+    // The branch was rewritten: the refresh lists another commit only.
+    let c = ch.clone();
+    let read = spawn(async move { c.read_async().await });
+    let other = [fixture('e', &['5'], 1_700_000_400, "Other work", 1)];
+    core.serves_read_with_log(&log_of(&other)).await;
+    let v = read.await.unwrap();
+    assert_eq!(v.commit.as_deref(), Some(cs[2].id.as_str()), "{v:?}");
+
+    let back = ch.open_commit_async(None).await;
+    assert_eq!(back.commit, None);
+    let v = ch.open_commit_async(Some(cs[2].id.clone())).await;
+    assert_eq!(v, back);
+    core.quiet().await;
+}
+
 /// Review 287c: leaving while the probe before a commit's files runs stops
 /// the files' call.
 #[tokio::test(start_paused = true)]

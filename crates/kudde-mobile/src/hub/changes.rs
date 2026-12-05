@@ -564,7 +564,11 @@ impl Changes {
                 if here {
                     h.files = Some(files_of(&f));
                 }
-                h.read.insert(id.to_owned(), (commit, f));
+                // Kept only for a commit still listed or open: a refresh
+                // meanwhile pruned the others (Codex 287).
+                if here || h.listed(id).is_some() {
+                    h.read.insert(id.to_owned(), (commit, f));
+                }
             }
             Outcome::Failed(line) if here => {
                 h.files = Some(ChangesCommitFiles::Failed { line });
@@ -697,10 +701,10 @@ impl Changes {
         {
             let mut h = self.held.lock().unwrap();
             // A tap queued from a list whose section has since gone, failed
-            // or dropped that commit changes nothing (Codex 283, review 287c).
+            // or dropped that commit changes nothing (Codex 283, review 287c),
+            // what was read of it included (Codex 287).
             if let Some(id) = id.as_deref()
                 && h.listed(id).is_none()
-                && !h.read.contains_key(id)
             {
                 drop(h);
                 return self.view();
@@ -708,11 +712,7 @@ impl Changes {
             h.open = None;
             h.diff = None;
             h.files = id.as_ref().map(|_| ChangesCommitFiles::Reading);
-            h.commit_metadata = id.as_deref().and_then(|id| {
-                h.listed(id)
-                    .or_else(|| h.read.get(id).map(|(commit, _)| commit))
-                    .cloned()
-            });
+            h.commit_metadata = id.as_deref().and_then(|id| h.listed(id).cloned());
             h.commit = id.clone();
         }
         if let Some(id) = id {

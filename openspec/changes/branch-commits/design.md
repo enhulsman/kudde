@@ -96,9 +96,11 @@ Known limits (Codex 283, review 287c, Codex 287):
 - When the log hits the 8 MiB cap, each of up to 50 subjects is read on its
   own with the usual 30 s limit. On a desk that answers slowly the section
   can show "Reading" for a long time, and the uncommitted list waits with
-  it on the first open: about half an hour at most with a newer Git, about
-  an hour on an older Git (a probe before each read), about two hours on
-  Git 2.25 to 2.30 (a stat read and its probe for each merge too).
+  it on the first open: half an hour or more with a newer Git, about an
+  hour or more on an older Git (a probe before each read), about two hours
+  or more on Git 2.25 to 2.30 (a stat read and its probe for each merge
+  too). These are the subject reads alone; the other calls of the section
+  come on top.
 
 ## Risks
 
