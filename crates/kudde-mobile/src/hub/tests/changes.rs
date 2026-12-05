@@ -15,6 +15,9 @@ use std::sync::Arc;
 const ADDR: &str = "t1";
 const TOP: &str = "/home/dev/src/website";
 const SUB: u32 = 7;
+/// What the partial-clone probe finds in a full clone: only the format
+/// record of the repository's own config (Codex 287).
+const FULL_CONFIG: &[u8] = b"core.repositoryformatversion\n0\0";
 
 fn exec_out(stdout: &[u8], code: i32) -> Value {
     let b64 = base64::engine::general_purpose::STANDARD.encode(stdout);
@@ -126,7 +129,7 @@ impl Core {
             )
             .await;
         } else {
-            self.reply(&req, exec_out(b"", 1)).await;
+            self.reply(&req, exec_out(FULL_CONFIG, 0)).await;
         }
     }
 
@@ -1054,7 +1057,7 @@ async fn old_git_skips_each_partial_repository_and_probes_the_desk_once() {
     for (i, config) in [
         b"remote.origin.promisor\ntrue\0".as_slice(),
         b"extensions.partialclone\norigin\0",
-        b"",
+        FULL_CONFIG,
     ]
     .into_iter()
     .enumerate()
@@ -1076,9 +1079,8 @@ async fn old_git_skips_each_partial_repository_and_probes_the_desk_once() {
         }
         let req = core.expect("machine.exec").await;
         assert_eq!(req["params"], build(Shape::PartialClone, TOP)[0].params());
-        core.reply(&req, exec_out(config, i32::from(config.is_empty())))
-            .await;
-        if config.is_empty() {
+        core.reply(&req, exec_out(config, 0)).await;
+        if config == FULL_CONFIG {
             // The probe passed: it runs again before each later call.
             core.exec(Shape::RemoteHead, TOP, b"", 1).await;
             core.probe(false).await;
@@ -1098,7 +1100,7 @@ async fn old_git_skips_each_partial_repository_and_probes_the_desk_once() {
         );
         assert_eq!(
             view.commits,
-            config.is_empty().then_some(ChangesCommits::NoBase)
+            (config == FULL_CONFIG).then_some(ChangesCommits::NoBase)
         );
         core.quiet().await;
     }
@@ -1364,7 +1366,7 @@ async fn leaving_during_the_probe_before_a_commit_stops_its_call() {
     let probe = core.expect("machine.exec").await;
     assert_eq!(probe["params"], build(Shape::PartialClone, TOP)[0].params());
     ch.leave_async().await;
-    core.reply(&probe, exec_out(b"", 1)).await;
+    core.reply(&probe, exec_out(FULL_CONFIG, 0)).await;
     open.await.unwrap();
     core.quiet().await;
 }

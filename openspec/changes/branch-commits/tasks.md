@@ -46,3 +46,8 @@
 - Red, `kudde-mobile --lib hub::tests::changes`: 3 failed, 23 passed. A tap on a commit after the section failed opened a pane whose Retry never works (1, and the earlier "no longer listed" check, which expected that failed pane, now expects the tap to change nothing); leaving during the probe before a commit's files still ran the call (1).
 - Fixed: a tap opens only a commit that is listed or already read; the commit's files and diff check leaving again after the probe.
 - D5's known limits reworded: the 8 MiB wait per Git version, the version read once per connection, and which limits apply on every desk.
+
+## Fix round (Codex 287, the last)
+
+- Red, `kudde-changes --test commits`: 2 failed, 33 passed. With an inherited `GIT_CONFIG` (an empty file, or one without the repository's records) the probe of a partial clone found nothing and passed it as full (1); a probe reply holding only the format record, or a false promisor beside it, did not pass (1).
+- Fix 1: the probe also asks for `core.repositoryformatversion`, which every repository's own config holds, and passes only with that record present and every other record a false `promisor`. A probe that found nothing now refuses. The hub test rig answers the probe of a full clone with that record, as Git does.

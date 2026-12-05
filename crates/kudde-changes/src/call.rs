@@ -265,8 +265,12 @@ pub fn build(shape: Shape, cwd: &str) -> Vec<Call> {
                 "--null",
                 "--get-regexp",
                 "--",
-                // Git 2.38 also takes a remote with only a filter as a promisor.
-                r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$",
+                // Git 2.38 also takes a remote with only a filter as a
+                // promisor. The format record every repository's own config
+                // holds shows the probe read that config: an inherited
+                // `GIT_CONFIG` points `git config` alone at another file
+                // (Codex 287).
+                r"^(core\.repositoryformatversion|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$",
             ],
         )],
         Shape::RemoteHead => vec![call(

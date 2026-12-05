@@ -868,6 +868,67 @@ fn the_probe_refuses_every_promisor_form() {
     assert!(probe(&r), "promisor false");
 }
 
+/// Codex 287: an inherited `GIT_CONFIG` points `git config` alone at
+/// another file; history still reads the repository's own config. A probe
+/// that cannot see the repository's config refuses.
+#[test]
+fn the_probe_refuses_when_it_cannot_see_the_repositorys_config() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("probe-git-config");
+    let (_, r) = cloned(&s);
+    r.git(&["config", "remote.origin.promisor", "true"]);
+    let other = s.dir.join("other-config");
+    std::fs::write(&other, "[user]\n\tname = Someone\n").unwrap();
+    let probe = |extra: &[(&str, &str)]| {
+        let call = build(Shape::PartialClone, &r.top()).remove(0);
+        kudde_changes::full_repository(run_with(&call, extra))
+    };
+    assert!(!probe(&[]), "the promisor itself");
+    assert!(!probe(&[("GIT_CONFIG", "/dev/null")]), "an empty file");
+    assert!(
+        !probe(&[("GIT_CONFIG", other.to_str().unwrap())]),
+        "a file without the repository's records"
+    );
+    r.git(&["config", "--unset-all", "remote.origin.promisor"]);
+    assert!(probe(&[]), "a full clone");
+    assert!(
+        !probe(&[("GIT_CONFIG", "/dev/null")]),
+        "a full clone whose config the probe cannot see"
+    );
+}
+
+#[test]
+fn the_probe_needs_the_repositorys_format_record() {
+    let probe = |stdout: &[u8], code: i32| {
+        kudde_changes::full_repository(Exec::Ran {
+            code: Some(code),
+            stdout: stdout.to_vec(),
+            stderr: Vec::new(),
+            truncated: false,
+            timed_out: false,
+        })
+    };
+    assert!(probe(b"core.repositoryformatversion\n0\0", 0));
+    assert!(probe(
+        b"core.repositoryformatversion\n1\0remote.origin.promisor\nfalse\0",
+        0
+    ));
+    assert!(!probe(b"", 1), "no record at all");
+    assert!(
+        !probe(b"remote.origin.promisor\nfalse\0", 0),
+        "no format record"
+    );
+    assert!(
+        !probe(
+            b"core.repositoryformatversion\n0\0remote.origin.promisor\ntrue\0",
+            0
+        ),
+        "a promisor beside it"
+    );
+}
+
 #[test]
 fn replacement_refs_do_not_change_commit_metadata_or_diffs() {
     if !has_git() {

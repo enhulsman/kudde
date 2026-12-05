@@ -116,31 +116,36 @@ impl GitVersion {
     }
 }
 
-/// A failed or truncated config probe cannot rule out a partial clone.
+/// A failed or truncated config probe cannot rule out a partial clone, nor
+/// can one without the repository's format record: it did not read the
+/// repository's own config (Codex 287).
 pub fn full_repository(exec: Exec) -> bool {
-    let Ok((code, out, false)) = ran(exec, &[0, 1]) else {
+    let Ok((0, out, false)) = ran(exec, &[0]) else {
         return false;
     };
-    if code == 1 {
-        return out.is_empty();
-    }
     let Some(records) = out.strip_suffix(b"\0") else {
         return false;
     };
-    records.split(|&b| b == 0).all(|record| {
+    let mut format = false;
+    let promisors_off = records.split(|&b| b == 0).all(|record| {
         let Ok(line) = std::str::from_utf8(record) else {
             return false;
         };
         let Some((key, value)) = line.split_once('\n') else {
             return false;
         };
+        if key == "core.repositoryformatversion" {
+            format = true;
+            return true;
+        }
         key.starts_with("remote.")
             && key.ends_with(".promisor")
             && matches!(
                 value.to_ascii_lowercase().as_str(),
                 "false" | "no" | "off" | "0" | ""
             )
-    })
+    });
+    format && promisors_off
 }
 
 /// A ref the base may be: one of [`LOCAL_BASES`], or what `origin/HEAD`

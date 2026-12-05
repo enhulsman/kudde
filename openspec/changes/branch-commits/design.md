@@ -76,11 +76,16 @@ output hits the 8 MiB transport cap, the reader gets metadata and stats
 separately from subjects. Each subject can then use its capped prefix without
 losing the next row.
 
-Known limits (Codex 283, review 287c):
+Known limits (Codex 283, review 287c, Codex 287):
 
 - On a desk with that older Git, the probe and the call are two processes:
   a repository made a partial clone between them is read once without the
   guard.
+- On that older Git the probe must also find the format record every
+  repository's own config holds, so a `GIT_CONFIG` the core inherited
+  (which redirects `git config` alone) makes the section stay away rather
+  than pass. One pointing at another repository's config still passes,
+  as that file has the record too.
 - The desk's Git is read once per connection: a Git replaced on the desk by
   an older one while the phone stays connected keeps the earlier reading
   until the next connection.
