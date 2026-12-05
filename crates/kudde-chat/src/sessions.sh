@@ -228,11 +228,22 @@ esac
 # bytes that would interfere with a POSIX shell line reader. printf %b reads
 # at most three digits after \0, so a digit that follows is left alone.
 sort -zrn -T "$scratch" "$scratch/paths" > "$scratch/sorted" || exit 1
+# A last record of a backslash and a newline, read back escaped and last,
+# shows the awk read the whole list as NUL records and escaped it as the
+# loop expects. BusyBox awk does neither: it takes "\0" as an empty RS
+# (records split on blank lines) and its input ends at the first NUL byte.
+# Such an awk fails the listing, never passes a short one as whole.
+check='end\0134\0012'
+printf 'end\\\n\000' >> "$scratch/sorted" || exit 1
 awk 'BEGIN { RS = "\0" } {
     gsub(/\\/, "\\0134")
     gsub(/\n/, "\\0012")
     print
 }' "$scratch/sorted" > "$scratch/lines" || exit 1
+records=$(tr -cd '\000' < "$scratch/sorted" | wc -c) || exit 1
+lines=$(wc -l < "$scratch/lines") || exit 1
+last=$(tail -n 1 "$scratch/lines") || exit 1
+[ "$((lines))" -eq "$((records))" ] && [ "$last" = "$check" ] || exit 1
 
 # The read stopped inside the excerpt: its 200 bytes are at most 256 bytes
 # on. Without the budget for them the listing is cut.
@@ -250,6 +261,7 @@ settle_first() {
 
 n=0
 while IFS= read -r record; do
+    [ "$record" != "$check" ] || break
     f=$(printf '%b_' "${record#* }")
     f=${f%_}
     b=${f##*/}

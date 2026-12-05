@@ -79,8 +79,11 @@ desk protocol.
 - A kill that cannot be caught (SIGKILL) leaves the script's temporary
   folder behind.
 - The listing needs GNU coreutils and findutils and an awk that reads
-  NUL-separated records; on other desks the sheet reads "Could not read the
-  sessions: unexpected output".
+  NUL-separated records (gawk and mawk do; BusyBox awk does not); on other
+  desks the sheet reads "Could not read the sessions: unexpected output".
+  The script ends the list with a check record (a backslash and a
+  newline) and fails the listing unless the awk wrote it back escaped, as
+  the last of exactly one line per record.
 
 ## Risks
 

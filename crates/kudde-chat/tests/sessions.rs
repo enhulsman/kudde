@@ -1028,6 +1028,93 @@ cat found
 }
 
 #[test]
+fn an_awk_that_stops_at_the_first_nul_is_a_listing_failure() {
+    let (dir, current) = claude_folder("claude-nul-awk");
+    let tools = dir.parent().unwrap().join("tools");
+    fs::create_dir(&tools).unwrap();
+    for i in 1..=2 {
+        write(
+            &dir.join(format!("{}.jsonl", id(i))),
+            &[claude_user("Listed log")],
+            i.into(),
+        );
+    }
+    // BusyBox awk ends its input at the first NUL byte: of the
+    // NUL-separated file list it reads one name and exits 0.
+    tool_shim(
+        &tools,
+        "awk",
+        r#"
+case $1 in
+    *'RS = "\0"'*) /usr/bin/head -z -n 1 "$2" | /usr/bin/awk "$1"; exit;;
+esac
+exec /usr/bin/awk "$@""#,
+    );
+    let out = run_with_tools(Agent::Claude, &current, &tools);
+    assert!(!out.status.success() || !out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_short_read_split_on_blank_lines_is_a_listing_failure() {
+    let (dir, current) = claude_folder("claude-blank-line-awk");
+    let tools = dir.parent().unwrap().join("tools");
+    fs::create_dir(&tools).unwrap();
+    // The newest name holds two blank lines, so a short read gives as many
+    // lines as the list has names.
+    write(
+        &dir.join("a\n\nb\n\nc.jsonl"),
+        &[claude_user("Odd name")],
+        0,
+    );
+    touch(&current, 50);
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[claude_user("Listed log")],
+        100,
+    );
+    // BusyBox awk takes "\0" as an empty RS, records split on blank lines,
+    // and its input ends at the first NUL byte.
+    tool_shim(
+        &tools,
+        "awk",
+        r#"
+case $1 in
+    *'RS = "\0"'*)
+        /usr/bin/head -z -n 1 "$2" | /usr/bin/tr -d '\000' |
+            /usr/bin/awk 'BEGIN { RS = "" } { gsub(/\\/, "\\0134"); gsub(/\n/, "\\0012"); print }'
+        exit;;
+esac
+exec /usr/bin/awk "$@""#,
+    );
+    let out = run_with_tools(Agent::Claude, &current, &tools);
+    assert!(!out.status.success() || !out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
+fn an_awk_that_escapes_a_backslash_wrongly_is_a_listing_failure() {
+    let (dir, current) = claude_folder("claude-escape-awk");
+    let tools = dir.parent().unwrap().join("tools");
+    fs::create_dir(&tools).unwrap();
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[claude_user("Listed log")],
+        100,
+    );
+    // Every record read, but a backslash left as itself.
+    tool_shim(
+        &tools,
+        "awk",
+        r#"
+case $1 in
+    *'RS = "\0"'*) /usr/bin/awk "$@" | /usr/bin/sed 's/\\0134/\\/g'; exit;;
+esac
+exec /usr/bin/awk "$@""#,
+    );
+    let out = run_with_tools(Agent::Claude, &current, &tools);
+    assert!(!out.status.success() || !out.stderr.is_empty(), "{out:?}");
+}
+
+#[test]
 fn the_codex_read_budget_includes_the_index_and_rollout_headers() {
     let (root, current) = codex_tree("codex-byte-budget");
     let tools = root.parent().unwrap().join("tools");
