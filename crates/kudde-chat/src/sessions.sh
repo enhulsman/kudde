@@ -41,10 +41,12 @@ BEGIN {
     string = "\"([^\"\\\\[:cntrl:]]|\\\\([\"\\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*\""
     # What the phone drops from a label: whitespace and control characters
     # (as bytes or escapes, Unicode ones included) and U+FFFD.
-    blank = "([[:space:]]|\\\\[nrtbf]|\\\\u(00[01][0-9a-fA-F]|007[fF]|00[89][0-9a-fA-F]|00[aA]0|1680|200[0-9aA]|202[89fF]|205[fF]|3000|[fF][fF][fF][dD])|\302[\200-\240]|\341\232\200|\342\200[\200-\212\250\251\257]|\342\201\237|\343\200\200|\357\277\275)"
+    blank = "([[:space:]]|\\\\[nrtbf]|\\\\u(00[01][0-9a-fA-F]|0020|007[fF]|00[89][0-9a-fA-F]|00[aA]0|1680|200[0-9aA]|202[89fF]|205[fF]|3000|[fF][fF][fF][dD])|\302[\200-\240]|\341\232\200|\342\200[\200-\212\250\251\257]|\342\201\237|\343\200\200|\357\277\275)"
     # A label of nothing else, up to its closing quote or a cut escape or
-    # character, which the phone leaves out.
-    none = "^" blank "*(\"|\\\\(u[0-9a-fA-F]?[0-9a-fA-F]?[0-9a-fA-F]?)?|[\300-\367][\200-\277]?[\200-\277]?)?$"
+    # character, which the phone leaves out. A cut character is a lead
+    # byte with fewer continuation bytes than it announces; a whole one
+    # is text.
+    none = "^" blank "*(\"|\\\\(u[0-9a-fA-F]?[0-9a-fA-F]?[0-9a-fA-F]?)?|[\300-\337]|[\340-\357][\200-\277]?|[\360-\367][\200-\277]?[\200-\277]?)?$"
 }
 # The object value of key at level, to its end or to the end of the line.
 function object(line, key, level,    depth, token, c, n, rest) {
@@ -121,9 +123,28 @@ folder() {
 }
 
 # A message whose excerpt runs into the end of a read that stopped before
-# the file's end ($2 = 1) is not determined yet: print "more".
+# the file's end ($2 = 1) is not determined yet: print "more". With $3,
+# lines after line $3 are not looked at.
 first_message() {
-    awk -v a="$a" -v open="${2:-0}" -v lines="$(wc -l < "$1")" '
+    awk -v a="$a" -v open="${2:-0}" -v lines="$(wc -l < "$1")" -v stop="${3:-0}" "$fields"'
+    # The direct text blocks of the content array r starts with, in order,
+    # to the array end or the end of the line.
+    function blocks(r,    k, c, depth) {
+        k = "{\"type\":\"text\",\"text\":\""
+        while (r != "") {
+            c = substr(r, 1, 1)
+            if (c == "\"") {
+                if (!match(r, "^" string)) return 0
+                r = substr(r, RLENGTH + 1)
+                continue
+            }
+            if (c == "{" && depth == 1 && substr(r, 1, length(k)) == k && first(substr(r, length(k) + 1))) return 1
+            if (c == "{" || c == "[") depth++
+            if (c == "}" || c == "]") { if (--depth == 0) return 0 }
+            r = substr(r, 2)
+        }
+        return 0
+    }
     function first(t,    text) {
         if (open && NR > lines && length(t) < 200 && !match(t, /^([^"\\]|\\.)*"/)) {
             print "more"
@@ -136,16 +157,13 @@ first_message() {
         print "first " substr(t, 1, 200)
         return 1
     }
+    stop && NR > stop { exit }
     a == "claude" && index($0, "\"type\":\"user\"") && !index($0, "\"isMeta\":true") && !index($0, "\"isSidechain\":true") && !index($0, "\"type\":\"tool_result\"") {
         k = "\"message\":{\"role\":\"user\",\"content\":"
         m = index($0, k); if (!m) next
         r = substr($0, m + length(k))
         if (substr(r, 1, 1) == "\"") { if (first(substr(r, 2))) exit; next }
-        k = "{\"type\":\"text\",\"text\":\""
-        while ((i = index(r, k))) {
-            r = substr(r, i + length(k))
-            if (first(r)) exit
-        }
+        if (substr(r, 1, 1) == "[" && blocks(r)) exit
     }
     a == "codex" && index($0, "\"item\":{\"type\":\"UserMessage\"") {
         r = substr($0, index($0, "\"item\":{\"type\":\"UserMessage\""))
@@ -246,13 +264,17 @@ last=$(tail -n 1 "$scratch/lines") || exit 1
 [ "$((lines))" -eq "$((records))" ] && [ "$last" = "$check" ] || exit 1
 
 # The read stopped inside the excerpt: its 200 bytes are at most 256 bytes
-# on. Without the budget for them the listing is cut.
+# on. Without the budget for them the listing is cut. Only the line the
+# read cut is looked at again: a message that starts in those 256 bytes
+# was not within the read, and waits for the next one (or, past 512 KiB,
+# is outside the window).
 settle_first() {
     [ "$first" = more ] || return 0
+    cut_line=$(wc -l < "$scratch/head") || return 1
     codex_read "$f" "$consumed" 256 || return 1
     consumed=$((consumed + bytes))
     cat "$scratch/chunk" >> "$scratch/head" || return 1
-    first=$(first_message "$scratch/head" "$((consumed < size))") || return 1
+    first=$(first_message "$scratch/head" "$((consumed < size))" "$((cut_line + 1))") || return 1
     if [ "$first" = more ]; then
         echo cut
         exit 0

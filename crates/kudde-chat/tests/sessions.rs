@@ -1460,3 +1460,146 @@ fn a_wrapper_cut_by_the_header_probe_still_leads_to_the_real_message() {
     let got = listed(Agent::Codex, &current, CURRENT);
     assert_eq!(got[0].first.as_deref(), Some("Real first message"));
 }
+
+// ---- Last round (Codex 289)
+
+/// A Codex user message record with only the fields the listing reads.
+fn codex_user_bare(text: &str) -> String {
+    format!(
+        r#"{{"type":"event_msg","payload":{{"type":"item_completed","item":{{"type":"UserMessage","content":[{{"type":"text","text":{}}}]}}}}}}"#,
+        serde_json::to_string(text).unwrap()
+    )
+}
+
+/// A rollout where a read ends ten bytes into a wrapper message at `cut`,
+/// and the person's `text` starts in the 256 bytes after the cut.
+fn wrapper_cut_at(session: &str, cut: usize, text: &str) -> Vec<String> {
+    let header = meta(session, "/work/api");
+    let wrapper = codex_user_bare("<environment_context></environment_context>");
+    let key = r#""text":""#;
+    let prefix = wrapper.find(key).unwrap() + key.len();
+    let fill = cut - 10 - (header.len() + 1) - 1 - prefix;
+    let lines = vec![header, filler(fill), wrapper, codex_user_bare(text)];
+    let body = lines.join("\n");
+    let start = body.rfind(key).unwrap() + key.len();
+    assert!(
+        start > cut && start < cut + 256,
+        "the message starts at {start}, within the 256 bytes after {cut}"
+    );
+    lines
+}
+
+#[test]
+fn a_message_starting_after_a_wrapper_the_probe_cut_is_read_on_not_cut() {
+    // The probe ends inside a wrapper that ends within the next 256 bytes;
+    // the person's message starts there and runs past them. It was not
+    // within the probe, so the 512 KiB read follows, not a "cut" listing.
+    let (root, current) = codex_tree("codex-probe-wrapper-then-message");
+    let text = format!(
+        "Rename the upload handler{}",
+        " and keep its tests".repeat(7)
+    );
+    let lines = wrapper_cut_at(&id(1), 8192, &text);
+    let start = lines.join("\n").rfind(&text[..20]).unwrap();
+    assert!(start + text.len() > 8192 + 256, "runs past the 256 bytes");
+    write(&rollout(&root, "12/02", &id(1)), &lines, 10);
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(got[0].first.as_deref(), Some(text.as_str()));
+}
+
+#[test]
+fn a_message_starting_past_the_512_kib_read_is_not_the_label() {
+    // The 512 KiB read ends inside a wrapper; the message after it starts
+    // beyond the read, outside D3's window: the row stays untitled.
+    let (root, current) = codex_tree("codex-far-wrapper-then-message");
+    let lines = wrapper_cut_at(&id(1), sessions::CODEX_FIRST_READ, "Beyond the window");
+    write(&rollout(&root, "12/02", &id(1)), &lines, 10);
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter()
+            .map(|s| (s.id.clone(), s.title.as_deref(), s.first.as_deref()))
+            .collect::<Vec<_>>(),
+        [(id(1), None, None)]
+    );
+}
+
+#[test]
+fn a_codex_title_of_an_escaped_space_falls_back_to_the_first_message() {
+    let (root, current) = codex_tree("codex-index-escaped-space");
+    write(
+        &rollout(&root, "12/02", &id(1)),
+        &[
+            meta(&id(1), "/work/api"),
+            codex_user("Draft the pricing page"),
+        ],
+        10,
+    );
+    write_index(
+        &root,
+        &[format!(
+            r#"{{"id":"{}","thread_name":"{}","updated_at":"2026-12-02T10:00:00Z"}}"#,
+            id(1),
+            // The six characters of the escape, not a space.
+            concat!("\\", "u", "0020")
+        )],
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter()
+            .map(|s| (s.title.as_deref(), s.first.as_deref()))
+            .collect::<Vec<_>>(),
+        [(None, Some("Draft the pricing page"))]
+    );
+}
+
+#[test]
+fn a_whole_character_that_ends_the_title_excerpt_keeps_the_title() {
+    // 198 spaces and a two-byte character fill the 200 bytes exactly. The
+    // character is whole, so the title stands.
+    let (root, current) = codex_tree("codex-index-whole-last-character");
+    write(
+        &rollout(&root, "12/02", &id(1)),
+        &[
+            meta(&id(1), "/work/api"),
+            codex_user("Draft the pricing page"),
+        ],
+        10,
+    );
+    write_index(
+        &root,
+        &[index_entry(&id(1), &format!("{}é", " ".repeat(198)))],
+    );
+    let got = listed(Agent::Codex, &current, CURRENT);
+    assert_eq!(
+        got.iter()
+            .map(|s| (s.title.as_deref(), s.first.as_deref()))
+            .collect::<Vec<_>>(),
+        [(Some("é"), None)]
+    );
+}
+
+#[test]
+fn only_direct_text_blocks_of_the_content_array_are_read() {
+    // After the wrapper block the scan stays inside `content`: a sibling
+    // field and a text object nested in another block are not the message.
+    let (dir, current) = claude_folder("claude-content-bounds");
+    write(
+        &dir.join(format!("{}.jsonl", id(1))),
+        &[r#"{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"<command-name>/model</command-name>"}],"extra":{"type":"text","text":"wrong"}},"uuid":"u2"}"#.to_string()],
+        10,
+    );
+    write(
+        &dir.join(format!("{}.jsonl", id(2))),
+        &[claude_user_blocks(
+            r#"[{"type":"document","source":{"type":"text","text":"nested"}},{"type":"text","text":"Add a health route"}]"#,
+        )],
+        20,
+    );
+    let got = listed(Agent::Claude, &current, CURRENT);
+    assert_eq!(
+        got.iter()
+            .map(|s| (s.id.clone(), s.first.as_deref()))
+            .collect::<Vec<_>>(),
+        [(id(1), None), (id(2), Some("Add a health route"))]
+    );
+}
