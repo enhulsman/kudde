@@ -34,6 +34,8 @@
     <!-- L24, L25: step 2 for a held machine -->
     <string name="scan_key_from_code">The host key came from the scanned code.</string>
     <string name="scan_connect">Connect</string>
+    <!-- L33 (not yet approved): a typed address that failed for an unnamed reason; today's setup_reach_other without its reason -->
+    <string name="setup_reach_other_bare">Could not connect to %1$s</string>
     <!-- L30 and the rest of today's m_note_what: the note under the command for a confirmed key -->
     <string name="m_note_what_confirmed">It adds this phone\'s key. With this key, SSH runs only herdr-core: no terminal session, no forwarding. herdr-core can still run commands as that user, so treat the key like a shell login.</string>
 </resources>
