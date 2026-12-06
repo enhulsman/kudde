@@ -398,7 +398,7 @@ impl Tracker {
                     ChildTerminal {
                         address: address.to_owned(),
                         parent: parent.to_owned(),
-                        name: name_of(t, address),
+                        name: name_of(t, address, None),
                         working: t.pointer("/status/state").and_then(Value::as_str)
                             == Some("working"),
                     },
