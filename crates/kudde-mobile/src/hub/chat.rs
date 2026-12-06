@@ -3117,10 +3117,10 @@ mod tests {
                     done: true,
                 },
             };
-            let c = chat_row(&r, "session-a");
+            let c = chat_row(&r, "session-a", 7);
             assert_eq!(
                 (c.key.as_str(), c.kind.as_str(), c.text.as_str()),
-                ("512:0", "files", "Before and after")
+                ("7:512:0", "files", "Before and after")
             );
             assert_eq!(c.display, shown);
             assert_eq!(c.files.len(), 2);
