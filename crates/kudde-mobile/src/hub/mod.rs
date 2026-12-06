@@ -157,6 +157,20 @@ pub struct MachineView {
     /// None while not connected, when the list kept from before may be stale.
     #[uniffi(default = None)]
     pub live_children: Option<Vec<String>>,
+    /// Listed from a scanned code and not released yet: the hub makes no
+    /// connection to it. Its card reads "Its setup is not finished."
+    #[uniffi(default = false)]
+    pub held: bool,
+}
+
+/// What [`HubCore::update_machine_pinned`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PinOutcome {
+    /// The address and pin were written.
+    Pinned,
+    /// The machine pins a different key at the same host and port (it was
+    /// reinstalled, or something is in between): nothing was written.
+    KeyChanged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -667,6 +681,40 @@ fn load_list(dir: &Path) -> Loaded {
     }
 }
 
+fn check_fingerprint(fingerprint: &str) -> Result<(), HubError> {
+    if !fingerprint.starts_with("SHA256:") || fingerprint.contains(char::is_whitespace) {
+        return Err(HubError::Invalid {
+            detail: "a host key fingerprint looks like SHA256:...".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Sets a listed machine's confirmed key, and whether it is held.
+fn pin(list: &mut MachineList, name: &str, fingerprint: &str, held: bool) {
+    if let Some(m) = list.get_mut(name) {
+        m.host_key = Some(fingerprint.to_owned());
+        m.held = held;
+    }
+}
+
+/// Stops a machine's task, a waiting retry included: it is held now.
+fn hold(st: &mut State, name: &str) {
+    if let Some(live) = st.live.get_mut(name) {
+        live.stop();
+        live.state = MachineState::Paused;
+    }
+}
+
+/// The attempt just started may use the startup grace (after a confirmation).
+fn allow_startup(st: &mut State, name: &str) {
+    if !st.paused
+        && let Some(live) = st.live.get_mut(name)
+    {
+        live.startup_allowance = true;
+    }
+}
+
 fn load_seen(dir: &Path) -> Tracker {
     std::fs::read(dir.join(SEEN_FILE))
         .ok()
@@ -825,7 +873,11 @@ impl HubCore {
     }
 
     /// Starts (or restarts) a machine's task, ending any connection it had.
+    /// A held machine is never started.
     fn spawn(self: &Arc<Self>, st: &mut State, name: &str) {
+        if st.list.get(name).is_some_and(|m| m.held) {
+            return;
+        }
         let epoch = st.next_epoch;
         st.next_epoch += 1;
         let Some(live) = st.live.get_mut(name) else {
@@ -984,19 +1036,132 @@ impl HubCore {
         name: &str,
         fingerprint: &str,
     ) -> Result<(), HubError> {
-        if !fingerprint.starts_with("SHA256:") || fingerprint.contains(char::is_whitespace) {
-            return Err(HubError::Invalid {
-                detail: "a host key fingerprint looks like SHA256:...".into(),
-            });
-        }
+        check_fingerprint(fingerprint)?;
         self.with(|hub, st| {
             hub.set_host_key(st, name, Some(fingerprint.to_owned()))?;
             hub.restart(st, name);
-            if !st.paused
-                && let Some(live) = st.live.get_mut(name)
-            {
-                live.startup_allowance = true;
+            allow_startup(st, name);
+            Ok(())
+        })
+    }
+
+    /// A new machine from a scanned code: listed with its key confirmed
+    /// and held, in one commit, so no connection to it ever runs unpinned.
+    pub(crate) fn add_machine_pinned(
+        self: &Arc<Self>,
+        name: &str,
+        host: &str,
+        port: u16,
+        user: &str,
+        fingerprint: &str,
+    ) -> Result<(), HubError> {
+        check_fingerprint(fingerprint)?;
+        self.with(|hub, st| {
+            let mut next = st.list.clone();
+            next.add(name, host, port, user)?;
+            pin(&mut next, name, fingerprint, true);
+            hub.commit_list(st, next)?;
+            st.live.insert(name.to_owned(), Live::paused());
+            Ok(())
+        })
+    }
+
+    /// Step 1 after a typed address found the machine by a scanned code:
+    /// the unpinned machine that never connected is removed and the new one
+    /// listed, pinned and held, in one commit.
+    pub(crate) fn replace_machine_pinned(
+        self: &Arc<Self>,
+        old_name: &str,
+        name: &str,
+        host: &str,
+        port: u16,
+        user: &str,
+        fingerprint: &str,
+    ) -> Result<(), HubError> {
+        check_fingerprint(fingerprint)?;
+        self.with(|hub, st| {
+            let old = st.list.get(old_name).ok_or_else(|| HubError::NotFound {
+                name: old_name.to_owned(),
+            })?;
+            if old.host_key.is_some() || old.last_connected_ms.is_some() {
+                return Err(HubError::Invalid {
+                    detail: format!(
+                        "{old_name} has a confirmed key or has connected: change its address instead"
+                    ),
+                });
             }
+            let mut next = st.list.clone();
+            next.remove(old_name)?;
+            next.add(name, host, port, user)?;
+            pin(&mut next, name, fingerprint, true);
+            hub.commit_list(st, next)?;
+            if let Some(mut live) = st.live.remove(old_name) {
+                live.stop();
+            }
+            st.tracker.forget_machine(old_name);
+            hub.save_seen(st);
+            st.live.insert(name.to_owned(), Live::paused());
+            Ok(())
+        })
+    }
+
+    /// A listed machine found by a scanned code: the address and pin in one
+    /// commit. One that never connected is held (any task it had stops);
+    /// one that connected before is restarted under the pin, as after
+    /// "Trust and connect". A different key pinned at the same host and
+    /// port writes nothing: the hub's own dial reports the changed key.
+    pub(crate) fn update_machine_pinned(
+        self: &Arc<Self>,
+        name: &str,
+        host: &str,
+        port: u16,
+        user: &str,
+        fingerprint: &str,
+    ) -> Result<PinOutcome, HubError> {
+        check_fingerprint(fingerprint)?;
+        self.with(|hub, st| {
+            let m = st.list.get(name).ok_or_else(|| HubError::NotFound {
+                name: name.to_owned(),
+            })?;
+            if m.host == host
+                && m.port == port
+                && m.host_key.as_deref().is_some_and(|k| k != fingerprint)
+            {
+                return Ok(PinOutcome::KeyChanged);
+            }
+            let never_connected = m.last_connected_ms.is_none();
+            let mut next = st.list.clone();
+            next.update(name, host, port, user)?;
+            pin(&mut next, name, fingerprint, never_connected);
+            hub.commit_list(st, next)?;
+            if never_connected {
+                hold(st, name);
+            } else {
+                hub.restart(st, name);
+                allow_startup(st, name);
+            }
+            Ok(PinOutcome::Pinned)
+        })
+    }
+
+    /// Step 2's "Connect", or the password way's run, for a held machine:
+    /// the hold ends and the first attempt starts, as after "Trust and
+    /// connect". A machine not held is left as it is.
+    pub(crate) fn release_machine(self: &Arc<Self>, name: &str) -> Result<(), HubError> {
+        self.with(|hub, st| {
+            let m = st.list.get(name).ok_or_else(|| HubError::NotFound {
+                name: name.to_owned(),
+            })?;
+            if !m.held {
+                return Ok(());
+            }
+            let mut next = st.list.clone();
+            if let Some(m) = next.get_mut(name) {
+                m.held = false;
+            }
+            hub.commit_list(st, next)?;
+            hub.restart(st, name);
+            allow_startup(st, name);
             Ok(())
         })
     }
@@ -1213,10 +1378,12 @@ impl HubCore {
         })
     }
 
-    /// Where the machine is, if it is still listed.
+    /// Where the machine is, if it is still listed and not held: checked
+    /// before each attempt, so a held machine's task (there should be none)
+    /// ends before it dials.
     fn target(&self, name: &str) -> Option<Target> {
         let st = self.state.lock().unwrap();
-        st.list.get(name).map(|m| Target {
+        st.list.get(name).filter(|m| !m.held).map(|m| Target {
             host: m.host.clone(),
             port: m.port,
             user: m.user.clone(),
@@ -1382,6 +1549,7 @@ fn build_snapshot(st: &State) -> HubSnapshot {
                     live_children: live
                         .filter(|l| matches!(l.state, MachineState::Connected { .. }))
                         .map(|_| live_children.remove(m.name.as_str()).unwrap_or_default()),
+                    held: m.held,
                     name: m.name.clone(),
                     host: m.host.clone(),
                     port: m.port,

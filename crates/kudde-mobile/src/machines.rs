@@ -34,6 +34,10 @@ pub struct Machine {
     /// `kudde-push` (hub/push.rs); not exported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_endpoint: Option<String>,
+    /// Listed from a scanned code and never connected: no connection until
+    /// step 2 releases it (qr-pairing D3). Not exported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -215,12 +219,13 @@ impl MachineList {
             host_key: None,
             last_connected_ms: None,
             push_endpoint: None,
+            held: false,
         });
         Ok(())
     }
 
     /// Changes where a machine is. A new host or port drops the confirmed
-    /// host key: it belonged to the old address.
+    /// host key, and with it any hold: it belonged to the old address.
     pub fn update(
         &mut self,
         name: &str,
@@ -236,6 +241,8 @@ impl MachineList {
             m.host_key = None;
             // The registration went to the old address's core.
             m.push_endpoint = None;
+            // Held for a scanned key; a typed address is today's flow.
+            m.held = false;
         }
         m.host = host.to_owned();
         m.port = port;
