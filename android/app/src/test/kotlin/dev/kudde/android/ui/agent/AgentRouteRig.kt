@@ -359,19 +359,28 @@ fun AgentRouteRig.advanceExactly(ms: Long) {
     }
 }
 
-/** A listed file for real ChangesRoute hit tests; no navigation or screen state in the fake. */
-fun FakeAgentPorts.withListedChanges(): AgentPorts {
+/**
+ * Listed files for real ChangesRoute hit tests; no navigation or screen state in the fake.
+ * Opening a file answers as the hub does, with that file open: a fake that answered with the
+ * list again would undo a wrong open as soon as its IO call returned, and a test would catch
+ * the open only when it looked before that (a race with the IO thread).
+ */
+fun FakeAgentPorts.withListedChanges(paths: List<String> = listOf("docs/guide.md")): AgentPorts {
     val delegate = this
     return object : AgentPorts by delegate {
         override fun openChanges(key: AgentKey): ChangesInterface {
             changes += key
             val signal = io.signal()
-            val view = ChangesView(ChangesList.Listed(listOf(
-                uniffi.kudde_mobile.ChangesEntry("docs/guide.md", "changed", 2uL, 1uL, true),
-            ), false), null, null)
+            val view = java.util.concurrent.atomic.AtomicReference(ChangesView(ChangesList.Listed(paths.map { path ->
+                uniffi.kudde_mobile.ChangesEntry(path, "changed", 2uL, 1uL, true)
+            }, false), null, null))
             return object : ChangesInterface {
-                override fun read() = io.call { view }
-                override fun open(path: String?) = io.call { view }
+                override fun read() = io.call { view.get() }
+                override fun open(path: String?) = io.call {
+                    view.updateAndGet { v ->
+                        v.copy(open = path, diff = if (path == null) null else uniffi.kudde_mobile.ChangesDiff.Reading)
+                    }
+                }
                 override fun waitChange(timeoutMs: UInt) = io.waitForEvent(signal)
                 override fun leave() = io.call { signal.release() }
             }
