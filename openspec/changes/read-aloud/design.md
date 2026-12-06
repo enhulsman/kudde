@@ -62,6 +62,20 @@ stopped (Stop, a tap in the message box, leaving the app) are not.
   utterance; the phone check confirms it with an English answer queued
   behind a Dutch one. If it does not bind, the speaker waits for the
   previous utterance to finish before switching (`UtteranceProgressListener`).
+- Known limit (owner's phone check, 5 and 6 December): on a phone where
+  no Dutch voice can be installed from the speech settings (the owner's
+  phone runs GrapheneOS and offered no download), a Dutch answer is read
+  with the English voice, silently. The owner accepted this for now:
+  English stays the voice used. The pick logs why it chose a voice
+  (`KuddeRead` at debug level: the reason, the Dutch score and the
+  engine's `isLanguageAvailable` code, never the answer's text), so the
+  next phone check shows the cause with `adb logcat -s KuddeRead`. Two
+  fixes are left for a later decision: (A) a one-time note offering the
+  missing Dutch voice data, which needs new text and does nothing where
+  the system offers no download; (B) a second guess at the language (a
+  few common Dutch words, or a lower threshold), which risks the Dutch
+  voice on English answers full of Dutch names and still needs a Dutch
+  voice to exist.
 - Known limit: if the engine's process dies after accepting an utterance,
   Android reports nothing, so the bar keeps "Reading aloud" until Stop or
   the next answer (whose submission then fails and shows the note).
