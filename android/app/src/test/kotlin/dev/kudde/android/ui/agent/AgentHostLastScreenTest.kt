@@ -39,7 +39,7 @@ class AgentHostLastScreenTest {
         override fun now() = 0L
         override fun openChat(key: AgentKey) = null
         override fun openChanges(key: AgentKey) = null
-        override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener) =
+        override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: uniffi.kudde_mobile.TerminalTheme?) =
             FakeTerminalView()
     }
 
