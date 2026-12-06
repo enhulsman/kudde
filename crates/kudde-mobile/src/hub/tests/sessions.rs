@@ -220,7 +220,7 @@ async fn a_codex_chat_lists_codex_rollouts() {
     core.connect("0.1.15", vec![agent(ADDR, "idle", 1)]).await;
     r.until_state(WS, connected).await;
     let chat = Arc::new(Chat::new(r.hub.clone(), WS.into(), ADDR.into()));
-    chat.seed_as(Agent::Codex, CODEX_LOG, SESSION, PID, &tail(0, &[]));
+    chat.seed_as(Agent::Codex, CODEX_LOG, SESSION, PID, None, &tail(0, &[]));
     let got = spawn_list(&chat);
     let req = core.serves_listing(exec_out("end\n")).await;
     assert_eq!(
@@ -271,7 +271,7 @@ async fn a_codex_agent_is_switched_the_same_way() {
     core.connect("0.1.15", vec![agent(ADDR, "idle", 1)]).await;
     r.until_state(WS, connected).await;
     let chat = Arc::new(Chat::new(r.hub.clone(), WS.into(), ADDR.into()));
-    chat.seed_as(Agent::Codex, CODEX_LOG, SESSION, PID, &tail(0, &[]));
+    chat.seed_as(Agent::Codex, CODEX_LOG, SESSION, PID, None, &tail(0, &[]));
     let opening = offer_other(&mut core, &chat).await;
     let got = spawn_switch(&chat, OTHER, opening);
     core.serves_lookup("idle", &codex_probe()).await;

@@ -3484,6 +3484,7 @@ mod tests {
                 .insert("workstation".into(), live);
             let conn = super::super::Conn {
                 epoch: 1,
+                serial: super::super::next_serial(),
                 client,
                 sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
                 git: Default::default(),
