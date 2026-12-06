@@ -68,8 +68,8 @@ class TtsSpeaker(context: Context) : Speaker {
         main.post { done.remove(id)?.invoke(completed) }
     }
 
-    override fun has(voice: Voice): Boolean =
-        (tts?.isLanguageAvailable(voice.locale()) ?: TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
+    override fun availability(voice: Voice): Int =
+        tts?.isLanguageAvailable(voice.locale()) ?: TextToSpeech.LANG_NOT_SUPPORTED
 
     override val maxInput: Int get() = TextToSpeech.getMaxSpeechInputLength()
 
@@ -121,12 +121,16 @@ class TtsSpeaker(context: Context) : Speaker {
     }
 }
 
-/** TextClassifier's language detection (API 29); 0 when it cannot tell. */
+/**
+ * TextClassifier's language detection (API 29): 0 for a blank text, null
+ * when there is no classifier or it names no language at all (it cannot tell).
+ */
 class PlatformLanguages(private val context: Context) : Languages {
-    override fun dutch(text: String): Float {
+    override fun dutch(text: String): Float? {
         if (text.isBlank()) return 0f
-        val classifier = context.getSystemService(TextClassificationManager::class.java)?.textClassifier ?: return 0f
+        val classifier = context.getSystemService(TextClassificationManager::class.java)?.textClassifier ?: return null
         val found = classifier.detectLanguage(TextLanguage.Request.Builder(text).build())
+        if (found.localeHypothesisCount == 0) return null
         return found.getConfidenceScore(ULocale.forLanguageTag("nl"))
     }
 }

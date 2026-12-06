@@ -1,17 +1,23 @@
 package dev.kudde.android.ui.chat
 
 import android.content.Context
+import android.icu.util.ULocale
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.util.Log
+import android.view.textclassifier.TextClassificationManager
+import android.view.textclassifier.TextClassifier
+import android.view.textclassifier.TextLanguage
 import dev.kudde.android.testing.KuddeTestRunner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -23,6 +29,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowTextToSpeech
 import uniffi.kudde_mobile.ChatRow
 import java.io.File
@@ -128,10 +135,10 @@ class TtsSpeakerTest {
 
     private fun answer(key: String) = ChatRow(key, "said", "Answer $key.", "", emptyList(), emptyList())
 
-    private fun turnOn(noVoice: () -> Unit): ReadAloud {
+    private fun turnOn(languages: Languages = Languages { 0f }, noVoice: () -> Unit): ReadAloud {
         ShadowTextToSpeech.addLanguageAvailability(Locale.US)
         val mode = ReadAloud(
-            { TtsSpeaker(context) }, { Languages { 0f } }, noVoice,
+            { TtsSpeaker(context) }, { languages }, noVoice,
             CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined,
         )
         mode.turnOn(emptyList())
@@ -205,12 +212,54 @@ class TtsSpeakerTest {
         assertFalse(mode.speaking)
     }
 
+    /** The pick's reason needs the engine's own answer for Dutch, not only yes or no. */
+    @Test
+    @Config(shadows = [VoiceAtSubmission::class])
+    fun availabilityIsTheEnginesCode() {
+        val (speaker, _) = started(TextToSpeech.SUCCESS, Locale.US)
+        val shadow = Shadow.extract<VoiceAtSubmission>(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        shadow.dutchCode = TextToSpeech.LANG_MISSING_DATA
+        assertEquals(TextToSpeech.LANG_MISSING_DATA, speaker.availability(Voice.Dutch))
+        assertFalse(speaker.has(Voice.Dutch))
+        shadow.dutchCode = TextToSpeech.LANG_COUNTRY_AVAILABLE
+        assertEquals(TextToSpeech.LANG_COUNTRY_AVAILABLE, speaker.availability(Voice.Dutch))
+        assertTrue(speaker.has(Voice.Dutch))
+        assertTrue(speaker.availability(Voice.English) >= TextToSpeech.LANG_AVAILABLE)
+    }
+
+    @Test
+    fun noEngineHasNoVoice() {
+        assertEquals(TextToSpeech.LANG_NOT_SUPPORTED, TtsSpeaker(context).availability(Voice.Dutch))
+    }
+
+    /** One debug line per answer under KuddeRead: the reason, the score and the code, never the answer. */
+    @Test
+    @Config(shadows = [VoiceAtSubmission::class])
+    fun eachAnswersPickIsLoggedOnceWithoutItsText() {
+        val mode = turnOn(Languages { 0.97f }) {}
+        val shadow = Shadow.extract<VoiceAtSubmission>(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        shadow.dutchCode = TextToSpeech.LANG_MISSING_DATA
+        mode.arrive()
+        shadowOf(Looper.getMainLooper()).idle()
+        val lines = ShadowLog.getLogsForTag(READ_LOG_TAG)
+        assertEquals(1, lines.size)
+        assertEquals(Log.DEBUG, lines.single().type)
+        assertEquals("voice=English why=NoDutchVoice score=0.97 nl=-1 missing-data", lines.single().msg)
+        assertFalse(lines.single().msg.contains("Answer"))
+    }
+
     @Implements(TextToSpeech::class)
     class VoiceAtSubmission : ShadowTextToSpeech() {
         val languagesAtSpeak = mutableListOf<String?>()
         var failEnglish = false
         var holdSynthesis = false
         var lastId: String? = null
+        /** The engine's answer for Dutch; null leaves it to the voices added. */
+        var dutchCode: Int? = null
+
+        @Implementation
+        override fun isLanguageAvailable(locale: Locale): Int =
+            dutchCode?.takeIf { locale.language == "nl" } ?: super.isLanguageAvailable(locale)
 
         @Implementation
         override fun setLanguage(locale: Locale): Int =
@@ -275,5 +324,35 @@ class TtsSpeakerTest {
     @Test
     fun detectionOfABlankAnswerIsNotDutch() {
         assertEquals(0f, PlatformLanguages(context).dutch("  "))
+    }
+
+    private fun classifying(result: TextLanguage) {
+        context.getSystemService(TextClassificationManager::class.java)!!.setTextClassifier(object : TextClassifier {
+            override fun detectLanguage(request: TextLanguage.Request): TextLanguage = result
+        })
+    }
+
+    /** A classifier that names no language at all cannot tell: not the same as "not Dutch". */
+    @Test
+    fun detectionThatNamesNoLanguageCannotTell() {
+        classifying(TextLanguage.Builder().build())
+        assertNull(PlatformLanguages(context).dutch("Klaar, de tests zijn groen."))
+    }
+
+    @Test
+    fun detectionGivesTheConfidenceForDutch() {
+        classifying(
+            TextLanguage.Builder()
+                .putLocale(ULocale.forLanguageTag("en"), 0.6f)
+                .putLocale(ULocale.forLanguageTag("nl"), 0.4f)
+                .build(),
+        )
+        assertEquals(0.4f, PlatformLanguages(context).dutch("Klaar, de tests zijn groen.")!!, 0.001f)
+    }
+
+    @Test
+    fun detectionThatFindsOnlyAnotherLanguageIsNotDutch() {
+        classifying(TextLanguage.Builder().putLocale(ULocale.forLanguageTag("en"), 0.9f).build())
+        assertEquals(0f, PlatformLanguages(context).dutch("Done, the tests are green.")!!, 0f)
     }
 }

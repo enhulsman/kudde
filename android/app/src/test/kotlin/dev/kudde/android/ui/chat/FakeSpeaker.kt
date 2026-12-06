@@ -1,13 +1,18 @@
 package dev.kudde.android.ui.chat
 
+import android.speech.tts.TextToSpeech
+
 /**
  * A speaker with no engine behind it: it records every utterance with its
  * voice, keeps them queued until [finish], and reports stop, focus and
  * shutdown. [startNow] false holds the engine's start until [comeUp].
+ * [dutchCode] is the engine's answer for Dutch when a test needs a
+ * particular one (missing data, not supported); otherwise [dutch] decides.
  */
 class FakeSpeaker(
     var english: Boolean = true,
     var dutch: Boolean = true,
+    var dutchCode: Int? = null,
     override val maxInput: Int = 4000,
     private val startNow: Boolean = true,
 ) : Speaker {
@@ -39,9 +44,9 @@ class FakeSpeaker(
         ready = null
     }
 
-    override fun has(voice: Voice) = when (voice) {
-        Voice.English -> english
-        Voice.Dutch -> dutch
+    override fun availability(voice: Voice): Int = when (voice) {
+        Voice.English -> if (english) TextToSpeech.LANG_COUNTRY_AVAILABLE else TextToSpeech.LANG_MISSING_DATA
+        Voice.Dutch -> dutchCode ?: if (dutch) TextToSpeech.LANG_COUNTRY_AVAILABLE else TextToSpeech.LANG_MISSING_DATA
     }
 
     override fun speak(text: String, voice: Voice, done: (Boolean) -> Unit): Boolean {
@@ -92,11 +97,17 @@ class FakeSpeaker(
     }
 }
 
-/** A detection that knows its answers: the confidence for Dutch of each text, 0 for any other. */
-class FakeLanguages(private val dutch: Map<String, Float> = emptyMap()) : Languages {
+/**
+ * A detection that knows its answers: the confidence for Dutch of each text, 0 for any other;
+ * [cannotTell] is a detection that answers nothing (null) for every text.
+ */
+class FakeLanguages(
+    private val dutch: Map<String, Float> = emptyMap(),
+    private val cannotTell: Boolean = false,
+) : Languages {
     val asked: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
-    override fun dutch(text: String): Float {
+    override fun dutch(text: String): Float? {
         asked += text
-        return dutch[text] ?: 0f
+        return if (cannotTell) null else dutch[text] ?: 0f
     }
 }

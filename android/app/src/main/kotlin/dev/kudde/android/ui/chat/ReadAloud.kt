@@ -1,5 +1,7 @@
 package dev.kudde.android.ui.chat
 
+import android.speech.tts.TextToSpeech
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -11,6 +13,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.kudde_mobile.ChatRow
+import java.util.Locale
 import kotlin.coroutines.CoroutineContext
 
 // Read answers aloud (issue 29; chat-view spec, "Answers can be read aloud";
@@ -27,9 +30,60 @@ enum class Voice { English, Dutch }
 /** How sure the detection must be that an answer is Dutch before a Dutch voice reads it. */
 const val DUTCH_AT = 0.8f
 
-/** D3: Dutch at or above [DUTCH_AT] with a Dutch voice installed; English otherwise. */
-fun pickVoice(dutch: Float, dutchInstalled: Boolean): Voice =
-    if (dutchInstalled && dutch >= DUTCH_AT) Voice.Dutch else Voice.English
+/** Why an answer got its voice (D3). */
+enum class VoiceWhy {
+    Dutch,
+
+    /** Detection's confidence for Dutch is under [DUTCH_AT]. */
+    NotDutchEnough,
+
+    /** Dutch enough, but the engine has no usable Dutch voice (missing data, not supported). */
+    NoDutchVoice,
+
+    /** Detection failed or there is none: no score to go on. */
+    NoDetection,
+}
+
+/**
+ * The voice for one answer and why. [score] is detection's confidence that
+ * the answer is Dutch (null: it could not tell); [dutchVoice] is the engine's
+ * `isLanguageAvailable` code for Dutch.
+ */
+data class VoicePick(val voice: Voice, val why: VoiceWhy, val score: Float?, val dutchVoice: Int) {
+    /** The logcat line: the reason and its numbers, never the answer's text. */
+    fun line(): String {
+        val s = score?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "none"
+        val code = when (dutchVoice) {
+            TextToSpeech.LANG_MISSING_DATA -> " missing-data"
+            TextToSpeech.LANG_NOT_SUPPORTED -> " not-supported"
+            else -> ""
+        }
+        return "voice=$voice why=$why score=$s nl=$dutchVoice$code"
+    }
+}
+
+/**
+ * D3: Dutch at or above [DUTCH_AT] with a Dutch voice installed; English
+ * otherwise. The text decides first: a voice is only blamed for an answer
+ * that was Dutch enough.
+ */
+fun pickVoice(score: Float?, dutchVoice: Int): VoicePick {
+    val why = when {
+        score == null -> VoiceWhy.NoDetection
+        score < DUTCH_AT -> VoiceWhy.NotDutchEnough
+        dutchVoice < TextToSpeech.LANG_AVAILABLE -> VoiceWhy.NoDutchVoice
+        else -> VoiceWhy.Dutch
+    }
+    return VoicePick(if (why == VoiceWhy.Dutch) Voice.Dutch else Voice.English, why, score, dutchVoice)
+}
+
+/** The tag of read-aloud's logcat lines: `adb logcat -s KuddeRead`. */
+const val READ_LOG_TAG = "KuddeRead"
+
+/** One debug line per answer: why it got its voice (issue 29's phone check). */
+private fun logPick(pick: VoicePick) {
+    runCatching { Log.d(READ_LOG_TAG, pick.line()) }
+}
 
 /**
  * Android's text-to-speech, as far as read-aloud uses it (D1, D4); tests pass
@@ -39,8 +93,11 @@ interface Speaker {
     /** Starts the engine; [ready] runs once: true with an English voice, false with no engine or none. */
     fun start(ready: (Boolean) -> Unit)
 
+    /** The engine's `isLanguageAvailable` code for [voice]; below `LANG_AVAILABLE` it cannot read it. */
+    fun availability(voice: Voice): Int
+
     /** Whether [voice] is installed. */
-    fun has(voice: Voice): Boolean
+    fun has(voice: Voice): Boolean = availability(voice) >= TextToSpeech.LANG_AVAILABLE
 
     /** The longest text one utterance takes. */
     val maxInput: Int
@@ -61,8 +118,8 @@ interface Speaker {
 
 /** The platform's language detection (D3). Blocks: called off the main thread. */
 fun interface Languages {
-    /** How sure the platform is that [text] is Dutch, from 0 to 1. */
-    fun dutch(text: String): Float
+    /** How sure the platform is that [text] is Dutch, from 0 to 1; null when it cannot tell at all. */
+    fun dutch(text: String): Float?
 }
 
 /** What the chat screen shows of read-aloud: the menu item's check, the bar, and their taps. */
@@ -80,6 +137,7 @@ private const val SAID = "said"
  * each new answer once, in order, each in its own voice. Main thread.
  * [open] makes the speaker when the mode turns on (null: no engine), and
  * [noVoice] shows the note when there is no engine or no English voice.
+ * [picked] hears why each answer got its voice, once per answer (logcat).
  */
 class ReadAloud(
     private val open: () -> Speaker?,
@@ -87,6 +145,7 @@ class ReadAloud(
     private val noVoice: () -> Unit,
     private val scope: CoroutineScope = MainScope(),
     private val detectOn: CoroutineContext = Dispatchers.Default,
+    private val picked: (VoicePick) -> Unit = ::logPick,
 ) {
     var on by mutableStateOf(false)
         private set
@@ -96,7 +155,7 @@ class ReadAloud(
         private set
 
     private var speaker: Speaker? = null
-    private var detect: Languages = Languages { 0f }
+    private var detect: Languages = Languages { null }
     private var ready = false
 
     /** Latest text read, queued or passed over, by row key. */
@@ -135,7 +194,7 @@ class ReadAloud(
         history(answers)
         waiting.clear()
         answers.lastOrNull()?.let { waiting += it.text }
-        detect = runCatching(languages).getOrDefault(Languages { 0f })
+        detect = runCatching(languages).getOrDefault(Languages { null })
         speaker = sp
         ready = false
         on = true
@@ -235,9 +294,11 @@ class ReadAloud(
                     said(text)
                     return@launch
                 }
-                val dutch = withContext(detectOn) { runCatching { detect.dutch(pieces.joinToString(" ")) }.getOrDefault(0f) }
+                val dutch = withContext(detectOn) { runCatching { detect.dutch(pieces.joinToString(" ")) }.getOrNull() }
                 if (r != round) return@launch
-                val voice = pickVoice(dutch, sp.has(Voice.Dutch))
+                val pick = pickVoice(dutch, sp.availability(Voice.Dutch))
+                picked(pick)
+                val voice = pick.voice
                 if (out == 0 && !sp.focus(::stop)) {
                     stop()
                     return@launch

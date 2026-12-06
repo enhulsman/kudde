@@ -2,6 +2,7 @@ package dev.kudde.android.ui.chat
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import android.speech.tts.TextToSpeech
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -20,6 +21,8 @@ class ReadAloudTest {
     ) {
         var notes = 0
         var opened = 0
+        /** Why each answer got its voice, as the mode logs it. */
+        val picks = mutableListOf<VoicePick>()
         val live = LiveRows()
         var rows = emptyList<ChatRow>()
         private var now = 0L
@@ -29,6 +32,7 @@ class ReadAloudTest {
             noVoice = { notes++ },
             scope = CoroutineScope(Dispatchers.Unconfined),
             detectOn = Dispatchers.Unconfined,
+            picked = { picks += it },
         )
 
         /** The chat's first read: history. */
@@ -60,21 +64,122 @@ class ReadAloudTest {
 
     // --- The voice pick (D3) ---
 
+    private val installed = TextToSpeech.LANG_COUNTRY_AVAILABLE
+    private val missing = TextToSpeech.LANG_MISSING_DATA
+
     @Test
     fun dutchAtAndAboveTheThresholdWithADutchVoice() {
-        assertEquals(Voice.Dutch, pickVoice(0.8f, dutchInstalled = true))
-        assertEquals(Voice.Dutch, pickVoice(0.99f, dutchInstalled = true))
+        assertEquals(VoicePick(Voice.Dutch, VoiceWhy.Dutch, 0.8f, installed), pickVoice(0.8f, installed))
+        assertEquals(VoicePick(Voice.Dutch, VoiceWhy.Dutch, 0.99f, TextToSpeech.LANG_AVAILABLE), pickVoice(0.99f, TextToSpeech.LANG_AVAILABLE))
     }
 
     @Test
-    fun dutchBelowTheThresholdIsEnglish() {
-        assertEquals(Voice.English, pickVoice(0.79f, dutchInstalled = true))
-        assertEquals(Voice.English, pickVoice(0f, dutchInstalled = true))
+    fun dutchBelowTheThresholdIsEnglishBecauseNotDutchEnough() {
+        assertEquals(VoicePick(Voice.English, VoiceWhy.NotDutchEnough, 0.79f, installed), pickVoice(0.79f, installed))
+        assertEquals(VoicePick(Voice.English, VoiceWhy.NotDutchEnough, 0f, installed), pickVoice(0f, installed))
     }
 
     @Test
-    fun noDutchVoiceIsEnglish() {
-        assertEquals(Voice.English, pickVoice(1f, dutchInstalled = false))
+    fun noDutchVoiceIsEnglishWithTheEnginesCode() {
+        assertEquals(VoicePick(Voice.English, VoiceWhy.NoDutchVoice, 1f, missing), pickVoice(1f, missing))
+        assertEquals(
+            VoicePick(Voice.English, VoiceWhy.NoDutchVoice, 0.9f, TextToSpeech.LANG_NOT_SUPPORTED),
+            pickVoice(0.9f, TextToSpeech.LANG_NOT_SUPPORTED),
+        )
+    }
+
+    @Test
+    fun anAnswerTooLittleDutchIsNotBlamedOnTheVoice() {
+        // The text decides first: with no Dutch voice either, a low score is the reason.
+        assertEquals(VoiceWhy.NotDutchEnough, pickVoice(0.4f, missing).why)
+    }
+
+    @Test
+    fun noDetectionIsEnglishBecauseDetectionFailed() {
+        assertEquals(VoicePick(Voice.English, VoiceWhy.NoDetection, null, installed), pickVoice(null, installed))
+        assertEquals(VoiceWhy.NoDetection, pickVoice(null, missing).why)
+    }
+
+    /** The logcat line carries the reason, the score and the engine's code, never the answer. */
+    @Test
+    fun theLogLineSaysWhyWithScoreAndCode() {
+        assertEquals("voice=Dutch why=Dutch score=0.97 nl=1", pickVoice(0.97f, installed).line())
+        assertEquals("voice=English why=NotDutchEnough score=0.42 nl=1", pickVoice(0.42f, installed).line())
+        assertEquals("voice=English why=NoDutchVoice score=0.97 nl=-1 missing-data", pickVoice(0.97f, missing).line())
+        assertEquals(
+            "voice=English why=NoDutchVoice score=0.97 nl=-2 not-supported",
+            pickVoice(0.97f, TextToSpeech.LANG_NOT_SUPPORTED).line(),
+        )
+        assertEquals("voice=English why=NoDetection score=none nl=1", pickVoice(null, installed).line())
+    }
+
+    // --- The reason per answer, through the mode ---
+
+    @Test
+    fun eachAnswerReportsWhyOnce() {
+        val dutch = "Klaar. Twee bestanden aangepast, de tests zijn groen."
+        val english = "Done. Two files changed, the tests are green."
+        val rig = Rig(languages = FakeLanguages(mapOf(dutch to 0.97f, english to 0.01f)))
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", dutch), row("2", english))
+        assertEquals(listOf(VoiceWhy.Dutch, VoiceWhy.NotDutchEnough), rig.picks.map { it.why })
+        assertEquals(listOf(0.97f, 0.01f), rig.picks.map { it.score })
+    }
+
+    @Test
+    fun aLongAnswerInPiecesReportsOnce() {
+        val rig = Rig(speaker = FakeSpeaker(maxInput = 60))
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", (1..8).joinToString("\n\n") { "Paragraph number $it is here." }))
+        assertTrue(rig.speaker!!.said.size > 1)
+        assertEquals(1, rig.picks.size)
+    }
+
+    /** The owner's phone: a Dutch answer, a Dutch voice whose data is not installed. */
+    @Test
+    fun aDutchAnswerWithoutDutchVoiceDataSaysSoWithTheCode() {
+        val text = "Klaar. Twee bestanden aangepast, de tests zijn groen."
+        val rig = Rig(speaker = FakeSpeaker(dutchCode = missing), languages = FakeLanguages(mapOf(text to 0.97f)))
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", text))
+        assertEquals(listOf(Voice.English), rig.voices())
+        assertEquals(listOf(VoicePick(Voice.English, VoiceWhy.NoDutchVoice, 0.97f, missing)), rig.picks)
+    }
+
+    @Test
+    fun detectionThatCannotTellIsNoDetection() {
+        val rig = Rig(languages = FakeLanguages(cannotTell = true))
+        rig.mode.turnOn(emptyList())
+        rig.arrive(row("1", "Klaar."))
+        assertEquals(listOf(Voice.English), rig.voices())
+        assertEquals(listOf(VoiceWhy.NoDetection), rig.picks.map { it.why })
+        assertEquals(null, rig.picks.single().score)
+    }
+
+    @Test
+    fun detectionThatThrowsIsNoDetection() {
+        val picks = mutableListOf<VoicePick>()
+        val speaker = FakeSpeaker()
+        val mode = ReadAloud(
+            { speaker }, { Languages { error("no classifier") } }, {},
+            CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined, picked = { picks += it },
+        )
+        mode.turnOn(listOf(row("1", "Klaar.")))
+        assertEquals(listOf(Voice.English), speaker.said.map { it.voice })
+        assertEquals(listOf(VoiceWhy.NoDetection), picks.map { it.why })
+    }
+
+    @Test
+    fun noDetectionAtAllIsNoDetection() {
+        val picks = mutableListOf<VoicePick>()
+        val speaker = FakeSpeaker()
+        val mode = ReadAloud(
+            { speaker }, { error("no detection service") }, {},
+            CoroutineScope(Dispatchers.Unconfined), Dispatchers.Unconfined, picked = { picks += it },
+        )
+        mode.turnOn(listOf(row("1", "Klaar.")))
+        assertEquals(listOf(Voice.English), speaker.said.map { it.voice })
+        assertEquals(listOf(VoiceWhy.NoDetection), picks.map { it.why })
     }
 
     /** Scenario "A Dutch answer". */
