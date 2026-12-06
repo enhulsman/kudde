@@ -481,10 +481,13 @@ async fn a_message_queued_since_opening_refuses_the_pick() {
         PID,
         &tail(
             0,
-            &[json!({
-                "type":"queue-operation", "operation":"enqueue", "content":"Run the tests"
-            })
-            .to_string()],
+            &[
+                user_line("Fix the upload retry"),
+                json!({
+                    "type":"queue-operation", "operation":"enqueue", "content":"Run the tests"
+                })
+                .to_string(),
+            ],
         ),
     );
     let got = spawn_switch(&chat, OTHER, opening);
