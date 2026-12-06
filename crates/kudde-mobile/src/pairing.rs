@@ -157,7 +157,13 @@ pub enum SearchOutcome {
     Refused {
         address: String,
     },
-    NothingAnswered,
+    /// No key and no refused port. `kind` is how the first address in the
+    /// code's list ended (`NoAnswer` if it was still open at the limit, or
+    /// with no addresses): after a scan the app shows one line for all of
+    /// them, but a typed address searched alone shows today's text for it.
+    NothingAnswered {
+        kind: ReachKind,
+    },
     Cancelled,
 }
 
@@ -200,7 +206,11 @@ fn without_match(addresses: &[String], ends: &[Option<Dialed>]) -> SearchOutcome
             address: addresses[i].clone(),
         };
     }
-    SearchOutcome::NothingAnswered
+    let kind = match ends.first() {
+        Some(Some(Dialed::Failed(kind))) => *kind,
+        _ => ReachKind::NoAnswer,
+    };
+    SearchOutcome::NothingAnswered { kind }
 }
 
 /// Accepts only a key the code lists, and keeps what was presented.
@@ -647,19 +657,57 @@ mod tests {
         }
 
         #[test]
-        fn anything_else_is_nothing_answered() {
+        fn anything_else_is_nothing_answered_with_the_first_listed_kind() {
             let ends = [
-                Some(Dialed::Failed(ReachKind::NoAnswer)),
-                Some(Dialed::Failed(ReachKind::NoRoute)),
                 Some(Dialed::Failed(ReachKind::NameNotFound)),
+                Some(Dialed::Failed(ReachKind::NoRoute)),
+                Some(Dialed::Failed(ReachKind::NoAnswer)),
                 Some(Dialed::Failed(ReachKind::Other)),
                 None,
             ];
             assert_eq!(
                 without_match(&addrs(5), &ends),
-                SearchOutcome::NothingAnswered
+                SearchOutcome::NothingAnswered {
+                    kind: ReachKind::NameNotFound
+                }
             );
-            assert_eq!(without_match(&[], &[]), SearchOutcome::NothingAnswered);
+        }
+
+        #[test]
+        fn a_single_address_gives_its_own_kind() {
+            for kind in [
+                ReachKind::NoAnswer,
+                ReachKind::NameNotFound,
+                ReachKind::NoRoute,
+                ReachKind::Other,
+            ] {
+                assert_eq!(
+                    without_match(&addrs(1), &[Some(Dialed::Failed(kind))]),
+                    SearchOutcome::NothingAnswered { kind },
+                    "{kind:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_address_still_open_at_the_limit_did_not_answer() {
+            let ends = [None, Some(Dialed::Failed(ReachKind::NoRoute))];
+            assert_eq!(
+                without_match(&addrs(2), &ends),
+                SearchOutcome::NothingAnswered {
+                    kind: ReachKind::NoAnswer
+                }
+            );
+        }
+
+        #[test]
+        fn no_addresses_did_not_answer() {
+            assert_eq!(
+                without_match(&[], &[]),
+                SearchOutcome::NothingAnswered {
+                    kind: ReachKind::NoAnswer
+                }
+            );
         }
     }
 }

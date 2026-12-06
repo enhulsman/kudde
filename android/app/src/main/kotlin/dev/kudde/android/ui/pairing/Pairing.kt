@@ -3,6 +3,7 @@ package dev.kudde.android.ui.pairing
 import android.content.res.Resources
 import dev.kudde.android.ui.machines.ReachText
 import uniffi.kudde_mobile.MachineView
+import uniffi.kudde_mobile.ReachKind
 import uniffi.kudde_mobile.SearchOutcome
 
 // Scanning the code from the machine (openspec/changes/qr-pairing, design D2,
@@ -88,8 +89,8 @@ sealed interface PairingNotice {
     /** Today's Refused text for the first address that refused [port]. */
     data class Refused(val address: String, val port: Int) : PairingNotice
 
-    /** A typed address that did not answer: today's "No answer from <address>." */
-    data class NoAnswer(val address: String, val port: Int) : PairingNotice
+    /** A typed address searched alone that failed another way: today's text for [kind]. */
+    data class Unreached(val address: String, val port: Int, val kind: ReachKind) : PairingNotice
 }
 
 /** The words of [notice]: the reason, and what to check. */

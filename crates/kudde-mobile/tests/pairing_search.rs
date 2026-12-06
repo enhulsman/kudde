@@ -6,7 +6,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kudde_mobile::{SearchLimits, SearchOutcome, SetupCancel, search_pairing_code_limits};
+use kudde_mobile::{
+    ReachKind, SearchLimits, SearchOutcome, SetupCancel, search_pairing_code_limits,
+};
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::ssh_key::{HashAlg, PrivateKey};
 use russh::server::{Auth, Msg, Session};
@@ -328,7 +330,12 @@ fn nothing_answered_ends_as_soon_as_every_address_failed() {
         &[1],
         LIMITS,
     );
-    assert_eq!(outcome, SearchOutcome::NothingAnswered);
+    assert_eq!(
+        outcome,
+        SearchOutcome::NothingAnswered {
+            kind: ReachKind::NameNotFound
+        }
+    );
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "waited for the limit"
@@ -345,7 +352,9 @@ fn silence_ends_at_the_limit() {
     let started = Instant::now();
     assert_eq!(
         search(d.port, &["127.0.0.2"], &[1], limits),
-        SearchOutcome::NothingAnswered
+        SearchOutcome::NothingAnswered {
+            kind: ReachKind::NoAnswer
+        }
     );
     let took = started.elapsed();
     assert!(
@@ -380,6 +389,20 @@ fn cancel_stops_every_dial() {
 fn no_addresses_is_nothing_answered() {
     assert_eq!(
         search(22, &[], &[1], LIMITS),
-        SearchOutcome::NothingAnswered
+        SearchOutcome::NothingAnswered {
+            kind: ReachKind::NoAnswer
+        }
+    );
+}
+
+/// A typed address after held keys is searched alone; its failure keeps
+/// today's kind, so step 1 can show today's text for it.
+#[test]
+fn a_typed_name_that_does_not_resolve_says_so() {
+    assert_eq!(
+        search(22, &["nothing.invalid"], &[1], LIMITS),
+        SearchOutcome::NothingAnswered {
+            kind: ReachKind::NameNotFound
+        }
     );
 }

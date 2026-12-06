@@ -80,7 +80,10 @@ reaches any address; the phone key signs nothing.
   any dial got Network off, the result is Network off; else if any address
   refused the port, the result is Refused for the first such address in
   list order (the machine answered, so the port is what to check); else
-  "nothing answered". The search ends when every address has failed or 20
+  "nothing answered", which carries the kind of the first address in list
+  order (no answer if it was still open at the limit). After a scan step 1
+  shows one line for it; a typed address searched alone (D3) shows today's
+  text for that kind. The search ends when every address has failed or 20
   seconds pass, whichever is first.
 
 The result carries the address, port, user, the matching fingerprint and

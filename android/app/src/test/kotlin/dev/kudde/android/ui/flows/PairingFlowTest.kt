@@ -318,7 +318,7 @@ class PairingFlowTest {
     @Test fun nothingAnsweredKeepsTheKeysAndFillsUserAndPort() {
         stepOne()
         scan("KUDDE1;u=dev;p=8022;k=$A;a=workstation.local,192.0.2.10")
-        search.answer(SearchOutcome.NothingAnswered)
+        search.answer(SearchOutcome.NothingAnswered(ReachKind.NO_ANSWER))
         assertEquals(PairingNotice.NothingAnswered, flows.pairingNotice)
         assertEquals("", flows.input.host)
         assertEquals("dev", flows.input.user)
@@ -360,7 +360,7 @@ class PairingFlowTest {
     private fun nothingAnswered() {
         stepOne()
         scan("KUDDE1;u=dev;k=$A;a=192.0.2.99")
-        search.answer(SearchOutcome.NothingAnswered)
+        search.answer(SearchOutcome.NothingAnswered(ReachKind.NO_ANSWER))
         assertEquals(listOf(A), flows.heldKeys)
     }
 
@@ -390,10 +390,28 @@ class PairingFlowTest {
         nothingAnswered()
         flows.changeInput(flows.input.copy(host = "192.0.2.99"))
         flows.submit()
-        search.answer(SearchOutcome.NothingAnswered)
-        assertEquals(PairingNotice.NoAnswer("192.0.2.99", 22), flows.pairingNotice)
+        search.answer(SearchOutcome.NothingAnswered(ReachKind.NO_ANSWER))
+        assertEquals(PairingNotice.Unreached("192.0.2.99", 22, ReachKind.NO_ANSWER), flows.pairingNotice)
         assertEquals(listOf(A), flows.heldKeys)
         assertTrue(hub.calls.isEmpty())
+    }
+
+    @Test fun aTypedNameThatIsNotFoundShowsTodaysTextForItsKind() {
+        nothingAnswered()
+        flows.changeInput(flows.input.copy(host = "workstation.local", port = "8022"))
+        flows.submit()
+        search.answer(SearchOutcome.NothingAnswered(ReachKind.NAME_NOT_FOUND))
+        assertEquals(PairingNotice.Unreached("workstation.local", 8022, ReachKind.NAME_NOT_FOUND), flows.pairingNotice)
+        assertEquals("the fields stay open", "workstation.local", flows.input.host)
+        assertEquals(listOf(A), flows.heldKeys)
+        assertTrue(hub.calls.isEmpty())
+    }
+
+    @Test fun afterAScanTheKindOfTheFirstAddressStillShowsOneLine() {
+        stepOne()
+        scan(CODE)
+        search.answer(SearchOutcome.NothingAnswered(ReachKind.NAME_NOT_FOUND))
+        assertEquals(PairingNotice.NothingAnswered, flows.pairingNotice)
     }
 
     @Test fun forgettingTheCodeDropsTheHeldKeysAndContinueIsToday() {

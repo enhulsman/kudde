@@ -22,6 +22,7 @@ import org.robolectric.RuntimeEnvironment
 import uniffi.kudde_mobile.HubSnapshot
 import uniffi.kudde_mobile.MachineState
 import uniffi.kudde_mobile.MachineView
+import uniffi.kudde_mobile.ReachKind
 
 // What step 1, step 2, the card and the checkpoint make of a scan (qr-pairing task 2.5;
 // first-run spec "A code that finds nothing keeps its keys", "A scanned code finds the
@@ -74,8 +75,29 @@ class PairingModelTest {
     @Test fun aTypedAddressThatDoesNotAnswerIsTodaysNoAnswerText() {
         assertEquals(
             ReachText("No answer from 192.0.2.99.", "Check that the phone is on the same Wi-Fi or VPN as the machine, and that the address is right."),
-            pairingNoticeText(PairingNotice.NoAnswer("192.0.2.99", 22), res),
+            pairingNoticeText(PairingNotice.Unreached("192.0.2.99", 22, ReachKind.NO_ANSWER), res),
         )
+    }
+
+    @Test fun aTypedNameThatIsNotFoundIsTodaysNameText() {
+        assertEquals(
+            ReachText("The phone cannot find a machine called workstation.local.", "Check the spelling. With a VPN such as Tailscale, check that it is on, on this phone."),
+            pairingNoticeText(PairingNotice.Unreached("workstation.local", 22, ReachKind.NAME_NOT_FOUND), res),
+        )
+    }
+
+    @Test fun aTypedAddressWithNoRouteIsTodaysNoRouteText() {
+        assertEquals(
+            ReachText("This network has no way to 192.0.2.99.", "Join the same Wi-Fi as the machine, or turn the VPN on."),
+            pairingNoticeText(PairingNotice.Unreached("192.0.2.99", 22, ReachKind.NO_ROUTE), res),
+        )
+    }
+
+    @Test fun anyOtherTypedFailureIsTodaysOtherTextWithoutAStep() {
+        val text = pairingNoticeText(PairingNotice.Unreached("192.0.2.99", 22, ReachKind.OTHER), res)
+        assertTrue(text.reason, text.reason.startsWith("Could not connect to 192.0.2.99"))
+        assertNull(text.recovery)
+        assertFalse(pairingNoticeOpensSettings(PairingNotice.Unreached("192.0.2.99", 22, ReachKind.NO_ROUTE)))
     }
 
     // Step 1 while searching: line 12, line 13 after five seconds.
