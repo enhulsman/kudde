@@ -17,6 +17,7 @@ import dev.kudde.android.ui.pairing.SearchHandle
 import dev.kudde.android.ui.setup.KeyChoice
 import dev.kudde.android.ui.setup.MemorySetupProgress
 import dev.kudde.android.ui.setup.SetupPhase
+import dev.kudde.android.ui.setup.step1Errors
 import java.util.concurrent.Executor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -489,7 +490,7 @@ class PairingFlowTest {
         stepOne()
         scan(CODE)
         assertTrue(flows.searching)
-        val back = restore(save())
+        val back = restore(save(), process = "after process death")
         assertEquals(Screen.Setup, back.screen)
         assertEquals(1, back.setupStep)
         assertEquals(listOf(A), back.heldKeys)
@@ -498,6 +499,126 @@ class PairingFlowTest {
         val cold = newFlows()
         assertEquals(listOf(A), cold.heldKeys)
         assertFalse(cold.searching)
+    }
+
+    @Test fun aRotationDuringTheSearchLeavesTheDiscardedFlowsQuietAndSearchesAgain() {
+        stepOne()
+        scan(CODE)
+        val old = flows
+        val back = rotate()
+        assertEquals("the discarded instance's search is stopped", 1, search.cancels)
+        assertTrue("the shown instance searches again", back.searching)
+        assertEquals(2, search.calls.size)
+        assertEquals("the same addresses, port and keys", search.calls[0], search.calls[1])
+        val kept = progress.checkpoint
+        search.answerSearch(0, SearchOutcome.Found("workstation.local", A, "ED25519"))
+        assertTrue("the old answer lists nothing", hub.calls.isEmpty())
+        assertEquals("and writes no checkpoint", kept, progress.checkpoint)
+        assertFalse(old.searching)
+        assertTrue(back.searching)
+        search.answerSearch(1, SearchOutcome.Found("workstation.local", A, "ED25519"))
+        assertEquals(listOf("add pinned workstation workstation.local 22 dev $A"), hub.calls)
+        assertEquals("workstation", back.machine)
+        assertEquals("workstation", progress.checkpoint?.machine)
+    }
+
+    @Test fun aRotationAfterTheSearchAnsweredStartsNoSearch() {
+        stepOne()
+        scan(CODE)
+        search.answer(SearchOutcome.Mismatch("192.0.2.10", listOf(B)))
+        val back = rotate()
+        assertFalse(back.searching)
+        assertEquals(1, search.calls.size)
+        assertEquals(listOf(A), back.heldKeys)
+        assertEquals(listOf(B), back.ruledOut)
+    }
+
+    @Test fun aRotationDuringATypedSearchSearchesTheTypedAddressAgain() {
+        nothingAnswered()
+        flows.changeInput(flows.input.copy(host = "192.0.2.10"))
+        flows.submit()
+        val back = rotate()
+        assertTrue(back.searching)
+        assertEquals(FakeSearch.Call(listOf("192.0.2.10"), 22, listOf(A)), search.calls.last())
+        assertEquals("still a typed address's search", "192.0.2.10:22", back.searchingTyped)
+        search.answer(SearchOutcome.NothingAnswered(ReachKind.NO_ANSWER))
+        assertEquals("today's text for a typed address", PairingNotice.Unreached("192.0.2.10", 22, ReachKind.NO_ANSWER), back.pairingNotice)
+    }
+
+    // Leaving setup another way than Back stops the search as Back does.
+
+    @Test fun anAlertTapDuringTheSearchStopsItAndListsNothing() {
+        completed()
+        flows.openAddMachine()
+        scan(CODE)
+        assertTrue(flows.searching)
+        flows.openAgents()
+        assertEquals(Screen.Agents, flows.screen)
+        assertFalse(flows.searching)
+        assertEquals(1, search.cancels)
+        search.answer(SearchOutcome.Found("workstation.local", A, "ED25519"))
+        assertTrue("no machine listed afterwards", hub.calls.isEmpty())
+    }
+
+    @Test fun anAlertTapOnTheScanScreenClosesIt() {
+        completed()
+        flows.openAddMachine()
+        camera.permission = CameraPermission.GRANTED
+        flows.tapScan()
+        assertEquals(ScanPanel.SCANNING, flows.scanPanel)
+        flows.openAgents()
+        assertEquals(ScanPanel.NONE, flows.scanPanel)
+    }
+
+    // A typed address searched alone shows today's waiting line, not line 12.
+
+    @Test fun aTypedSearchIsNamedForTheWaitingLineAndAScanIsNot() {
+        stepOne()
+        scan(CODE)
+        assertNull("a scan's search: line 12", flows.searchingTyped)
+        search.answer(SearchOutcome.NothingAnswered(ReachKind.NO_ANSWER))
+        assertNull(flows.searchingTyped)
+        flows.changeInput(flows.input.copy(host = "192.0.2.10", port = "8022"))
+        flows.submit()
+        assertEquals("192.0.2.10:8022", flows.searchingTyped)
+        search.answer(SearchOutcome.NothingAnswered(ReachKind.NO_ANSWER))
+        assertNull(flows.searchingTyped)
+    }
+
+    // A taken name after a typed search with held keys.
+
+    @Test fun aTakenNameAfterATypedSearchIsTheFlowsFieldCheck() {
+        completed()
+        flows.openAddMachine()
+        scan("KUDDE1;u=dev;k=$A;a=192.0.2.99")
+        search.answer(SearchOutcome.NothingAnswered(ReachKind.NO_ANSWER))
+        flows.changeInput(flows.input.copy(host = "192.0.2.10"))
+        val submitted = flows.submit()
+        assertNotNull("the submit itself was valid", submitted.valid)
+        // The name is taken only by the time the search answers (Continue's own check catches it before).
+        publish(machine("192.0.2.10", MachineState.Connected("0.1.16"), host = "192.0.2.99").copy(hostKey = B, lastConnectedMs = 1uL))
+        search.answer(SearchOutcome.Found("192.0.2.10", A, "ED25519"))
+        assertEquals(FieldError.NameTaken, flows.pairingErrors?.name)
+        assertEquals("what step 1 shows: the flows' check wins", FieldError.NameTaken, step1Errors(submitted, flows.pairingErrors)?.name)
+        assertTrue(hub.calls.none { it.startsWith("add") })
+        // Editing the name checks it again, as after a refused "Continue".
+        flows.changeInput(flows.input.copy(name = "desk"))
+        assertNull(flows.pairingErrors?.name)
+        flows.changeInput(flows.input.copy(name = "192.0.2.10"))
+        assertEquals(FieldError.NameTaken, flows.pairingErrors?.name)
+    }
+
+    @Test fun aNewContinueClearsTheFlowsFieldCheck() {
+        completed()
+        publish(machine("192.0.2.10", MachineState.Connected("0.1.16"), host = "192.0.2.99").copy(hostKey = B, lastConnectedMs = 1uL))
+        flows.openAddMachine()
+        scan("KUDDE1;u=dev;k=$A;a=192.0.2.10")
+        search.answer(SearchOutcome.Found("192.0.2.10", A, "ED25519"))
+        assertEquals(FieldError.NameTaken, flows.pairingErrors?.name)
+        flows.changeInput(flows.input.copy(name = "desk", port = "0"))
+        val submitted = flows.submit()
+        assertNull("the submit's own check shows", flows.pairingErrors)
+        assertEquals(submitted, step1Errors(submitted, flows.pairingErrors))
     }
 
     @Test fun processDeathWithKeysHeldKeepsThemAndTheFields() {
@@ -690,8 +811,17 @@ class PairingFlowTest {
         return with(saver) { scope.save(flows) }!!
     }
 
-    private fun restore(saved: Any): MachineFlows =
-        MachineFlows.saver(hubHost, progress, ports, field, camera, search) { true }.restore(saved)!!
+    /** A restore in this process (a rotation), or after process death when [process] names another one. */
+    private fun restore(saved: Any, process: String = MachineFlows.PROCESS): MachineFlows =
+        MachineFlows.saver(hubHost, progress, ports, field, camera, search, process = process) { true }.restore(saved)!!
+
+    /** A rotation: Compose saves the flows, disposes the composition that held them, and restores a new instance. */
+    private fun rotate(): MachineFlows {
+        val saved = save()
+        flows.dispose()
+        flows = restore(saved)
+        return flows
+    }
 
     class FakeCamera : CameraAccess {
         override var hasCamera = true
@@ -721,12 +851,17 @@ class PairingFlowTest {
         val calls = mutableListOf<Call>()
         var cancels = 0
         private var done: ((SearchOutcome) -> Unit)? = null
+        private val answers = mutableListOf<(SearchOutcome) -> Unit>()
 
         override fun search(addresses: List<String>, port: Int, fingerprints: List<String>, done: (SearchOutcome) -> Unit): SearchHandle {
             calls += Call(addresses, port, fingerprints)
             this.done = done
+            answers += done
             return SearchHandle { cancels++ }
         }
+
+        /** The answer to search number [index] (from 0), as the hub's thread would post it, also after a cancel. */
+        fun answerSearch(index: Int, outcome: SearchOutcome) = answers[index](outcome)
 
         /** What the hub's search found; also delivered after a cancel, as a late answer would be. */
         fun answer(outcome: SearchOutcome) {

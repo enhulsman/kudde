@@ -1,9 +1,12 @@
 package dev.kudde.android.ui.flows
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import dev.kudde.android.hub.HubHost
 import dev.kudde.android.ui.addmachine.FieldError
@@ -133,6 +136,8 @@ class MachineFlows(
 
     fun changeInput(value: MachineInput) {
         input = if (nameLocked) value.copy(name = machine.orEmpty()) else value
+        // After a search stopped on a field, each edit checks the fields again, as after a refused "Continue".
+        if (pairingErrors != null) pairingErrors = validateMachine(input, current().machines.map { it.name }.filter { it != machine })
         persist()
     }
 
@@ -194,7 +199,25 @@ class MachineFlows(
     /** The scanned code's addresses while its search runs (the name comes from its `.local` one); null for a typed address. */
     private var searchedCode: List<String>? = null
 
+    /** What the running search dials: saved, so a rotation searches again (process death does not). */
+    private class SearchArgs(val addresses: List<String>, val port: Int, val fromCode: Boolean)
+
+    private var running by mutableStateOf<SearchArgs?>(null)
+
     private val onStepOne: Boolean get() = screen == Screen.Setup && setupStep == 1
+
+    /** `<address>:<port>` while a typed address is searched alone (today's "Connecting to…" line); null for a scan's search. */
+    val searchingTyped: String?
+        get() = running?.takeIf { !it.fromCode }?.let { "${it.addresses.first()}:${it.port}" }
+
+    /**
+     * The composition that showed these flows is gone (a rotation, any recreation): the search
+     * stops, so a late answer lists nothing and writes no checkpoint. A restored instance
+     * searches again ([saver]).
+     */
+    fun dispose() {
+        stopSearch()
+    }
 
     /** "Scan the code from the machine": the scan screen, after the permission when it is not granted. */
     fun tapScan() {
@@ -296,6 +319,7 @@ class MachineFlows(
         stopSearch()
         val run = searchRun
         searchedCode = code
+        running = SearchArgs(addresses, port, fromCode = code != null)
         searching = true
         pairingNotice = null
         waitingFor = null
@@ -303,7 +327,9 @@ class MachineFlows(
         persist()
         val typed = if (code == null) addresses.firstOrNull() else null
         val handle = search.search(addresses, port, heldKeys) { outcome ->
-            if (run == searchRun && searching) searchDone(outcome, port, typed)
+            if (run != searchRun || !searching) return@search
+            // Only step 1 takes the answer; leaving it stops the search (show), this is a second guard.
+            if (onStepOne) searchDone(outcome, port, typed) else stopSearch()
         }
         if (run == searchRun && searching) searchHandle = handle
     }
@@ -314,10 +340,12 @@ class MachineFlows(
         searchHandle = null
         searchRun++
         searching = false
+        running = null
     }
 
     private fun searchDone(outcome: SearchOutcome, port: Int, typed: String?) {
         searching = false
+        running = null
         searchHandle = null
         when (outcome) {
             is SearchOutcome.Found -> listPinned(outcome.address, port, outcome.fingerprint)
@@ -683,6 +711,12 @@ class MachineFlows(
     }
 
     private fun show(next: Screen, about: String?) {
+        if (next != Screen.Setup) {
+            // Leaving setup any way (an alert tap, the "New" sheet) stops the search as Back does.
+            if (searching) stopSearch()
+            scanPanel = ScanPanel.NONE
+            scanMessage = null
+        }
         screen = next
         keyDetail = null
         password.close()
@@ -741,7 +775,8 @@ class MachineFlows(
                     }
                     is MachineState.HostKeyMismatch -> show(Screen.HostKeyChanged, m.name)
                     is MachineState.HostKeyUnconfirmed -> {
-                        if (setupStep < 2) setupStep = 2
+                        // Not while a scan or its search runs over step 1, as for a confirmed pin below.
+                        if (setupStep < 2 && !searching && scanPanel == ScanPanel.NONE) setupStep = 2
                         reachedThisVisit = true
                         waitingFor = null
                     }
@@ -779,6 +814,8 @@ class MachineFlows(
         val value = if (nameLocked) input.copy(name = machine.orEmpty()) else input
         val errors = validateMachine(value, current().machines.map { it.name }.filter { it != machine })
         if (searching) return errors
+        // This "Continue" checks the fields itself; a search it starts may stop on a field later.
+        pairingErrors = null
         // While scanned keys are held, "Continue" searches the typed address for them; it lists only on a match.
         if (heldKeys.isNotEmpty()) {
             errors.valid?.let { startSearch(listOf(it.host), it.port.toInt(), code = null) }
@@ -1006,6 +1043,9 @@ class MachineFlows(
     }
 
     companion object {
+        /** Names this process in saved state: a restore that finds another name follows process death. */
+        val PROCESS: String = java.util.UUID.randomUUID().toString()
+
         /** Keeps the flow across rotation and process death (the error is not kept). */
         fun saver(
             hubHost: HubHost,
@@ -1014,6 +1054,8 @@ class MachineFlows(
             field: SecretField = StringSecretField(),
             camera: CameraAccess = CameraAccess.None,
             search: PairingSearch = PairingSearch.None,
+            // This process: a search runs again after a rotation, never after process death (design D2).
+            process: String = PROCESS,
             // Last, so callers can still pass it as a trailing lambda.
             isDeviceSecure: () -> Boolean = { true },
         ): Saver<MachineFlows, Any> = listSaver(
@@ -1024,6 +1066,7 @@ class MachineFlows(
                     it.setupStep, it.addedThisVisit, it.reachedThisVisit, it.setupOrigin.name,
                     it.input.name, it.input.host, it.input.port, it.input.user, it.keyDetail?.name,
                     ArrayList(it.heldKeys), ArrayList(it.ruledOut),
+                    it.running?.addresses?.let(::ArrayList), it.running?.port ?: 0, it.running?.fromCode ?: false, process,
                 )
             },
             restore = { saved ->
@@ -1039,7 +1082,7 @@ class MachineFlows(
                     reachedThisVisit = saved[8] as Boolean
                     setupOrigin = Screen.valueOf(saved[9] as String)
                     input = MachineInput(saved[10] as String, saved[11] as String, saved[12] as String, saved[13] as String)
-                    // A search does not survive process death: step 1 comes back with the keys held.
+                    // No search yet: step 1 comes back with the keys held (a rotation's search starts again below).
                     @Suppress("UNCHECKED_CAST")
                     resetScan(saved[15] as List<String>, saved[16] as List<String>)
                     // Step 4 is never resumed: the home opens, and the card holds the alerts state.
@@ -1048,10 +1091,28 @@ class MachineFlows(
                     keyDetail = detail
                     // The password detail comes back at its confirm or probe, with an empty field.
                     if (screen == Screen.Setup && setupStep == 2 && detail == KeyChoice.PASSWORD) chooseKey(KeyChoice.PASSWORD)
+                    // A rotation during the search: the discarded instance stopped its own (dispose), this one
+                    // searches again. After process death step 1 comes back with the keys held and no search.
+                    @Suppress("UNCHECKED_CAST")
+                    val addresses = saved[17] as List<String>?
+                    if (addresses != null && saved[20] == process && onStepOne && heldKeys.isNotEmpty()) {
+                        startSearch(addresses, saved[18] as Int, code = if (saved[19] as Boolean) addresses else null)
+                    }
                 }
             },
         )
     }
+}
+
+/**
+ * The flows for one composition: saved and restored with it, and [MachineFlows.dispose]d when it
+ * goes, so a discarded instance's search never acts on its answer (qr-pairing review B1).
+ */
+@Composable
+fun rememberMachineFlows(saver: Saver<MachineFlows, Any>, create: () -> MachineFlows): MachineFlows {
+    val flows = rememberSaveable(saver = saver, init = create)
+    DisposableEffect(flows) { onDispose { flows.dispose() } }
+    return flows
 }
 
 /** The hub's refusal in words (its Rust Display text; the form's own checks normally come first). */

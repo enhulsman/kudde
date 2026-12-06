@@ -1,6 +1,7 @@
 package dev.kudde.android.ui.setup
 
 import dev.kudde.android.push.AlertSetup
+import dev.kudde.android.ui.addmachine.FormErrors
 import dev.kudde.android.ui.machines.PhoneAlerts
 import dev.kudde.android.ui.machines.ReachText
 import dev.kudde.android.ui.machines.TEST_WAIT_MS
@@ -18,14 +19,23 @@ fun isSlow(startedMs: Long, nowMs: Long): Boolean = nowMs - startedMs >= SLOW_AF
 
 /**
  * Step 1 under the fields: a failure wins, then the waiting line, else nothing.
- * [searching]: a scanned code's search runs, which locks the fields (line 12, line 13 when [slow]).
+ * [searching]: a search runs, which locks the fields: after a scan line 12 (line 13 when [slow]);
+ * for a typed address searched alone ([typedSearch], `<address>:<port>`) today's "Connecting to…"
+ * and the 5-second line (design D3).
  */
-fun addressStatus(waitingFor: String?, address: String, slow: Boolean, reach: ReachText?, searching: Boolean = false): AddressStatus = when {
+fun addressStatus(waitingFor: String?, address: String, slow: Boolean, reach: ReachText?, searching: Boolean = false, typedSearch: String? = null): AddressStatus = when {
+    searching && typedSearch != null -> AddressStatus.Waiting(typedSearch, slow)
     searching -> AddressStatus.Searching(slow)
     reach != null -> AddressStatus.Failed(reach)
     waitingFor != null -> AddressStatus.Waiting(address, slow)
     else -> AddressStatus.Idle
 }
+
+/**
+ * The field checks step 1 shows: the flows' own after a search stopped on a field (a taken name), else
+ * the last "Continue"'s. The flows drop theirs on the next "Continue".
+ */
+fun step1Errors(local: FormErrors?, pairing: FormErrors?): FormErrors? = pairing ?: local
 
 /** What step 2 says first: the key refused (K1), herdr-core missing (K2), or a reach failure. */
 fun keyNotice(state: MachineState, reach: ReachText?): KeyNotice = when {

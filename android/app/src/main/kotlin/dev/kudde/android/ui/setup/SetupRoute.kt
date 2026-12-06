@@ -123,7 +123,7 @@ private fun AddressRoute(flows: MachineFlows, snapshot: uniffi.kudde_mobile.HubS
     var waitingSince by remember { mutableStateOf<Long?>(null) }
     val waiting = flows.waitingFor
     LaunchedEffect(waiting) { waitingSince = if (waiting != null) clock.value else null }
-    // The same for a scanned code's search: line 13 after five seconds.
+    // The same for a search: line 13 (or A9 for a typed address) after five seconds.
     var searchingSince by remember { mutableStateOf<Long?>(null) }
     val searching = flows.searching
     LaunchedEffect(searching) { searchingSince = if (searching) clock.value else null }
@@ -145,12 +145,12 @@ private fun AddressRoute(flows: MachineFlows, snapshot: uniffi.kudde_mobile.HubS
     val address = "${input.host.trim()}:${input.port.trim()}"
     val ui = AddressUi(
         input = input,
-        errors = errors ?: flows.pairingErrors,
+        errors = step1Errors(errors, flows.pairingErrors),
         status = addressStatus(
             waiting, address,
             slow = if (searching) searchingSince?.let { isSlow(it, clock.value) } == true
             else waiting != null && waitingSince?.let { isSlow(it, clock.value) } == true,
-            reach = reach, searching = searching,
+            reach = reach, searching = searching, typedSearch = flows.searchingTyped,
         ),
         error = flows.error,
         nameLocked = flows.nameLocked,

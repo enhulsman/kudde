@@ -113,9 +113,8 @@ private fun unreachedText(notice: PairingNotice.Unreached, res: Resources): Reac
         ReachKind.REFUSED -> refusedText(notice.address, notice.port, res)
         ReachKind.NAME_NOT_FOUND -> text(R.string.setup_reach_name_not_found, R.string.setup_reach_name_not_found_help)
         ReachKind.NO_ROUTE -> text(R.string.setup_reach_no_route, R.string.setup_reach_no_route_help)
-        // The search carries no reason text: today's sentence up to its reason.
-        ReachKind.OTHER, ReachKind.CORE_STARTUP_CLOSED ->
-            ReachText(res.getString(R.string.setup_reach_other, notice.address, "").trimEnd(' ', ':'), null)
+        // The search carries no reason text: line 33.
+        ReachKind.OTHER, ReachKind.CORE_STARTUP_CLOSED -> ReachText(res.getString(R.string.setup_reach_other_bare, notice.address), null)
     }
 }
 

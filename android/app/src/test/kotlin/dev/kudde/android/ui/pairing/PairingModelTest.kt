@@ -108,6 +108,27 @@ class PairingModelTest {
         assertEquals(AddressStatus.Idle, addressStatus(null, "", slow = false, reach = null, searching = false))
     }
 
+    @Test fun aTypedAddressSearchedAloneShowsTodaysConnectingLine() {
+        // Design D3: "Continue" with keys held shows "Connecting to <address>:<port>…" and the 5-second line.
+        assertEquals(
+            AddressStatus.Waiting("192.0.2.10:22", slow = false),
+            addressStatus(null, "192.0.2.10:22", slow = false, reach = null, searching = true, typedSearch = "192.0.2.10:22"),
+        )
+        assertEquals(
+            AddressStatus.Waiting("192.0.2.10:22", slow = true),
+            addressStatus(null, "", slow = true, reach = null, searching = true, typedSearch = "192.0.2.10:22"),
+        )
+    }
+
+    @Test fun anUnnamedFailureOfATypedAddressIsLine33() {
+        for (kind in listOf(ReachKind.OTHER, ReachKind.CORE_STARTUP_CLOSED)) {
+            assertEquals(
+                ReachText("Could not connect to 192.0.2.99", null),
+                pairingNoticeText(PairingNotice.Unreached("192.0.2.99", 22, kind), res),
+            )
+        }
+    }
+
     // Step 2: line 24 and "Connect" while held, the Phone key command for a confirmed key.
 
     @Test fun stepTwoSaysTheKeyCameFromTheCodeOnlyWhileHeld() {

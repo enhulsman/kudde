@@ -25,6 +25,7 @@ import dev.kudde.android.ui.agents.AgentsHome
 import dev.kudde.android.ui.agents.AgentsRoute
 import dev.kudde.android.ui.flows.MachineFlows
 import dev.kudde.android.ui.flows.Screen
+import dev.kudde.android.ui.flows.rememberMachineFlows
 import dev.kudde.android.ui.hostkey.HostKeyChangedActions
 import dev.kudde.android.ui.hostkey.HostKeyChangedScreen
 import dev.kudde.android.ui.hostkey.TrustDialog
@@ -80,7 +81,8 @@ private fun Root(app: KuddeApp) {
     val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { camera.answered(it) }
     SideEffect { camera.launch = { askCamera.launch(it) } }
     val search = remember { UniffiPairingSearch(ContextCompat.getMainExecutor(context)) }
-    val flows = rememberSaveable(saver = MachineFlows.saver(app.hubHost, progress, ports, field, camera, search, isDeviceSecure = secure)) {
+    // A recreated activity (a rotation) gets restored flows; the discarded ones stop their search.
+    val flows = rememberMachineFlows(MachineFlows.saver(app.hubHost, progress, ports, field, camera, search, isDeviceSecure = secure)) {
         MachineFlows(app.hubHost, progress, ports, field, secure, camera, search)
     }
     val isForeground = { app.foreground.isForeground }
