@@ -215,7 +215,7 @@ class MachinesScreenshotTest {
         verbTheme: VerbTheme = VerbTheme.Default,
         workingLineOpen: Boolean = false,
     ) {
-        val ui = machinesUi(HubSnapshot(machines, emptyList(), emptyList(), null), null, NOW, res, contrast, alerts, stay, verbTheme)
+        val ui = machinesUi(HubSnapshot(machines, emptyList(), emptyList(), null), null, NOW, res, contrast, alerts, stay, verbTheme = verbTheme)
             .copy(transfer = transfer?.let { transferNotice(it, res) }, removing = removing, error = error, workingLineOpen = workingLineOpen)
         if (tall) RuntimeEnvironment.setQualifiers("w412dp-h1400dp-xhdpi")
         captureRoboImage("src/test/snapshots/$name.png") {
