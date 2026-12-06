@@ -11,6 +11,9 @@ crate-type = ["cdylib", "lib"]
 
 [features]
 # Links libghostty-vt from build/ghostty/ (scripts/build-ghostty.sh); see build.rs.
+# A git worktree without its own build/ghostty uses the main checkout's while
+# scripts/build-ghostty.sh is the same in both; KUDDE_GHOSTTY_DIR=<absolute path to a
+# folder laid out like build/ghostty> points the build at any other copy.
 vt = []
 # ssh_run_spike, which can accept any host key: only the spike app (src/spike)
 # and the sshd tests turn it on; the app's debug and release builds lack it.
