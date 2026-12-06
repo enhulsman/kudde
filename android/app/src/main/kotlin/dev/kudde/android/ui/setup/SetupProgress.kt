@@ -64,10 +64,12 @@ class PrefsSetupProgress(private val prefs: SharedPreferences) : SetupProgress {
             user = prefs.getString(USER, "").orEmpty(),
             added = prefs.getBoolean(ADDED, false),
             reached = prefs.getBoolean(REACHED, false),
+            heldKeys = keys(prefs.getString(HELD_KEYS, null)),
+            ruledOut = keys(prefs.getString(RULED_OUT, null)),
         )
         set(value) = prefs.edit {
             if (value == null) {
-                for (key in listOf(MACHINE, STEP, CHOICE, ORIGIN, NAME, HOST, PORT, USER, ADDED, REACHED)) remove(key)
+                for (key in listOf(MACHINE, STEP, CHOICE, ORIGIN, NAME, HOST, PORT, USER, ADDED, REACHED, HELD_KEYS, RULED_OUT)) remove(key)
             } else {
                 putString(MACHINE, value.machine)
                 putInt(STEP, value.step)
@@ -79,8 +81,13 @@ class PrefsSetupProgress(private val prefs: SharedPreferences) : SetupProgress {
                 putString(USER, value.user)
                 putBoolean(ADDED, value.added)
                 putBoolean(REACHED, value.reached)
+                // Fingerprints are `SHA256:` and base64: no comma in any of them.
+                putString(HELD_KEYS, value.heldKeys.joinToString(","))
+                putString(RULED_OUT, value.ruledOut.joinToString(","))
             }
         }
+
+    private fun keys(stored: String?): List<String> = stored.orEmpty().split(',').filter { it.isNotEmpty() }
 
     companion object {
         const val FILE = "first_setup"
@@ -95,5 +102,7 @@ class PrefsSetupProgress(private val prefs: SharedPreferences) : SetupProgress {
         private const val USER = "user"
         private const val ADDED = "added"
         private const val REACHED = "reached"
+        private const val HELD_KEYS = "held_keys"
+        private const val RULED_OUT = "ruled_out"
     }
 }

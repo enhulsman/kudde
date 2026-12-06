@@ -6,6 +6,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import dev.kudde.android.hub.HubHost
+import dev.kudde.android.ui.addmachine.FieldError
 import dev.kudde.android.ui.addmachine.FormErrors
 import dev.kudde.android.ui.addmachine.MachineInput
 import dev.kudde.android.ui.addmachine.ValidMachine
@@ -17,10 +18,12 @@ import dev.kudde.android.ui.hostkey.hostKeyPrompt
 import dev.kudde.android.ui.machines.MachinesActions
 import dev.kudde.android.ui.pairing.CameraAccess
 import dev.kudde.android.ui.pairing.CameraLine
+import dev.kudde.android.ui.pairing.CameraPermission
 import dev.kudde.android.ui.pairing.PairingNotice
 import dev.kudde.android.ui.pairing.PairingSearch
 import dev.kudde.android.ui.pairing.ScanMessage
 import dev.kudde.android.ui.pairing.ScanPanel
+import dev.kudde.android.ui.pairing.SearchHandle
 import dev.kudde.android.ui.setup.KeyChoice
 import dev.kudde.android.ui.setup.MemorySetupProgress
 import dev.kudde.android.ui.setup.PasswordPanel
@@ -35,7 +38,12 @@ import uniffi.kudde_mobile.HubException
 import uniffi.kudde_mobile.HubInterface
 import uniffi.kudde_mobile.HubSnapshot
 import uniffi.kudde_mobile.MachineState
+import uniffi.kudde_mobile.MachineView
+import uniffi.kudde_mobile.PairingException
+import uniffi.kudde_mobile.PinOutcome
 import uniffi.kudde_mobile.ReachKind
+import uniffi.kudde_mobile.SearchOutcome
+import uniffi.kudde_mobile.parsePairingCode
 
 /** The app's screens; switched by state, without a navigation library. */
 enum class Screen {
@@ -141,10 +149,9 @@ class MachineFlows(
         private set
 
     // Scanning the code from the machine (qr-pairing, design D2, D3, D5).
-    // Task 2.5 stubs: every call below does nothing until task 3.3.
 
     /** Step 1 shows "Scan the code from the machine": the phone has a camera. */
-    val scanOffered: Boolean get() = false
+    val scanOffered: Boolean get() = camera.hasCamera
 
     /** What shows under the scan button. */
     var cameraLine by mutableStateOf(CameraLine.GUIDE)
@@ -178,32 +185,240 @@ class MachineFlows(
     var pairingErrors by mutableStateOf<FormErrors?>(null)
         private set
 
+    /** The running search; never saved, so process death ends it. */
+    private var searchHandle: SearchHandle? = null
+
+    /** Counts searches: the answer of one that was stopped or replaced changes nothing. */
+    private var searchRun = 0
+
+    /** The scanned code's addresses while its search runs (the name comes from its `.local` one); null for a typed address. */
+    private var searchedCode: List<String>? = null
+
+    private val onStepOne: Boolean get() = screen == Screen.Setup && setupStep == 1
+
     /** "Scan the code from the machine": the scan screen, after the permission when it is not granted. */
-    fun tapScan() {}
+    fun tapScan() {
+        if (!scanOffered || !onStepOne || searching || scanPanel != ScanPanel.NONE) return
+        when (camera.permission()) {
+            CameraPermission.GRANTED -> openScanner()
+            CameraPermission.ASK -> scanPanel = ScanPanel.REASON
+            CameraPermission.REFUSED_FOR_GOOD -> cameraLine = CameraLine.REFUSED
+        }
+    }
+
+    private fun openScanner() {
+        cameraLine = CameraLine.GUIDE
+        scanMessage = null
+        scanPanel = ScanPanel.SCANNING
+    }
 
     /** The reason screen's "Not now": nothing is asked of the system. */
-    fun cameraReasonNotNow() {}
+    fun cameraReasonNotNow() {
+        if (scanPanel == ScanPanel.REASON) scanPanel = ScanPanel.NONE
+    }
 
     /** The reason screen's "Continue": Android's dialog. */
-    fun cameraReasonContinue() {}
+    fun cameraReasonContinue() {
+        if (scanPanel != ScanPanel.REASON) return
+        scanPanel = ScanPanel.NONE
+        camera.request { granted ->
+            if (!onStepOne || searching) return@request
+            if (granted) openScanner() else cameraLine = CameraLine.REFUSED
+        }
+    }
 
     /** Step 1 shows again (back from Settings): a granted camera clears the refused line. */
-    fun onCameraReturn() {}
+    fun onCameraReturn() {
+        if (cameraLine == CameraLine.REFUSED && camera.permission() == CameraPermission.GRANTED) cameraLine = CameraLine.GUIDE
+    }
 
     /** The camera is allowed but cannot be opened. */
-    fun onCameraFailed() {}
+    fun onCameraFailed() {
+        if (scanPanel != ScanPanel.SCANNING) return
+        scanPanel = ScanPanel.NONE
+        scanMessage = null
+        cameraLine = CameraLine.CANNOT_OPEN
+    }
 
-    /** A text the decoder read on the scan screen. */
-    fun onScanned(text: String) {}
+    /** A text the decoder read on the scan screen: a kudde code closes it and starts the search. */
+    fun onScanned(text: String) {
+        if (scanPanel != ScanPanel.SCANNING) return
+        val code = try {
+            parsePairingCode(text)
+        } catch (e: PairingException.Newer) {
+            scanMessage = ScanMessage.NEWER
+            return
+        } catch (e: Exception) {
+            scanMessage = ScanMessage.NOT_KUDDE
+            return
+        }
+        scanPanel = ScanPanel.NONE
+        scanMessage = null
+        // A new scan replaces the held keys and the ruled-out set.
+        heldKeys = code.fingerprints
+        ruledOut = emptyList()
+        pairingErrors = null
+        input = input.copy(host = "", port = code.port.toString(), user = code.user)
+        startSearch(code.addresses, code.port.toInt(), code = code.addresses)
+    }
 
     /** The scan screen's "Cancel": step 1 unchanged, the camera off. */
-    fun cancelScan() {}
+    fun cancelScan() {
+        if (scanPanel != ScanPanel.SCANNING) return
+        scanPanel = ScanPanel.NONE
+        scanMessage = null
+    }
 
     /** "Forget the scanned code": the held keys go, the ruled-out keys stay for the visit. */
-    fun forgetScannedCode() {}
+    fun forgetScannedCode() {
+        if (searching) return
+        heldKeys = emptyList()
+        pairingNotice = null
+        pairingErrors = null
+        persist()
+    }
 
     /** Step 2's "Connect" for a held machine: its first attempt starts. */
-    fun connect() {}
+    fun connect() {
+        val name = machine ?: return
+        if (screen != Screen.Setup || setupStep != 2) return
+        if (current().machines.find { it.name == name }?.held != true) return
+        call { it.releaseMachine(name) }
+    }
+
+    /** After the password way's run: a held machine is released (its first attempt), any other retried. */
+    private fun releaseOrRetry(name: String) {
+        if (current().machines.find { it.name == name }?.held == true) call { it.releaseMachine(name) } else retry()
+    }
+
+    /** Searches [addresses] for a key in [heldKeys] (design D2); [code] is the scanned code's list, null for a typed address. */
+    private fun startSearch(addresses: List<String>, port: Int, code: List<String>?) {
+        stopSearch()
+        val run = searchRun
+        searchedCode = code
+        searching = true
+        pairingNotice = null
+        waitingFor = null
+        error = null
+        persist()
+        val typed = if (code == null) addresses.firstOrNull() else null
+        val handle = search.search(addresses, port, heldKeys) { outcome ->
+            if (run == searchRun && searching) searchDone(outcome, port, typed)
+        }
+        if (run == searchRun && searching) searchHandle = handle
+    }
+
+    /** Every dial is dropped, and a late answer changes nothing. */
+    private fun stopSearch() {
+        searchHandle?.cancel()
+        searchHandle = null
+        searchRun++
+        searching = false
+    }
+
+    private fun searchDone(outcome: SearchOutcome, port: Int, typed: String?) {
+        searching = false
+        searchHandle = null
+        when (outcome) {
+            is SearchOutcome.Found -> listPinned(outcome.address, port, outcome.fingerprint)
+            is SearchOutcome.Mismatch -> {
+                ruledOut = (ruledOut + outcome.ruledOut).distinct()
+                pairingNotice = PairingNotice.Mismatch(outcome.address)
+            }
+            SearchOutcome.NetworkOff -> pairingNotice = PairingNotice.NetworkOff
+            is SearchOutcome.Refused -> pairingNotice = PairingNotice.Refused(outcome.address, port)
+            // After a scan one line says it; a typed address searched alone gets today's text for its kind.
+            is SearchOutcome.NothingAnswered -> pairingNotice =
+                if (typed == null) PairingNotice.NothingAnswered else PairingNotice.Unreached(typed, port, outcome.kind)
+            SearchOutcome.Cancelled -> Unit
+        }
+        searchedCode = null
+        persist()
+    }
+
+    /**
+     * A match: Address, User and Port are what was found, the name is derived as today (from the
+     * code's `.local` name when it has one), and the hub call depends on what step 1 is about (design D3).
+     */
+    private fun listPinned(address: String, port: Int, fingerprint: String) {
+        val old = current().machines.find { it.name == machine }
+        val typedName = input.name.trim()
+        val name = when {
+            old != null && (old.hostKey != null || old.lastConnectedMs != null) -> old.name
+            typedName.isNotEmpty() -> typedName
+            else -> derivedMachineName(searchedCode?.firstOrNull { it.endsWith(".local", ignoreCase = true) } ?: address)
+        }
+        input = input.copy(host = address, port = port.toString())
+        val errors = validateMachine(
+            MachineInput(name, address, port.toString(), input.user),
+            current().machines.map { it.name }.filter { it != machine },
+        )
+        val valid = errors.valid
+        if (valid == null) {
+            // As "Continue" would: the field says what is wrong, and the keys stay held.
+            if (errors.name == FieldError.NameTaken) input = input.copy(name = name)
+            pairingErrors = errors
+            return
+        }
+        pairingErrors = null
+        val held: Boolean
+        val listed = when {
+            old == null -> {
+                held = true
+                call { it.addMachinePinned(valid.name, valid.host, valid.port, valid.user, fingerprint) }.also { if (it) addedThisVisit = true }
+            }
+            old.hostKey == null && old.lastConnectedMs == null -> {
+                held = true
+                call { it.replaceMachinePinned(old.name, valid.name, valid.host, valid.port, valid.user, fingerprint) }
+            }
+            else -> {
+                held = old.lastConnectedMs == null
+                var outcome = PinOutcome.PINNED
+                val ok = call { outcome = it.updateMachinePinned(old.name, valid.host, valid.port, valid.user, fingerprint) }
+                if (ok && outcome == PinOutcome.KEY_CHANGED) {
+                    // A reinstalled machine: nothing was written. The hub's own pinned dial reports the
+                    // changed key, and the changed-key screen follows.
+                    retry()
+                    return
+                }
+                ok
+            }
+        }
+        if (!listed) return
+        machine = valid.name
+        pairingNotice = null
+        // The search was the reach: a held machine goes to step 2 with no "Connecting to…" line;
+        // one that connected before connects under the new pin, as after "Trust and connect".
+        reachedThisVisit = true
+        waitingFor = if (held) null else valid.name
+        input = MachineInput(if (nameLocked) valid.name else input.name, valid.host, valid.port.toString(), valid.user)
+    }
+
+    /** A typed setup reached a machine that presents a key that answered as a mismatch in this visit. */
+    private fun dropRuledOut(m: MachineView) {
+        trusting = null
+        keyDetail = null
+        password.close()
+        waitingFor = null
+        if (addedThisVisit && m.lastConnectedMs == null && call { it.removeMachine(m.name) }) {
+            machine = null
+            addedThisVisit = false
+        }
+        setupStep = 1
+        pairingNotice = PairingNotice.Mismatch(m.host)
+    }
+
+    /** A new visit to step 1: nothing scanned, unless a checkpoint kept [held] and [ruled]. */
+    private fun resetScan(held: List<String> = emptyList(), ruled: List<String> = emptyList()) {
+        stopSearch()
+        scanPanel = ScanPanel.NONE
+        scanMessage = null
+        cameraLine = CameraLine.GUIDE
+        heldKeys = held
+        ruledOut = ruled
+        pairingNotice = null
+        pairingErrors = null
+    }
 
     /** Why the last hub call failed, shown where it was made. */
     var error by mutableStateOf<String?>(null)
@@ -256,6 +471,7 @@ class MachineFlows(
         input = fields
         addedThisVisit = false
         reachedThisVisit = false
+        resetScan()
         persist()
     }
 
@@ -303,6 +519,7 @@ class MachineFlows(
         input = MachineInput(kept.name, kept.host, kept.port, kept.user)
         addedThisVisit = kept.added
         reachedThisVisit = kept.reached
+        resetScan(kept.heldKeys, kept.ruledOut)
         setupOrigin = runCatching { Screen.valueOf(kept.origin) }.getOrDefault(Screen.Agents)
         password.newVisit()
         keyDetail = kept.choice
@@ -359,6 +576,7 @@ class MachineFlows(
             machine = machine, step = setupStep, choice = keyDetail, origin = setupOrigin.name,
             name = input.name, host = input.host, port = input.port, user = input.user,
             added = addedThisVisit, reached = reachedThisVisit,
+            heldKeys = heldKeys, ruledOut = ruledOut,
         )
     }
 
@@ -400,7 +618,7 @@ class MachineFlows(
 
     private fun probe(pinned: String) {
         val m = current().machines.find { it.name == machine } ?: return
-        password.open(m.host, m.port.toInt(), m.user, pinned, onChangedKey = ::retry)
+        password.open(m.host, m.port.toInt(), m.user, pinned, onChangedKey = { releaseOrRetry(m.name) })
     }
 
     /** "Add the key": the field is emptied before the call starts. */
@@ -409,8 +627,9 @@ class MachineFlows(
         if (keyDetail != KeyChoice.PASSWORD) return
         password.addKey(
             m.host, m.port.toInt(), m.user, m.hostKey!!,
-            onDone = ::retry,
-            onChangedKey = ::retry,
+            // A machine listed from a scan is released by the run (its first attempt); others retry.
+            onDone = { releaseOrRetry(m.name) },
+            onChangedKey = { releaseOrRetry(m.name) },
         )
     }
 
@@ -429,6 +648,7 @@ class MachineFlows(
         input = MachineInput(name, m.host, m.port.toString(), m.user)
         addedThisVisit = false
         reachedThisVisit = setupStep >= 2
+        resetScan()
         if (m.state is MachineState.HostKeyMismatch) show(Screen.HostKeyChanged, name) else persist()
     }
 
@@ -484,7 +704,10 @@ class MachineFlows(
 
     fun compareFingerprint() {
         val name = machine ?: return
-        if (screen != Screen.Setup || setupStep != 2 || hostKeyPrompt(current(), name) == null) return
+        val prompt = hostKeyPrompt(current(), name)
+        if (screen != Screen.Setup || setupStep != 2 || prompt == null) return
+        // A key that answered as a mismatch to a scanned code is never offered for comparison.
+        if (prompt.fingerprint in ruledOut) return
         error = null
         trusting = name
     }
@@ -498,6 +721,11 @@ class MachineFlows(
         settlePending(snapshot)
         if (screen == Screen.Setup) {
             snapshot.machines.find { it.name == machine }?.let { m ->
+                val presented = (m.state as? MachineState.HostKeyUnconfirmed)?.presented
+                if (presented != null && presented in ruledOut && setupStep <= 2) {
+                    dropRuledOut(m)
+                    return@let
+                }
                 when (m.state) {
                     is MachineState.Connected -> {
                         if (setupStep < 3) {
@@ -522,7 +750,8 @@ class MachineFlows(
                         // A confirmed pin also proves that the machine was reached,
                         // including before its first successful core connection.
                         if (m.hostKey != null) {
-                            if (setupStep < 2) setupStep = 2
+                            // Not while a scan or its search runs over step 1: its own answer decides.
+                            if (setupStep < 2 && !searching && scanPanel == ScanPanel.NONE) setupStep = 2
                             reachedThisVisit = true
                         }
                         if (m.state != MachineState.Connecting && m.state != MachineState.Paused) waitingFor = null
@@ -549,6 +778,12 @@ class MachineFlows(
     fun submit(): FormErrors {
         val value = if (nameLocked) input.copy(name = machine.orEmpty()) else input
         val errors = validateMachine(value, current().machines.map { it.name }.filter { it != machine })
+        if (searching) return errors
+        // While scanned keys are held, "Continue" searches the typed address for them; it lists only on a match.
+        if (heldKeys.isNotEmpty()) {
+            errors.valid?.let { startSearch(listOf(it.host), it.port.toInt(), code = null) }
+            return errors
+        }
         errors.valid?.let(::save)
         return errors
     }
@@ -661,6 +896,19 @@ class MachineFlows(
                 show(Screen.Welcome, null)
                 true
             }
+            screen == Screen.Setup && scanPanel != ScanPanel.NONE -> {
+                // Back on the scan screen is Cancel; on the reason screen it is "Not now".
+                cancelScan()
+                cameraReasonNotNow()
+                true
+            }
+            screen == Screen.Setup && searching -> {
+                // Stops the search; step 1 stays with the scanned keys held and no line.
+                stopSearch()
+                pairingNotice = null
+                persist()
+                true
+            }
             screen == Screen.Setup -> backInSetup()
             screen == Screen.Machines -> {
                 show(Screen.Agents, null)
@@ -718,6 +966,8 @@ class MachineFlows(
                     }
                 }
                 machine = kept
+                // Leaving step 1 drops the scanned keys and the ruled-out set.
+                resetScan()
                 persist()
                 if (firstSetup) {
                     progress.phase = SetupPhase.WELCOME
@@ -773,6 +1023,7 @@ class MachineFlows(
                     it.screen.name, it.machine, it.waitingFor, it.trusting, it.confirmingForget, it.removing,
                     it.setupStep, it.addedThisVisit, it.reachedThisVisit, it.setupOrigin.name,
                     it.input.name, it.input.host, it.input.port, it.input.user, it.keyDetail?.name,
+                    ArrayList(it.heldKeys), ArrayList(it.ruledOut),
                 )
             },
             restore = { saved ->
@@ -788,6 +1039,9 @@ class MachineFlows(
                     reachedThisVisit = saved[8] as Boolean
                     setupOrigin = Screen.valueOf(saved[9] as String)
                     input = MachineInput(saved[10] as String, saved[11] as String, saved[12] as String, saved[13] as String)
+                    // A search does not survive process death: step 1 comes back with the keys held.
+                    @Suppress("UNCHECKED_CAST")
+                    resetScan(saved[15] as List<String>, saved[16] as List<String>)
                     // Step 4 is never resumed: the home opens, and the card holds the alerts state.
                     if (screen == Screen.Setup && setupStep == 4) screen = Screen.Agents
                     val detail = (saved[14] as String?)?.let { KeyChoice.valueOf(it) }

@@ -45,6 +45,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -285,7 +287,7 @@ data class AddressActions(
 
 @Composable
 fun AddressStep(ui: AddressUi, actions: AddressActions, modifier: Modifier = Modifier) {
-    val editable = ui.status !is AddressStatus.Waiting
+    val editable = ui.status !is AddressStatus.Waiting && ui.status !is AddressStatus.Searching
     val input = ui.input
     Frame(
         onBack = actions.onBack, step = 1, heading = stringResource(R.string.a_heading), modifier = modifier,
@@ -296,6 +298,11 @@ fun AddressStep(ui: AddressUi, actions: AddressActions, modifier: Modifier = Mod
             }
         },
     ) {
+        ui.scan?.let { ScanBlock(it, actions) }
+        ui.pairingNotice?.let { notice ->
+            ReachNotice(notice.text)
+            if (notice.openSettings) StartButton(stringResource(R.string.action_open_settings), actions.onOpenSettings)
+        }
         Column(verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s14)) {
             Field(
                 R.string.a_address, input.host, { actions.onChange(input.copy(host = it)) },
@@ -323,6 +330,12 @@ fun AddressStep(ui: AddressUi, actions: AddressActions, modifier: Modifier = Mod
                 keyboard = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Done),
             )
         }
+        if (ui.heldKeys) {
+            Column(verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s8)) {
+                Paragraph(stringResource(R.string.scan_held))
+                StartButton(stringResource(R.string.scan_forget), actions.onForget)
+            }
+        }
         Paragraph(stringResource(R.string.a_tailscale))
         ui.error?.let { ErrorText(it) }
         when (val status = ui.status) {
@@ -332,10 +345,47 @@ fun AddressStep(ui: AddressUi, actions: AddressActions, modifier: Modifier = Mod
                 if (status.slow) Paragraph(stringResource(R.string.a_slow))
             }
             is AddressStatus.Failed -> ReachNotice(status.reach)
-            // Task 2.5 stub: line 12 and line 13 come with task 3.3.
-            is AddressStatus.Searching -> Unit
+            is AddressStatus.Searching -> Notice(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+                BasicText(stringResource(R.string.scan_searching), style = bodyText.copy(color = KuddeTheme.colors.fg))
+                if (status.slow) Paragraph(stringResource(R.string.a_slow))
+            }
         }
     }
+}
+
+/** An outlined button sized to its label, at the start of the line (`.qr-start`); dimmed when not [enabled]. */
+@Composable
+private fun StartButton(label: String, onClick: () -> Unit, enabled: Boolean = true) =
+    DialogButton(label, onClick, Modifier.alpha(if (enabled) 1f else 0.38f))
+
+/** The scan button above Address and the line under it: line 2 with its guide link, line 8 with "Open settings", or line 26. */
+@Composable
+private fun ScanBlock(scan: ScanUi, actions: AddressActions) {
+    Column(verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s8)) {
+        // While a search runs the button does nothing, as "Continue" then.
+        StartButton(stringResource(R.string.scan_button), { if (scan.enabled) actions.onScan() }, enabled = scan.enabled)
+        when (scan.line) {
+            CameraLine.GUIDE -> GuideLine(actions.onGuide)
+            CameraLine.REFUSED -> {
+                Paragraph(stringResource(R.string.scan_camera_refused))
+                StartButton(stringResource(R.string.action_open_settings), actions.onOpenSettings)
+            }
+            CameraLine.CANNOT_OPEN -> Paragraph(stringResource(R.string.scan_camera_cannot_open))
+        }
+    }
+}
+
+/** Line 2, with "Setup guide" underlined as the guide link; the line is one link, read whole. */
+@Composable
+private fun GuideLine(onGuide: () -> Unit) {
+    val line = stringResource(R.string.scan_line)
+    val guide = stringResource(R.string.wl_guide)
+    val text = buildAnnotatedString {
+        append(line)
+        val at = line.indexOf(guide)
+        if (at >= 0) addStyle(SpanStyle(textDecoration = TextDecoration.Underline), at, at + guide.length)
+    }
+    BasicText(text, Modifier.clickable(onClick = onGuide), style = bodyText.copy(color = KuddeTheme.colors.muted))
 }
 
 /** F1 to F5: the failure on the step and on the card, announced once. */
@@ -463,6 +513,8 @@ fun KeyStep(ui: KeyUi, actions: KeyActions, modifier: Modifier = Modifier) {
         onBack = actions.onBack, step = 2, heading = stringResource(R.string.m_heading), modifier = modifier,
         footer = {
             ui.password?.let { PasswordFooter(it, actions) }
+            // A held machine: "Connect" where "Compare the fingerprint" would be (line 25).
+            if (ui.password == null && ui.command != null && ui.scanned) Solid(stringResource(R.string.scan_connect), actions.onConnect)
             if (ui.password == null && ui.command != null && ui.canCompare) Solid(stringResource(R.string.m_compare), actions.onCompare)
             if (ui.password == null && ui.command != null && !ui.canCompare && ui.connecting) {
                 BasicText(
@@ -482,6 +534,9 @@ fun KeyStep(ui: KeyUi, actions: KeyActions, modifier: Modifier = Modifier) {
             PasswordPanelBody(ui, password, actions)
             return@Frame
         }
+        if (ui.scanned) {
+            Notice { BasicText(stringResource(R.string.scan_key_from_code), style = bodyText.copy(color = KuddeTheme.colors.fg)) }
+        }
         when (val notice = ui.notice) {
             KeyNotice.None -> Unit
             KeyNotice.Rejected -> TitledNotice(stringResource(R.string.k_rejected_title, ui.machine), stringResource(R.string.k_rejected_detail, ui.machine, ui.user))
@@ -496,7 +551,8 @@ fun KeyStep(ui: KeyUi, actions: KeyActions, modifier: Modifier = Modifier) {
                 ActionButton(stringResource(R.string.m_share), actions.onShare)
             }
             Paragraph(stringResource(R.string.m_note_send))
-            Paragraph(stringResource(R.string.m_note_what))
+            // Line 30 for a confirmed key: the command prints no host key then.
+            Paragraph(stringResource(if (ui.keyConfirmed) R.string.m_note_what_confirmed else R.string.m_note_what))
             Paragraph(stringResource(R.string.m_note_shells))
         }
         Choices(ui, actions)

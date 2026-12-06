@@ -1,6 +1,7 @@
 package dev.kudde.android.ui.pairing
 
 import android.content.res.Resources
+import dev.kudde.android.R
 import dev.kudde.android.ui.machines.ReachText
 import uniffi.kudde_mobile.MachineView
 import uniffi.kudde_mobile.ReachKind
@@ -8,8 +9,7 @@ import uniffi.kudde_mobile.SearchOutcome
 
 // Scanning the code from the machine (openspec/changes/qr-pairing, design D2,
 // D3 and D5): the seams that keep the camera, the decoder and the network out
-// of the tests, and what step 1 and step 2 show for a scan. Task 2.5 stubs:
-// the behaviour comes with task 3.3.
+// of the tests, and what step 1 and step 2 show for a scan.
 
 /** Whether kudde may use the camera when "Scan the code from the machine" is tapped. */
 enum class CameraPermission {
@@ -94,17 +94,40 @@ sealed interface PairingNotice {
 }
 
 /** The words of [notice]: the reason, and what to check. */
-fun pairingNoticeText(notice: PairingNotice, res: Resources): ReachText = ReachText("", null)
+fun pairingNoticeText(notice: PairingNotice, res: Resources): ReachText = when (notice) {
+    is PairingNotice.Mismatch -> ReachText(res.getString(R.string.scan_mismatch, notice.address), res.getString(R.string.scan_mismatch_help))
+    PairingNotice.NothingAnswered -> ReachText(res.getString(R.string.scan_nothing), res.getString(R.string.scan_nothing_help))
+    PairingNotice.NetworkOff -> ReachText(res.getString(R.string.status_network_off), res.getString(R.string.status_network_off_detail))
+    is PairingNotice.Refused -> refusedText(notice.address, notice.port, res)
+    is PairingNotice.Unreached -> unreachedText(notice, res)
+}
+
+private fun refusedText(address: String, port: Int, res: Resources) =
+    ReachText(res.getString(R.string.setup_reach_refused, address, port), res.getString(R.string.setup_reach_refused_help))
+
+/** Today's step 1 text for [notice]'s kind (reachText's table, for an address the hub has not listed). */
+private fun unreachedText(notice: PairingNotice.Unreached, res: Resources): ReachText {
+    fun text(reason: Int, recovery: Int) = ReachText(res.getString(reason, notice.address, notice.port), res.getString(recovery))
+    return when (notice.kind) {
+        ReachKind.NO_ANSWER -> text(R.string.setup_reach_no_answer, R.string.setup_reach_no_answer_help)
+        ReachKind.REFUSED -> refusedText(notice.address, notice.port, res)
+        ReachKind.NAME_NOT_FOUND -> text(R.string.setup_reach_name_not_found, R.string.setup_reach_name_not_found_help)
+        ReachKind.NO_ROUTE -> text(R.string.setup_reach_no_route, R.string.setup_reach_no_route_help)
+        // The search carries no reason text: today's sentence up to its reason.
+        ReachKind.OTHER, ReachKind.CORE_STARTUP_CLOSED ->
+            ReachText(res.getString(R.string.setup_reach_other, notice.address, "").trimEnd(' ', ':'), null)
+    }
+}
 
 /** Whether [notice] offers "Open settings" (Network off). */
-fun pairingNoticeOpensSettings(notice: PairingNotice): Boolean = false
+fun pairingNoticeOpensSettings(notice: PairingNotice): Boolean = notice == PairingNotice.NetworkOff
 
 /**
  * The host key type the step 2 command prints, or null for the Phone key
  * variant: a machine whose key is confirmed (by comparison or by a scanned
  * code) has nothing left to compare. [seen] is the type the machine presented.
  */
-fun commandHostKeyAlgorithm(machine: MachineView?, seen: String?): String? = seen
+fun commandHostKeyAlgorithm(machine: MachineView?, seen: String?): String? = if (machine?.hostKey != null) null else seen
 
 /** Step 2 for a machine listed from a scanned code and not released yet: line 24 and "Connect". */
-fun keyFromScan(machine: MachineView?): Boolean = false
+fun keyFromScan(machine: MachineView?): Boolean = machine?.held == true

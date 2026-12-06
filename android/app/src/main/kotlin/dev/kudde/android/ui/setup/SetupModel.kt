@@ -18,9 +18,10 @@ fun isSlow(startedMs: Long, nowMs: Long): Boolean = nowMs - startedMs >= SLOW_AF
 
 /**
  * Step 1 under the fields: a failure wins, then the waiting line, else nothing.
- * [searching]: a scanned code's search runs (task 2.5 stub: shown with task 3.3).
+ * [searching]: a scanned code's search runs, which locks the fields (line 12, line 13 when [slow]).
  */
 fun addressStatus(waitingFor: String?, address: String, slow: Boolean, reach: ReachText?, searching: Boolean = false): AddressStatus = when {
+    searching -> AddressStatus.Searching(slow)
     reach != null -> AddressStatus.Failed(reach)
     waitingFor != null -> AddressStatus.Waiting(address, slow)
     else -> AddressStatus.Idle
