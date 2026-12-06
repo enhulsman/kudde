@@ -199,8 +199,10 @@ search SHALL stop it and keep the scanned keys held.
 
 ### Requirement: A code that finds nothing keeps its keys
 When the search kept no address, step 1 SHALL keep the code's keys, fill
-User and Port from the code, leave Address empty, and show "Keys from the
-scanned code are kept: once it answers at the address you type, there is nothing to compare." under the fields with "Forget the scanned code".
+User and Port from the code, leave Address empty, and show "The machine's
+keys from the scanned code are kept: once it answers at the address you
+type, there is nothing to compare." under the fields with "Forget the
+scanned code".
 Above the fields it SHALL say what happened: when an address answered with
 another key, "<address> answered with a different key than the code: it is
 another machine, or something is in between. Check the port, or type the
