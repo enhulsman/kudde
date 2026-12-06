@@ -165,7 +165,7 @@ async fn open_chat(r: &mut Rig, agent: Agent, lines: &[String]) -> (Core, Arc<Ch
     core.connect("0.1.15", vec![agent_row()]).await;
     r.until_state(WS, connected).await;
     let chat = Arc::new(Chat::new(r.hub.clone(), WS.into(), ADDR.into()));
-    let end = chat.seed_as(agent, LOG, SESSION, PID, &tail(0, lines));
+    let end = chat.seed_as(agent, LOG, SESSION, PID, None, &tail(0, lines));
     (core, chat, end)
 }
 
@@ -503,6 +503,7 @@ async fn not_connected_refuses_before_any_call() {
         LOG,
         SESSION,
         PID,
+        None,
         &tail(0, &[op("enqueue", "Run the tests")]),
     );
     let got = chat.take_back_async().await;
