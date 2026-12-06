@@ -74,7 +74,8 @@ class TitleBarMenuItem(val label: String, val icon: LineIcon?, val spoken: Strin
 fun muteMenuItem(muted: Boolean, onMute: (Boolean) -> Unit): TitleBarMenuItem = TitleBarMenuItem(
     stringResource(if (muted) R.string.menu_unmute_alerts else R.string.menu_mute_alerts),
     if (muted) LineIcon.Bell else LineIcon.BellOff,
-) { onMute(!muted) }
+    onClick = { onMute(!muted) },
+)
 
 /** Whether the title bar's menu is open; the screen holds it, so a test can read it without a frame. */
 class TitleBarMenuState(open: Boolean = false) {
