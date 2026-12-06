@@ -601,7 +601,7 @@ private fun KeyListRow(
                 val density = LocalDensity.current
                 val position = remember(density) { KeyMenuPosition(density) }
                 ModalPopup(popupPositionProvider = position, onDismissRequest = { onMenu(false) }, shadowRoom = MenuShadowRoom) {
-                    TitleBarMenuPanel(items.map { (label, action) -> TitleBarMenuItem(label, null) { onAction(action) } }) { item ->
+                    TitleBarMenuPanel(items.map { (label, action) -> TitleBarMenuItem(label, null, onClick = { onAction(action) }) }) { item ->
                         onMenu(false)
                         item.onClick()
                     }
