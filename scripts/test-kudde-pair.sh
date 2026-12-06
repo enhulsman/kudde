@@ -376,7 +376,7 @@ test_nothing_written() {
 # the commands that check it on Linux and macOS. The pinned SHA-256 is the
 # script's own, so a change to the script cannot ship with a stale one.
 repo=$(cd "$(dirname "$pair")/.." && pwd)
-pin_re='^curl -fsSLO https://raw\.githubusercontent\.com/enhulsman/kudde/(v[0-9]+\.[0-9]+\.[0-9]+)/scripts/kudde-pair\.sh && sh kudde-pair\.sh$'
+pin_re='^[[:space:]]*curl -fsSLO https://raw\.githubusercontent\.com/enhulsman/kudde/(v[0-9]+\.[0-9]+\.[0-9]+)/scripts/kudde-pair\.sh && sh kudde-pair\.sh$'
 script_sum=$( (sha256sum "$pair" 2> /dev/null || shasum -a 256 "$pair") | cut -d' ' -f1)
 
 setting_up() {
