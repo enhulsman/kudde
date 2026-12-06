@@ -92,7 +92,7 @@ fun switchOffered(poll: ChatPoll?): Boolean =
 fun switchMenuItem(poll: ChatPoll?, pending: List<Pending>, now: Long, onClick: () -> Unit): TitleBarMenuItem? {
     if (!switchOffered(poll)) return null
     val enabled = switchEnabled(poll, pending, now)
-    return TitleBarMenuItem(SWITCH_SESSION, LineIcon.History, onClick, enabled = enabled, note = if (enabled) null else SWITCH_WHEN)
+    return TitleBarMenuItem(SWITCH_SESSION, LineIcon.History, onClick = onClick, enabled = enabled, note = if (enabled) null else SWITCH_WHEN)
 }
 
 /** A row's text: its title, else its first message on one line, else "Untitled session". */
