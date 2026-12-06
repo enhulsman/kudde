@@ -283,6 +283,11 @@ pub(super) async fn read_layout_with(
             // The read failed, was unreadable or had no version: the held
             // layout stays, Rename is not offered.
             _ => {
+                // Which children have a pane is unknown now (sub-agent peek).
+                st.desk_reads
+                    .entry(name.clone())
+                    .or_default()
+                    .failed(ticket, st.desks.get_mut(&name));
                 if let Some(held) = st.desks.get_mut(&name) {
                     held.fresh = false;
                 }

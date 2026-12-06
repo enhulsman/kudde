@@ -240,11 +240,8 @@ async fn children_are_offered_only_when_the_document_proves_them_pane_less() {
     c.event(1, "doc", "", json!({"name":"herdr-app"})).await;
     let req = read(&mut c).await;
     answer(&mut c, &req, json!({"spaces":3}), 2).await;
-    let s = r
-        .until("unreadable", |s| {
-            held(s).note == Some(DeskNoteView::Unreadable)
-        })
-        .await;
+    // The readable desk stays (rename-from-phone), but placement is unknown.
+    let s = r.until("unreadable", |s| offered(s).is_empty()).await;
     assert!(
         offered(&s).is_empty(),
         "placement unknown: {:?}",
