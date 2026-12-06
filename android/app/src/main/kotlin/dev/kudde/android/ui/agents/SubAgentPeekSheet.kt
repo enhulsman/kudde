@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.kudde.android.R
 import dev.kudde.android.ui.agent.AgentPorts
 import dev.kudde.android.ui.terminal.TerminalSession
+import dev.kudde.android.ui.terminal.terminalTheme
 import dev.kudde.android.ui.terminal.WatchOnlyTerminal
 import dev.kudde.android.ui.theme.KuddeRadius
 import dev.kudde.android.ui.theme.KuddeScrim
@@ -72,7 +73,8 @@ internal fun BoxScope.SubAgentPeek(
     onClose: () -> Unit,
 ) {
     val main = LocalContext.current.mainExecutor
-    var session by remember(child.key, main) { mutableStateOf(TerminalSession(child.key, main)) }
+    val theme = KuddeTheme.colors.terminalTheme()
+    var session by remember(child.key, main) { mutableStateOf(TerminalSession(child.key, main, theme)) }
     // Only a fresh list without the child ends the peek. A stream close
     // (observer.ended) is not that: the child may run on, and a start retries.
     // A confirmed end holds for the peek's lifetime (review 147): a later
@@ -84,10 +86,10 @@ internal fun BoxScope.SubAgentPeek(
     LifecycleStartEffect(child.key, main, ports) {
         if (presentOnStart) {
             val lastFrame = session.grid.toFullFrameOrNull()
-            session = TerminalSession(child.key, main).also { observer ->
+            session = TerminalSession(child.key, main, theme).also { observer ->
                 lastFrame?.let(observer::showCached)
                 // Observe attaches use the desktop grid. The phone size is never sent.
-                ports.openTerminal(child.key, 80u, 24u, lead = false, observer.listener)?.let(observer::attach)
+                ports.openTerminal(child.key, 80u, 24u, lead = false, observer.listener, null)?.let(observer::attach)
             }
         }
         val observer = session

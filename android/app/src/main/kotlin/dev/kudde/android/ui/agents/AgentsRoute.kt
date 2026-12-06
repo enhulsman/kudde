@@ -48,7 +48,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import uniffi.kudde_mobile.HubSnapshot
 
 /**
  * The home fed by the app's hub, [flows] (Machines, Add machine) and

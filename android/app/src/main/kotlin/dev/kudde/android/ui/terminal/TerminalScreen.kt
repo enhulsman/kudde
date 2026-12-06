@@ -683,7 +683,7 @@ private fun blockedMix(blocked: Color, chrome: Color) = Color(
 @Composable
 internal fun WatchOnlyTerminal(session: TerminalSession, ended: Boolean) {
     val screen = remember(session) { TerminalScreenState() }
-    TerminalArea(session, screen, null, TerminalInputHandle.None, false, session.key.machine, null, watchOnly = true, ended = ended)
+    TerminalArea(session, screen, null, TerminalInputHandle.None, false, 0, session.key.machine, null, watchOnly = true, ended = ended)
 }
 
 @Composable
