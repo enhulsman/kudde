@@ -126,7 +126,7 @@ impl Core {
         self.reply(
             &req,
             exec_out(&format!(
-                "name codex\nprocstart {start}\nfd 100 {ROLLOUT}\n"
+                "name codex\nprocstart {start}\nrollout 100 {ROLLOUT}\nend\n"
             )),
         )
         .await;
@@ -797,7 +797,9 @@ async fn a_lookup_without_a_process_start_gives_no_answerable_card() {
             .unwrap_or_default();
         core.reply(
             &req,
-            exec_out(&format!("name codex\n{procstart}fd 100 {ROLLOUT}\n")),
+            exec_out(&format!(
+                "name codex\n{procstart}rollout 100 {ROLLOUT}\nend\n"
+            )),
         )
         .await;
         core.serves_rollout(0, &[call_line("call_1", COLOUR)]).await;

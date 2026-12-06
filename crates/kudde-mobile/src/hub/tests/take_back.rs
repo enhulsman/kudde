@@ -83,7 +83,7 @@ fn exec_out(stdout: &str) -> Value {
 
 fn probe(session: &str) -> String {
     format!(
-        "name claude\nprocstart {START}\npidfile {{\"sessionId\":\"{session}\",\"procStart\":\"{START}\"}}\nlog {LOG}\n"
+        "name claude\nprocstart {START}\nsession {session}\nsessionstart {START}\nlog {LOG}\nend\n"
     )
 }
 
