@@ -165,6 +165,7 @@ pub(super) struct HeldDesk {
     assigned: Option<BTreeSet<String>>,
 }
 impl HeldDesk {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         version: u64,
         read: Result<Desk, DeskNote>,
