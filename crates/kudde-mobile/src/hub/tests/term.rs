@@ -1062,6 +1062,7 @@ fn gated_connection_with_rejection(
             epoch,
             client,
             sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+            git: Default::default(),
         },
     );
     (
@@ -1175,6 +1176,7 @@ fn parking_connection(rig: &Rig, epoch: u64) -> (Core, SendQueue) {
             epoch,
             client,
             sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+            git: Default::default(),
         },
     );
     (
