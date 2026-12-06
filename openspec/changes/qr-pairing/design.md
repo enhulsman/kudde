@@ -243,7 +243,11 @@ Setup guide (README "Setting up", which the app's guide link opens, and
 `docs/pairing.md`) gives it as one line, pinned to the release tag that
 ships it, with the file's SHA-256 next to it, the commands that check it
 (`sha256sum -c` on Linux, `shasum -a 256 -c` on macOS) and a note that it
-can be read first:
+can be read first. Step 1 in the app shows the same line too, in the
+command box with Copy and Share, while the camera can be used (the
+owner's pick, 6 December); the app keeps it in one constant, and
+`scripts/test-kudde-pair.sh` fails when that constant and the guides'
+line differ:
 
 ```
 curl -fsSLO https://raw.githubusercontent.com/enhulsman/kudde/v<version>/scripts/kudde-pair.sh && sh kudde-pair.sh

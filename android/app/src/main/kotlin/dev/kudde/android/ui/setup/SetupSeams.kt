@@ -55,3 +55,20 @@ fun shareSetupCommand(command: String, res: Resources, launch: (Intent) -> Unit)
 } catch (_: ActivityNotFoundException) {
     false
 }
+
+/** Step 1's pairing line: Copy puts [line] on the clipboard under its own title. */
+fun pairingLineClip(line: String, res: Resources): ClipData =
+    ClipData.newPlainText(res.getString(R.string.pairing_line_name), line)
+
+/** Step 1's Share: text/plain, the line as the text, line 37 as the title. */
+fun pairingLineShareIntent(line: String, res: Resources): Intent =
+    Intent(Intent.ACTION_SEND).setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, line)
+        .putExtra(Intent.EXTRA_TITLE, res.getString(R.string.pairing_line_share_title))
+
+fun sharePairingLine(line: String, res: Resources, launch: (Intent) -> Unit): Boolean = try {
+    launch(Intent.createChooser(pairingLineShareIntent(line, res), null))
+    true
+} catch (_: ActivityNotFoundException) {
+    false
+}

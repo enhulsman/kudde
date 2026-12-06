@@ -65,6 +65,7 @@ import dev.kudde.android.ui.components.OutlineButton
 import dev.kudde.android.ui.components.SubScreenTopBar
 import dev.kudde.android.ui.machines.ReachText
 import dev.kudde.android.ui.pairing.CameraLine
+import dev.kudde.android.ui.pairing.PAIRING_LINE
 import dev.kudde.android.ui.theme.KuddeBorder
 import dev.kudde.android.ui.theme.KuddeRadius
 import dev.kudde.android.ui.theme.KuddeSpacing
@@ -245,9 +246,9 @@ sealed interface AddressStatus {
     data class Searching(val slow: Boolean) : AddressStatus
 }
 
-/** The scan button and what shows under it (line 2, line 8 with "Open settings", or line 26); [enabled] false while searching. */
+/** The scan button and what shows under it (lines 34 to 37, line 8 with "Open settings", or line 26); [enabled] false while searching. */
 @Immutable
-data class ScanUi(val line: CameraLine, val enabled: Boolean = true)
+data class ScanUi(val line: CameraLine, val enabled: Boolean = true, val copied: Boolean = false)
 
 /** What step 1 says above the fields after a search that kept no address; [openSettings] for Network off. */
 @Immutable
@@ -279,8 +280,12 @@ data class AddressActions(
     val onScan: () -> Unit = {},
     /** "Open settings" under the refused camera line, and with Network off. */
     val onOpenSettings: () -> Unit = {},
-    /** "Setup guide" in line 2. */
+    /** "Setup guide" in line 35. */
     val onGuide: () -> Unit = {},
+    /** Copy under the pairing line. */
+    val onCopyLine: () -> Unit = {},
+    /** Share under the pairing line. */
+    val onShareLine: () -> Unit = {},
     /** "Forget the scanned code". */
     val onForget: () -> Unit = {},
 )
@@ -358,14 +363,14 @@ fun AddressStep(ui: AddressUi, actions: AddressActions, modifier: Modifier = Mod
 private fun StartButton(label: String, onClick: () -> Unit, enabled: Boolean = true) =
     DialogButton(label, onClick, Modifier.alpha(if (enabled) 1f else 0.38f))
 
-/** The scan button above Address and the line under it: line 2 with its guide link, line 8 with "Open settings", or line 26. */
+/** The scan button above Address and the line under it: the pairing line with Copy, Share and its guide link, line 8 with "Open settings", or line 26. */
 @Composable
 private fun ScanBlock(scan: ScanUi, actions: AddressActions) {
     Column(verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s8)) {
         // While a search runs the button does nothing, as "Continue" then.
         StartButton(stringResource(R.string.scan_button), { if (scan.enabled) actions.onScan() }, enabled = scan.enabled)
         when (scan.line) {
-            CameraLine.GUIDE -> GuideLine(actions.onGuide)
+            CameraLine.GUIDE -> PairingLineBlock(scan.copied, actions)
             CameraLine.REFUSED -> {
                 Paragraph(stringResource(R.string.scan_camera_refused))
                 StartButton(stringResource(R.string.action_open_settings), actions.onOpenSettings)
@@ -375,17 +380,28 @@ private fun ScanBlock(scan: ScanUi, actions: AddressActions) {
     }
 }
 
-/** Line 2, with "Setup guide" underlined as the guide link; the line is one link, read whole. */
+/**
+ * Lines 34 to 37: what to run on the machine, the line in the same box as step 2's command (named "Pairing line"),
+ * Copy / Copied and Share, and line 35 with "Setup guide" underlined as the guide link, read whole.
+ */
 @Composable
-private fun GuideLine(onGuide: () -> Unit) {
-    val line = stringResource(R.string.scan_line)
-    val guide = stringResource(R.string.wl_guide)
-    val text = buildAnnotatedString {
-        append(line)
-        val at = line.indexOf(guide)
-        if (at >= 0) addStyle(SpanStyle(textDecoration = TextDecoration.Underline), at, at + guide.length)
+private fun PairingLineBlock(copied: Boolean, actions: AddressActions) {
+    Column(verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s8)) {
+        Paragraph(stringResource(R.string.scan_run_line))
+        CommandBox(PAIRING_LINE, stringResource(R.string.pairing_line_name))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ActionButton(stringResource(if (copied) R.string.m_copied else R.string.m_copy), actions.onCopyLine)
+            ActionButton(stringResource(R.string.m_share), actions.onShareLine)
+        }
+        val line = stringResource(R.string.scan_read_first)
+        val guide = stringResource(R.string.wl_guide)
+        val text = buildAnnotatedString {
+            append(line)
+            val at = line.indexOf(guide)
+            if (at >= 0) addStyle(SpanStyle(textDecoration = TextDecoration.Underline), at, at + guide.length)
+        }
+        BasicText(text, Modifier.clickable(onClick = actions.onGuide), style = bodyText.copy(color = KuddeTheme.colors.muted))
     }
-    BasicText(text, Modifier.clickable(onClick = onGuide), style = bodyText.copy(color = KuddeTheme.colors.muted))
 }
 
 /** F1 to F5: the failure on the step and on the card, announced once. */
@@ -560,12 +576,11 @@ fun KeyStep(ui: KeyUi, actions: KeyActions, modifier: Modifier = Modifier) {
     }
 }
 
-/** The command: one node named "Setup command", not a live region, mono, scrolling sideways. */
+/** The command: one node named [name] ("Setup command" in step 2), not a live region, mono, scrolling sideways. */
 @Composable
-fun CommandBox(command: String) {
+fun CommandBox(command: String, name: String = stringResource(R.string.m_command_name)) {
     val c = KuddeTheme.colors
     val shape = RoundedCornerShape(KuddeRadius.field)
-    val name = stringResource(R.string.m_command_name)
     Box(
         Modifier.fillMaxWidth().clip(shape).background(c.canvas).border(KuddeBorder.thin, c.border, shape)
             .padding(KuddeBorder.thin)

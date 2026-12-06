@@ -66,7 +66,13 @@ interface PairingSearch {
     }
 }
 
-/** What shows under the scan button: line 2, line 8 with "Open settings", or line 26. */
+/**
+ * The pairing line (design D4), the one copy in the app: the guides (README, docs/pairing.md) carry the same
+ * line word for word, and scripts/test-kudde-pair.sh fails when they differ. Fixed at release.
+ */
+const val PAIRING_LINE = "curl -fsSLO https://raw.githubusercontent.com/enhulsman/kudde/v1.3.0/scripts/kudde-pair.sh && sh kudde-pair.sh"
+
+/** What shows under the scan button: the pairing line with Copy and Share (lines 34, 35), line 8 with "Open settings", or line 26. */
 enum class CameraLine { GUIDE, REFUSED, CANNOT_OPEN }
 
 /** What covers step 1 after the button: kudde's reason before the permission, or the scan screen. */

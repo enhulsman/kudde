@@ -183,4 +183,36 @@ class PairingModelTest {
         const val B = "SHA256:Pq2Rs4Tu6Vw8Xy0Za2Bc4De6Fg8Hi0Jk2Lm4No6Pq8R"
         const val C = "SHA256:m9N7b5V3c1X9z7L5k3J1h9G7f5D3s1A9p7O5i3U1y9T"
     }
+
+    // Step 1's pairing line: Copy and Share (first-run spec "Step 1 shows the line").
+
+    @Test fun theConstantIsTheGuidesLineWithOnePinnedTag() {
+        assertEquals(
+            "curl -fsSLO https://raw.githubusercontent.com/enhulsman/kudde/v1.3.0/scripts/kudde-pair.sh && sh kudde-pair.sh",
+            PAIRING_LINE,
+        )
+    }
+
+    @Test fun copyPutsTheLineOnTheClipboardUnchanged() {
+        val clip = dev.kudde.android.ui.setup.pairingLineClip(PAIRING_LINE, res)
+        assertEquals(1, clip.itemCount)
+        assertEquals(PAIRING_LINE, clip.getItemAt(0).text.toString())
+        assertTrue(clip.description.hasMimeType("text/plain"))
+    }
+
+    @Test fun shareOffersTheLineAsPlainTextTitledPairingLine() {
+        val send = dev.kudde.android.ui.setup.pairingLineShareIntent(PAIRING_LINE, res)
+        assertEquals(android.content.Intent.ACTION_SEND, send.action)
+        assertEquals("text/plain", send.type)
+        assertEquals(PAIRING_LINE, send.getStringExtra(android.content.Intent.EXTRA_TEXT))
+        assertEquals("kudde pairing line", send.getStringExtra(android.content.Intent.EXTRA_TITLE))
+        assertFalse(send.hasExtra(android.content.Intent.EXTRA_SUBJECT))
+        var chooser: android.content.Intent? = null
+        assertTrue(dev.kudde.android.ui.setup.sharePairingLine(PAIRING_LINE, res) { chooser = it })
+        assertEquals(android.content.Intent.ACTION_CHOOSER, chooser!!.action)
+    }
+
+    @Test fun aMissingShareTargetIsNotACrash() {
+        assertFalse(dev.kudde.android.ui.setup.sharePairingLine(PAIRING_LINE, res) { throw android.content.ActivityNotFoundException() })
+    }
 }

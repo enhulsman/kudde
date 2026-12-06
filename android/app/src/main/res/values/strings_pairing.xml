@@ -3,9 +3,16 @@
      Ids name the table's lines (L1 ...). Lines 5, 9 and 13 are today's: cancel, action_open_settings, a_slow.
      Lines 14 and 15 are split into the reason and what to do, as ReachText shows them. -->
 <resources>
-    <!-- L1, L2: step 1, the button and the line under it ("Setup guide" is the guide link) -->
+    <!-- L1: step 1, the button. Line 2 is retired: the pairing line itself shows under it (lines 34 to 37). -->
     <string name="scan_button">Scan the code from the machine</string>
-    <string name="scan_line">On the machine, run the pairing line from the Setup guide.</string>
+    <!-- L34 (not yet approved): above the pairing line in step 1 -->
+    <string name="scan_run_line">On the machine, as the user kudde signs in as, run this line, then scan the code it draws:</string>
+    <!-- L35 (not yet approved): under the buttons; "Setup guide" (wl_guide) is the guide link -->
+    <string name="scan_read_first">To read the script before it runs, see the Setup guide.</string>
+    <!-- L36 (not yet approved): the line box, spoken by TalkBack only -->
+    <string name="pairing_line_name">Pairing line</string>
+    <!-- L37 (not yet approved): the share sheet title -->
+    <string name="pairing_line_share_title">kudde pairing line</string>
     <!-- L3, L4: the scan screen -->
     <string name="scan_title">Scan the code</string>
     <string name="scan_point">Point the camera at the code in the terminal.</string>

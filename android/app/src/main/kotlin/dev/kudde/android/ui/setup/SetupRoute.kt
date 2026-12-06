@@ -37,6 +37,7 @@ import dev.kudde.android.ui.machines.appSettingsIntent
 import dev.kudde.android.ui.machines.notificationSettingsIntent
 import dev.kudde.android.ui.machines.reachText
 import dev.kudde.android.ui.pairing.CameraReason
+import dev.kudde.android.ui.pairing.PAIRING_LINE
 import dev.kudde.android.ui.pairing.ScanPanel
 import dev.kudde.android.ui.pairing.ScanScreen
 import dev.kudde.android.ui.pairing.commandHostKeyAlgorithm
@@ -136,6 +137,8 @@ private fun AddressRoute(flows: MachineFlows, snapshot: uniffi.kudde_mobile.HubS
             // No settings screen to open: the line still says what to do.
         }
     }
+    // Step 2's own `copied`, for step 1's pairing line: kept while this step shows.
+    var lineCopied by remember { mutableStateOf(false) }
     val input = flows.input
     val taken = snapshot.machines.map { it.name }.filter { it != flows.machine }
     // While scanned keys are held, the line above the fields says what the search found.
@@ -155,7 +158,7 @@ private fun AddressRoute(flows: MachineFlows, snapshot: uniffi.kudde_mobile.HubS
         error = flows.error,
         nameLocked = flows.nameLocked,
         derivedName = derivedMachineName(input.host.trim()).takeIf { input.name.isBlank() && it.isNotEmpty() },
-        scan = if (flows.scanOffered) ScanUi(flows.cameraLine, enabled = !searching) else null,
+        scan = if (flows.scanOffered) ScanUi(flows.cameraLine, enabled = !searching, copied = lineCopied) else null,
         pairingNotice = notice?.let { PairingNoticeUi(pairingNoticeText(it, res), pairingNoticeOpensSettings(it)) },
         heldKeys = flows.heldKeys.isNotEmpty(),
     )
@@ -173,6 +176,12 @@ private fun AddressRoute(flows: MachineFlows, snapshot: uniffi.kudde_mobile.HubS
             onScan = flows::tapScan,
             onOpenSettings = openSettings,
             onGuide = { openGuide(context) },
+            onCopyLine = {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(pairingLineClip(PAIRING_LINE, res))
+                lineCopied = true
+            },
+            onShareLine = { sharePairingLine(PAIRING_LINE, res) { intent -> context.startActivity(intent) } },
             onForget = flows::forgetScannedCode,
         ),
     )

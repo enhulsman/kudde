@@ -415,6 +415,24 @@ test_setup_guides_pin_the_script() {
     fail "README pins $readme_pin, docs/pairing.md pins $docs_pin"
 }
 
+# The app's one constant (PAIRING_LINE in Pairing.kt) is the guides' line, word for word.
+test_app_line_is_the_guides_line() {
+  count=$((count + 1))
+  local src=$repo/android/app/src/main/kotlin/dev/kudde/android/ui/pairing/Pairing.kt
+  local app docs readme
+  status=0 out= err= code=
+  app=$(sed -n 's/^.*const val PAIRING_LINE = "\(.*\)"$/\1/p' "$src" 2> /dev/null || true)
+  docs=$(grep -E "$pin_re" "$repo/docs/pairing.md" | head -n 1 | sed 's/^ *//')
+  readme=$(grep -E "$pin_re" <<< "$(setting_up)" | head -n 1 | sed 's/^ *//')
+  if [[ -z $app ]]; then
+    fail "no PAIRING_LINE constant in Pairing.kt"
+  elif [[ $app != "$docs" ]]; then
+    fail "the app's line differs from docs/pairing.md: $app"
+  elif [[ $app != "$readme" ]]; then
+    fail "the app's line differs from the README's: $app"
+  fi
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
   columns= lines= qr_lines= sudo_user=
   "$t"

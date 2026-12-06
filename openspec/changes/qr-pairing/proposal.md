@@ -23,7 +23,8 @@ of the scan screen before it is built.
 
 **What changes for people:** on "Where is it?", a button "Scan the code
 from the machine" sits above the address field. At the machine they run
-the pairing line from the Setup guide; a QR code appears in the terminal.
+the pairing line that step 1 shows with Copy and Share; a QR code appears
+in the terminal.
 They scan it; kudde finds the machine and lists it with its key already
 trusted, without asking them to compare anything, and goes straight to
 step 2. There, "Add it yourself" shows the command and a "Connect" button
@@ -36,7 +37,7 @@ not scan.
 | # | Where | Text |
 |---|---|---|
 | 1 | Step 1, button above Address | Scan the code from the machine |
-| 2 | Under the button (revised; "Setup guide" is the link the app already has) | On the machine, run the pairing line from the Setup guide. |
+| 2 | Under the button (revised; "Setup guide" is the link the app already has; retired 6 December, see below) | On the machine, run the pairing line from the Setup guide. |
 | 3 | Scan screen title | Scan the code |
 | 4 | Scan screen, under the viewfinder | Point the camera at the code in the terminal. |
 | 5 | Scan screen, close | Cancel |
@@ -66,7 +67,9 @@ not scan.
 | 29 | Desk script, a user name kudde cannot use (new) | kudde cannot sign in as <user>. Run this as the user kudde signs in as. |
 | 30 | Step 2, "Add it yourself" for a machine whose key is confirmed, first sentence of the note under the command (new; today's "It adds this phone's key, then prints the machine's host key." stays for an unconfirmed key, and the rest of the note is today's) | It adds this phone's key. |
 
-Lines 8 and 26 replace line 2 under the button. Lines 14 and 15 show
+Line 2 is retired (owner's pick, 6 December): step 1 shows the pairing
+line itself with Copy and Share (draft lines 34 to 37). Lines 8
+and 26 replace that block under the button. Lines 14 and 15 show
 above the fields; with Network off or a refused port, today's texts for
 those show there instead. A held machine's card reuses today's "Its setup
 is not finished." with "Continue setup".

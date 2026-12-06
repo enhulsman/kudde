@@ -125,7 +125,7 @@ button{font-family:inherit;color:inherit}
 
 /* This change: compositions of the classes above only. */
 .qr-hint{color:var(--dim)}                       /* empty field showing its hint, as "optional" in screens.html */
-.qr-inline{color:inherit;text-decoration:underline;text-underline-offset:3px} /* "Setup guide" inside line 2, fr-link's underline */
+.qr-inline{color:inherit;text-decoration:underline;text-underline-offset:3px} /* "Setup guide" inside line 35, fr-link's underline */
 .qr-scan{display:flex;flex-direction:column;gap:8px}
 .qr-scan>.btn,.qr-start{align-self:flex-start}
 .qr-off{opacity:.38}                             /* disabled, as screens.html's waiting Continue */
@@ -171,10 +171,15 @@ const ADDR_HELP = "The machine's name on your network or VPN, or its IP address.
 const NAME_HELP = 'How kudde lists this machine. Leave it empty to use the address.';    // screens.html frAddress
 const TAILSCALE = 'Tailscale SSH does not work with the phone key: use an address and port where OpenSSH answers.'; // screens.html
 
-// The scan button and the line under it; `line` replaces L2 (L8 with Open settings, or L26).
+// The scan button and what is under it: the pairing line with Copy and Share (L34 to L37; L2 is retired), or (L8 with Open settings, or L26).
+// The guides' line and the app's constant (scripts/test-kudde-pair.sh keeps them equal).
+const pairingLine = 'curl -fsSLO https://raw.githubusercontent.com/enhulsman/kudde/v1.3.0/scripts/kudde-pair.sh && sh kudde-pair.sh';
 function scanBlock(line='guide', off=false){
   const under = {
-    guide: `<p><!-- L2 -->On the machine, run the pairing line from the <a class="qr-inline" href="../../README.md#setting-up">Setup guide</a>.</p>`,
+    guide: `<p><!-- L34 (draft) -->On the machine, as the user kudde signs in as, run this line, then scan the code it draws:</p>
+      <pre class="fp fr-command" tabindex="0" aria-label="Pairing line"><!-- L36 (draft): the box's TalkBack name -->${frEscape(pairingLine)}</pre>
+      <div class="fr-actions">${frButton('Copy',false)}${frButton('Share',false)}</div><!-- today's m_copy, m_share; L37 (draft) is the share sheet title -->
+      <p><!-- L35 (draft) -->To read the script before it runs, see the <a class="qr-inline" href="../../README.md#setting-up">Setup guide</a>.</p>`,
     refused: `<p><!-- L8 -->kudde may not use the camera. Type the address below, or allow the camera in Settings.</p>${frButton('Open settings',false,'qr-start')}<!-- L9, today's action_open_settings -->`,
     broken: `<p><!-- L26 -->The camera cannot be opened. Type the address below.</p>`,
   }[line];

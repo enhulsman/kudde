@@ -3,6 +3,7 @@ package dev.kudde.android.ui.pairing
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsNode
@@ -87,13 +88,16 @@ class PairingViewTest {
 
     private val noAddress = AddressActions({}, {}, {}, {})
 
-    // Step 1: lines 1 and 2.
+    // Step 1: line 1 and, under it, the pairing line with its Copy and Share (lines 34 to 37).
 
-    @Test fun theButtonSitsAboveAddressWithLineTwoUnderIt() {
+    private val runThis = "On the machine, as the user kudde signs in as, run this line, then scan the code it draws:"
+
+    @Test fun theButtonSitsAboveAddressWithThePairingLineUnderIt() {
         show { AddressStep(step1(), noAddress) }
         val scan = need(button("Scan the code from the machine"), "the scan button")
         assertEquals(Role.Button, scan.role())
-        assertTrue(texts().toString(), texts().any { it == "On the machine, run the pairing line from the Setup guide." })
+        assertTrue(texts().toString(), texts().any { it == runThis })
+        assertTrue("line 2 is retired", texts().none { it == "On the machine, run the pairing line from the Setup guide." })
         val address = need(saying("Address"), "Address")
         assertTrue("above Address", scan.boundsInRoot.bottom <= address.boundsInRoot.top + 1f)
         assertTrue("Address, User, Port and Name as today", texts().containsAll(listOf("Address", "User", "Port", "Name")))
@@ -104,25 +108,78 @@ class PairingViewTest {
         show { AddressStep(step1(), noAddress.copy(onScan = { taps += "scan" }, onGuide = { taps += "guide" })) }
         assertTrue(need(button("Scan the code from the machine"), "Scan the code from the machine").click())
         val guide = semanticsNodes().firstOrNull { it.clickable() && (it.texts() + it.descriptions()).any { t -> "Setup guide" in t } }
-        assertNotNull("Setup guide in line 2 is a link", guide)
+        assertNotNull("Setup guide in line 35 is a link", guide)
         assertTrue(need(guide, "Setup guide").click())
         assertEquals(listOf("scan", "guide"), taps)
+    }
+
+    @Test fun theLineShowsInTheCommandBoxNamedPairingLineWithCopyAndShareUnderLine34() {
+        show { AddressStep(step1(), noAddress) }
+        val box = need(saying("Pairing line"), "the line box")
+        assertTrue(box.texts().toString() + box.descriptions(), PAIRING_LINE in box.texts() || box.children.any { PAIRING_LINE in it.texts() })
+        assertEquals("curl -fsSLO https://raw.githubusercontent.com/enhulsman/kudde/v1.3.0/scripts/kudde-pair.sh && sh kudde-pair.sh", PAIRING_LINE)
+        assertNull("not the step 2 name", saying("Setup command"))
+        val above = need(saying(runThis), "line 34")
+        val copy = need(button("Copy"), "Copy")
+        val share = need(button("Share"), "Share")
+        val read = need(saying("To read the script before it runs, see the Setup guide."), "line 35")
+        assertTrue("34 above the box", above.boundsInRoot.bottom <= box.boundsInRoot.top + 1f)
+        assertTrue("box above the buttons", box.boundsInRoot.bottom <= copy.boundsInRoot.top + 1f)
+        assertTrue("Copy and Share on one row", copy.boundsInRoot.top == share.boundsInRoot.top)
+        assertTrue("buttons above 35", copy.boundsInRoot.bottom <= read.boundsInRoot.top + 1f)
+        assertEquals(Role.Button, copy.role())
+    }
+
+    @Test fun lineThirtyFiveUnderlinesSetupGuideAndOpensTheGuide() {
+        var guide = 0
+        show { AddressStep(step1(), noAddress.copy(onGuide = { guide++ })) }
+        val read = need(semanticsNodes().firstOrNull { it.clickable() && "To read the script before it runs, see the Setup guide." in it.texts() }, "line 35 as a link")
+        assertTrue(read.click())
+        assertEquals(1, guide)
+    }
+
+    @Test fun copyTapsCopyAndOnceCopiedItSaysCopied() {
+        var copies = 0
+        show { AddressStep(step1(scan = ScanUi(CameraLine.GUIDE, copied = true)), noAddress.copy(onCopyLine = { copies++ })) }
+        assertNull("no Copy once copied", button("Copy"))
+        assertTrue(need(button("Copied"), "Copied").click())
+        assertEquals(1, copies)
+    }
+
+    @Test fun copyShowsCopyBeforeAnyCopy() {
+        var copies = 0
+        show { AddressStep(step1(), noAddress.copy(onCopyLine = { copies++ })) }
+        assertNull(button("Copied"))
+        assertTrue(need(button("Copy"), "Copy").click())
+        assertEquals(1, copies)
+    }
+
+    @Test fun shareTapsShare() {
+        var shares = 0
+        show { AddressStep(step1(), noAddress.copy(onShareLine = { shares++ })) }
+        assertTrue(need(button("Share"), "Share").click())
+        assertEquals(1, shares)
     }
 
     @Test fun withoutACameraNeitherTheButtonNorItsLineShows() {
         show { AddressStep(step1(scan = null), noAddress) }
         assertNull(saying("Scan the code from the machine"))
-        assertTrue(texts().none { it.startsWith("On the machine, run the pairing line") })
+        assertTrue(texts().none { it.startsWith("On the machine, ") })
+        assertNull(saying("Pairing line"))
+        assertNull(button("Copy"))
         assertTrue(texts().containsAll(listOf("Address", "User", "Port", "Name")))
     }
 
     // Lines 8, 9 and 26 in place of line 2.
 
-    @Test fun theRefusedLineReplacesLineTwoWithOpenSettings() {
+    @Test fun theRefusedLineShowsNoPairingLine() {
         var opened = 0
         show { AddressStep(step1(scan = ScanUi(CameraLine.REFUSED)), noAddress.copy(onOpenSettings = { opened++ })) }
         assertTrue(texts().contains("kudde may not use the camera. Type the address below, or allow the camera in Settings."))
-        assertTrue(texts().none { it.startsWith("On the machine, run the pairing line") })
+        assertTrue(texts().none { it.startsWith("On the machine, ") })
+        assertNull(saying("Pairing line"))
+        assertNull(button("Copy"))
+        assertNull(button("Share"))
         assertNotNull("the button stays", button("Scan the code from the machine"))
         assertTrue(need(button("Open settings"), "Open settings").click())
         assertEquals(1, opened)
@@ -132,6 +189,9 @@ class PairingViewTest {
         show { AddressStep(step1(scan = ScanUi(CameraLine.CANNOT_OPEN)), noAddress) }
         assertTrue(texts().contains("The camera cannot be opened. Type the address below."))
         assertNull(button("Open settings"))
+        assertNull(saying("Pairing line"))
+        assertNull(button("Copy"))
+        assertTrue(texts().none { it.startsWith("On the machine, ") })
         assertNotNull(button("Scan the code from the machine"))
         assertTrue(texts().none { it.startsWith("On the machine, run the pairing line") })
     }
@@ -242,7 +302,8 @@ class PairingViewTest {
         val kept = saying("The machine's keys from the scanned code are kept: once it answers at the address you type, there is nothing to compare.")
         assertNotNull(kept)
         val name = need(saying("Name"), "Name")
-        assertTrue("under the fields", need(kept, "line 16").boundsInRoot.top >= name.boundsInRoot.bottom - 1f)
+        // positionInRoot, not boundsInRoot: with the pairing line in step 1 the page scrolls, and bounds are clipped to the window.
+        assertTrue("under the fields", need(kept, "line 16").positionInRoot.y >= name.positionInRoot.y + name.size.height - 1f)
         val forget = button("Forget the scanned code")
         assertEquals(Role.Button, forget?.role())
         need(forget, "Forget the scanned code").click()

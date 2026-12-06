@@ -2,16 +2,41 @@
 
 ### Requirement: Step 1 offers to scan the machine's code
 Step 1 SHALL show the button "Scan the code from the machine" above
-Address, with "On the machine, run the pairing line from the Setup guide."
-under it, where "Setup guide" opens the guide link the app already has.
-Tapping it SHALL open the scan screen, after the camera permission when it
-is not granted yet. The address fields SHALL stay usable without scanning,
+Address. While the camera can be used, under it step 1 SHALL show "On the
+machine, as the user kudde signs in as, run this line, then scan the code
+it draws:", the pairing line (design D4) in the same box as step 2's
+command, named "Pairing line" to a screen reader, the buttons "Copy" (then
+"Copied") and "Share", and "To read the script before it runs, see the
+Setup guide." where "Setup guide" is underlined and opens the guide link
+the app already has. Copy SHALL put the line on the clipboard; Share SHALL
+offer it as plain text titled "kudde pairing line". Tapping the button SHALL open the scan
+screen, after the camera permission when it is not granted yet. The address fields SHALL stay usable without scanning,
 exactly as today. On a phone without a camera, the button and its line
 SHALL NOT show.
 
 #### Scenario: The button
 - **WHEN** step 1 shows on a phone with a camera
-- **THEN** "Scan the code from the machine" shows above Address, with "On the machine, run the pairing line from the Setup guide." under it, and Address, User, Port and Name are as today
+- **THEN** "Scan the code from the machine" shows above Address, with the pairing line under it (the next scenarios), and Address, User, Port and Name are as today
+
+#### Scenario: The line with Copy and Share
+- **WHEN** step 1 shows on a phone with a camera that can be used
+- **THEN** under the button it reads "On the machine, as the user kudde signs in as, run this line, then scan the code it draws:", the line `curl -fsSLO https://raw.githubusercontent.com/enhulsman/kudde/v1.3.0/scripts/kudde-pair.sh && sh kudde-pair.sh` shows in the same box as step 2's command and is named "Pairing line" to a screen reader, "Copy" and "Share" sit on one row under it, "To read the script before it runs, see the Setup guide." comes last with "Setup guide" underlined and opening the guide, and "On the machine, run the pairing line from the Setup guide." shows nowhere
+
+#### Scenario: Copy shows Copied
+- **WHEN** the person taps "Copy" under the line
+- **THEN** the clipboard holds the line exactly, and the button reads "Copied"
+
+#### Scenario: Share offers the line
+- **WHEN** the person taps "Share" under the line
+- **THEN** Android's share sheet opens for plain text holding the line exactly, titled "kudde pairing line"
+
+#### Scenario: The line is the guides' line
+- **THEN** the line in the app is the line in README "Setting up" and `docs/pairing.md`, word for word, and `scripts/test-kudde-pair.sh` fails when they differ
+
+#### Scenario: No line when the camera cannot be used
+- **GIVEN** the camera was refused, or cannot be opened
+- **WHEN** step 1 shows
+- **THEN** neither the pairing line nor "Copy" and "Share" show, only the refused or cannot-open line, as below
 
 #### Scenario: Typing still works
 - **GIVEN** step 1 shows and nothing was scanned
@@ -59,7 +84,7 @@ only while the scan screen shows.
 #### Scenario: Allowed in Settings
 - **GIVEN** step 1 shows the refused line
 - **WHEN** the person allows the camera in Settings and comes back
-- **THEN** the refused line is gone and "On the machine, run the pairing line from the Setup guide." shows under the button
+- **THEN** the refused line is gone and the pairing line with "Copy" and "Share" shows under the button
 
 #### Scenario: The camera cannot be opened
 - **GIVEN** the camera permission is granted and Android's camera switch is off
