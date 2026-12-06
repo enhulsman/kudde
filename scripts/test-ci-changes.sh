@@ -123,6 +123,11 @@ rust_scripts_run_rust() {
     scripts/grid-golden.c scripts/record-grid-goldens.sh
 }
 
+pairing_guide_runs_rust() {
+  # scripts/test-kudde-pair.sh checks the line it pins.
+  expect rust docs/pairing.md
+}
+
 core_fetch_runs_rust_and_core() {
   expect_each "rust core" scripts/fetch-herdr-core.sh scripts/herdr-core-pins.txt
 }
@@ -207,7 +212,8 @@ for test in site_change_runs_only_site readme_runs_rust signing_fingerprint_runs
   mobile_dependencies_run_rust_core_android proto_crate_runs_every_rust_area \
   bindgen_crate_runs_rust_android new_crate_runs_every_rust_area \
   workspace_files_run_every_rust_area version_runs_rust_and_android design_tokens_run_android \
-  rust_scripts_run_rust core_fetch_runs_rust_and_core ghostty_build_runs_rust_and_android \
+  rust_scripts_run_rust pairing_guide_runs_rust core_fetch_runs_rust_and_core \
+  ghostty_build_runs_rust_and_android \
   android_scripts_run_android ci_workflow_runs_everything core_workflow_runs_core \
   site_workflow_runs_site release_sign_workflow_runs_rust release_workflow_runs_nothing \
   unknown_path_runs_everything unknown_path_among_others_runs_everything areas_add_up \

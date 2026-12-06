@@ -371,6 +371,50 @@ test_nothing_written() {
   [[ $before == "$after" ]] || fail "files changed: $(diff <(echo "$before") <(echo "$after"))"
 }
 
+# The Setup guide (design D4): README "Setting up" and docs/pairing.md each
+# give the script as one line pinned to a release tag, with its SHA-256 and
+# the commands that check it on Linux and macOS. The pinned SHA-256 is the
+# script's own, so a change to the script cannot ship with a stale one.
+repo=$(cd "$(dirname "$pair")/.." && pwd)
+pin_re='^curl -fsSLO https://raw\.githubusercontent\.com/enhulsman/kudde/(v[0-9]+\.[0-9]+\.[0-9]+)/scripts/kudde-pair\.sh && sh kudde-pair\.sh$'
+script_sum=$( (sha256sum "$pair" 2> /dev/null || shasum -a 256 "$pair") | cut -d' ' -f1)
+
+setting_up() {
+  awk '/^## Setting up$/ { on = 1; next } on && /^## / { exit } on' "$repo/README.md"
+}
+
+# guide_pin <name> <text>: checks one guide; sets $pinned to its tag.
+guide_pin() {
+  local name=$1 text=$2 pins
+  status=0 out= err= code=
+  pinned=
+  pins=$(grep -E "$pin_re" <<< "$text" || true)
+  if [[ $(grep -c . <<< "$pins") -ne 1 ]]; then
+    fail "$name: wanted one pairing line, found: ${pins:-none}"
+    return
+  fi
+  [[ $pins =~ $pin_re ]] && pinned=${BASH_REMATCH[1]}
+  grep -qF "$script_sum  kudde-pair.sh" <<< "$text" ||
+    fail "$name: no \"$script_sum  kudde-pair.sh\" (the script's SHA-256, as sha256sum -c reads it)"
+  grep -qF 'sha256sum -c' <<< "$text" || fail "$name: no sha256sum -c"
+  grep -qF 'shasum -a 256 -c' <<< "$text" || fail "$name: no shasum -a 256 -c"
+}
+
+test_setup_guides_pin_the_script() {
+  count=$((count + 1))
+  local readme_pin docs_pin
+  guide_pin 'README "Setting up"' "$(setting_up)"
+  readme_pin=$pinned
+  if [[ -f $repo/docs/pairing.md ]]; then
+    guide_pin docs/pairing.md "$(cat "$repo/docs/pairing.md")"
+  else
+    fail "docs/pairing.md is missing"
+  fi
+  docs_pin=$pinned
+  [[ -z $readme_pin || -z $docs_pin || $readme_pin == "$docs_pin" ]] ||
+    fail "README pins $readme_pin, docs/pairing.md pins $docs_pin"
+}
+
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
   columns= lines= qr_lines= sudo_user=
   "$t"

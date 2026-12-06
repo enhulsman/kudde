@@ -72,6 +72,8 @@ while IFS= read -r path || [[ -n $path ]]; do
     site/*) run site ;;
     # The install page shows it; site/tests/site.test.mjs checks it does.
     docs/release-signing-fingerprint.txt) run site ;;
+    # scripts/test-kudde-pair.sh checks the pairing line it pins.
+    docs/pairing.md) run rust ;;
 
     # Not code: no build or test reads these.
     docs/* | openspec/* | design/* | research/* | canvas/* | contrib/* | .claude/* | \
