@@ -9,6 +9,8 @@
     <!-- L3, L4: the scan screen -->
     <string name="scan_title">Scan the code</string>
     <string name="scan_point">Point the camera at the code in the terminal.</string>
+    <!-- L32 (not yet approved): the camera preview, spoken by TalkBack only -->
+    <string name="scan_camera_view">Camera view</string>
     <!-- L6, L7: before the camera permission -->
     <string name="scan_reason">kudde uses the camera only to read the code.</string>
     <string name="scan_reason_not_now">Not now</string>

@@ -167,6 +167,14 @@ class PairingViewTest {
         assertEquals(1, cancelled)
     }
 
+    @Test fun theCameraPreviewIsNamedForTheScreenReaderOnly() {
+        show { ScanScreen(null, decoder, {}, {}, {}) }
+        val preview = semanticsNodes().firstOrNull { "Camera view" in it.descriptions() }
+        assertNotNull("the preview says Camera view to TalkBack", preview)
+        assertFalse("it is not a button", preview!!.clickable())
+        assertTrue("it is no visible text", texts().none { it == "Camera view" })
+    }
+
     @Test fun aCodeItWillNotUseIsSaidPolitely() {
         show { ScanScreen(ScanMessage.NOT_KUDDE, decoder, {}, {}, {}) }
         val other = saying("This is not a code from the kudde setup line.")
