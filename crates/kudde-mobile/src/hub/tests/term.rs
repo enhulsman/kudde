@@ -913,6 +913,7 @@ async fn releasing_a_pending_observer_closes_its_late_stream_once() {
         term::Role::Sibling,
         Arc::new(Sink(tx)),
         Arc::default(),
+        None,
     );
     let req = core.request().await;
     assert_eq!(req["method"], "terminal.attach");
@@ -1489,7 +1490,7 @@ fn gated_connection_with_rejection(
             epoch,
             serial: next_serial(),
             client,
-            sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+            sizes: tokio::sync::watch::channel(Arc::default()).1,
             git: Default::default(),
         },
     );
@@ -1604,7 +1605,7 @@ fn parking_connection(rig: &Rig, epoch: u64) -> (Core, SendQueue) {
             epoch,
             serial: next_serial(),
             client,
-            sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+            sizes: tokio::sync::watch::channel(Arc::default()).1,
             git: Default::default(),
         },
     );
@@ -1667,6 +1668,7 @@ async fn typing_plain(rig: &Rig, core: &mut Core, channel: u32) -> (crate::Termi
         crate::TerminalView {
             term: Mutex::new(Some(cmds)),
             keys: Mutex::default(),
+            pending: Default::default(),
         },
         screen,
     )
@@ -1754,6 +1756,7 @@ async fn plain_keys_drop_final_enter_on_close_or_switch() {
     let new = crate::TerminalView {
         term: Mutex::new(Some(cmds)),
         keys: Mutex::default(),
+        pending: Default::default(),
     };
     old.type_plain("closed".into(), true);
     new.type_plain("fresh".into(), false);
@@ -1807,6 +1810,7 @@ async fn plain_keys_drop_while_offline_or_between_attaches() {
     let view = crate::TerminalView {
         term: Mutex::new(Some(cmds)),
         keys: Mutex::default(),
+        pending: Default::default(),
     };
     view.type_plain("offline".into(), true);
     let (mut core, mut confirmations) = gated_connection(&rig, 1);

@@ -440,6 +440,7 @@ impl Hub {
 }
 
 impl Hub {
+    #[allow(clippy::too_many_arguments)]
     fn terminal(
         &self,
         machine: String,

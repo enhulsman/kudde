@@ -1031,12 +1031,19 @@ pub(crate) mod test_desk {
         let handled = Arc::new(AtomicU64::new(sizes.borrow().seq));
         let (conns_tx, conns) = watch::channel(Some(Conn {
             epoch: 1,
+            serial: crate::hub::next_serial(),
             client: client.clone(),
             sizes,
+            git: Default::default(),
         }));
         let (cmds, _rx) = mpsc::unbounded_channel();
         let term = Term {
             cmds,
+            live: Arc::new(watch::channel(None).0),
+            plain_slots: Arc::new(Semaphore::new(PLAIN_CAPACITY)),
+            repeat_slot: Arc::new(Semaphore::new(1)),
+            next_drag: 0,
+            drag: None,
             conns,
             paused: Arc::default(),
             bracketed: Arc::default(),
@@ -1079,8 +1086,10 @@ pub(crate) mod test_desk {
             self.epoch += 1;
             self.conns.send_replace(Some(Conn {
                 epoch: self.epoch,
+                serial: crate::hub::next_serial(),
                 client: self.client.clone(),
                 sizes,
+                git: Default::default(),
             }));
         }
 

@@ -298,6 +298,7 @@ mod tests {
         let view = crate::TerminalView {
             term: std::sync::Mutex::new(None),
             keys: std::sync::Mutex::new(KeysRow::default()),
+            pending: Default::default(),
         };
         view.tap(crate::RowKeyTap::Alt);
         for text in ["", "ab", "A", "1", "é", "r\n"] {

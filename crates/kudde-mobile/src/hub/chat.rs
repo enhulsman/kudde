@@ -3486,7 +3486,7 @@ mod tests {
                 epoch: 1,
                 serial: super::super::next_serial(),
                 client,
-                sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+                sizes: tokio::sync::watch::channel(Arc::default()).1,
                 git: Default::default(),
             };
             hub.conns.lock().unwrap().insert(
