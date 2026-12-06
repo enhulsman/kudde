@@ -16,8 +16,11 @@ const val SLOW_AFTER_MS = 5_000L
 
 fun isSlow(startedMs: Long, nowMs: Long): Boolean = nowMs - startedMs >= SLOW_AFTER_MS
 
-/** Step 1 under the fields: a failure wins, then the waiting line, else nothing. */
-fun addressStatus(waitingFor: String?, address: String, slow: Boolean, reach: ReachText?): AddressStatus = when {
+/**
+ * Step 1 under the fields: a failure wins, then the waiting line, else nothing.
+ * [searching]: a scanned code's search runs (task 2.5 stub: shown with task 3.3).
+ */
+fun addressStatus(waitingFor: String?, address: String, slow: Boolean, reach: ReachText?, searching: Boolean = false): AddressStatus = when {
     reach != null -> AddressStatus.Failed(reach)
     waitingFor != null -> AddressStatus.Waiting(address, slow)
     else -> AddressStatus.Idle

@@ -68,7 +68,7 @@ private fun Root(app: KuddeApp) {
     val ports = remember { UniffiPasswordPorts(app.keyManager, ContextCompat.getMainExecutor(context)) }
     val field = remember { TextFieldStateSecret() }
     val secure = { context.getSystemService(KeyguardManager::class.java).isDeviceSecure }
-    val flows = rememberSaveable(saver = MachineFlows.saver(app.hubHost, progress, ports, field, secure)) {
+    val flows = rememberSaveable(saver = MachineFlows.saver(app.hubHost, progress, ports, field, isDeviceSecure = secure)) {
         MachineFlows(app.hubHost, progress, ports, field, secure)
     }
     val isForeground = { app.foreground.isForeground }

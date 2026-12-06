@@ -62,6 +62,7 @@ import dev.kudde.android.ui.components.ErrorText
 import dev.kudde.android.ui.components.OutlineButton
 import dev.kudde.android.ui.components.SubScreenTopBar
 import dev.kudde.android.ui.machines.ReachText
+import dev.kudde.android.ui.pairing.CameraLine
 import dev.kudde.android.ui.theme.KuddeBorder
 import dev.kudde.android.ui.theme.KuddeRadius
 import dev.kudde.android.ui.theme.KuddeSpacing
@@ -237,7 +238,18 @@ sealed interface AddressStatus {
     /** The first result is awaited; [slow] after a few seconds (A9). */
     data class Waiting(val address: String, val slow: Boolean) : AddressStatus
     data class Failed(val reach: ReachText) : AddressStatus
+
+    /** A scanned code's search runs (line 12; line 13 when [slow]): the fields are locked. */
+    data class Searching(val slow: Boolean) : AddressStatus
 }
+
+/** The scan button and what shows under it (line 2, line 8 with "Open settings", or line 26); [enabled] false while searching. */
+@Immutable
+data class ScanUi(val line: CameraLine, val enabled: Boolean = true)
+
+/** What step 1 says above the fields after a search that kept no address; [openSettings] for Network off. */
+@Immutable
+data class PairingNoticeUi(val text: ReachText, val openSettings: Boolean = false)
 
 @Immutable
 data class AddressUi(
@@ -248,6 +260,12 @@ data class AddressUi(
     val nameLocked: Boolean,
     /** The address-derived name shown in the Name field's hint. */
     val derivedName: String?,
+    /** The scan button and its line; null on a phone without a camera. */
+    val scan: ScanUi? = null,
+    /** After a search that kept no address: lines 14, 15 or today's texts, above the fields. */
+    val pairingNotice: PairingNoticeUi? = null,
+    /** Keys from a scanned code are held: line 16 with "Forget the scanned code" under the fields. */
+    val heldKeys: Boolean = false,
 )
 
 data class AddressActions(
@@ -255,6 +273,14 @@ data class AddressActions(
     val onChange: (MachineInput) -> Unit,
     val onContinue: () -> Unit,
     val onTryAgain: () -> Unit,
+    /** "Scan the code from the machine". */
+    val onScan: () -> Unit = {},
+    /** "Open settings" under the refused camera line, and with Network off. */
+    val onOpenSettings: () -> Unit = {},
+    /** "Setup guide" in line 2. */
+    val onGuide: () -> Unit = {},
+    /** "Forget the scanned code". */
+    val onForget: () -> Unit = {},
 )
 
 @Composable
@@ -306,6 +332,8 @@ fun AddressStep(ui: AddressUi, actions: AddressActions, modifier: Modifier = Mod
                 if (status.slow) Paragraph(stringResource(R.string.a_slow))
             }
             is AddressStatus.Failed -> ReachNotice(status.reach)
+            // Task 2.5 stub: line 12 and line 13 come with task 3.3.
+            is AddressStatus.Searching -> Unit
         }
     }
 }
@@ -405,6 +433,10 @@ data class KeyUi(
     val connecting: Boolean = false,
     /** The password way's panel, when that choice is open (task 4.10); null shows the two cards or the manual detail. */
     val password: PasswordUi? = null,
+    /** Listed from a scanned code and held: line 24, and "Connect" in place of "Compare the fingerprint". */
+    val scanned: Boolean = false,
+    /** The host key is confirmed: the note under the command starts with line 30. */
+    val keyConfirmed: Boolean = false,
 )
 
 data class KeyActions(
@@ -421,6 +453,8 @@ data class KeyActions(
     val onClosePassword: () -> Unit = {},
     /** The password panel's "Try again" (after R16 or a reach failure). */
     val onPasswordTryAgain: () -> Unit = {},
+    /** "Connect" for a held machine: releases it. */
+    val onConnect: () -> Unit = {},
 )
 
 @Composable

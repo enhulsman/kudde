@@ -30,6 +30,10 @@ data class SetupCheckpoint(
     val user: String,
     val added: Boolean,
     val reached: Boolean,
+    /** Host key fingerprints of a scanned code, held until a match (qr-pairing design D3). */
+    val heldKeys: List<String> = emptyList(),
+    /** Fingerprints that answered as a mismatch in this visit. */
+    val ruledOut: List<String> = emptyList(),
 )
 
 /** Persistent first-setup progress; app-private preferences, excluded from backup and transfer. */

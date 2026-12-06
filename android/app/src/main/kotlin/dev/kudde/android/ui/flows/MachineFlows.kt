@@ -15,6 +15,12 @@ import dev.kudde.android.ui.hostkey.HostKeyPrompt
 import dev.kudde.android.ui.hostkey.hostKeyChange
 import dev.kudde.android.ui.hostkey.hostKeyPrompt
 import dev.kudde.android.ui.machines.MachinesActions
+import dev.kudde.android.ui.pairing.CameraAccess
+import dev.kudde.android.ui.pairing.CameraLine
+import dev.kudde.android.ui.pairing.PairingNotice
+import dev.kudde.android.ui.pairing.PairingSearch
+import dev.kudde.android.ui.pairing.ScanMessage
+import dev.kudde.android.ui.pairing.ScanPanel
 import dev.kudde.android.ui.setup.KeyChoice
 import dev.kudde.android.ui.setup.MemorySetupProgress
 import dev.kudde.android.ui.setup.PasswordPanel
@@ -79,6 +85,8 @@ class MachineFlows(
     private val ports: PasswordPorts = PasswordPorts.None,
     field: SecretField = StringSecretField(),
     private val isDeviceSecure: () -> Boolean = { true },
+    private val camera: CameraAccess = CameraAccess.None,
+    private val search: PairingSearch = PairingSearch.None,
 ) {
     var screen by mutableStateOf(Screen.Agents)
         private set
@@ -131,6 +139,71 @@ class MachineFlows(
     /** The machine whose Remove confirm is open on the Machines screen. */
     var removing by mutableStateOf<String?>(null)
         private set
+
+    // Scanning the code from the machine (qr-pairing, design D2, D3, D5).
+    // Task 2.5 stubs: every call below does nothing until task 3.3.
+
+    /** Step 1 shows "Scan the code from the machine": the phone has a camera. */
+    val scanOffered: Boolean get() = false
+
+    /** What shows under the scan button. */
+    var cameraLine by mutableStateOf(CameraLine.GUIDE)
+        private set
+
+    /** Kudde's reason before the permission, or the scan screen, over step 1. */
+    var scanPanel by mutableStateOf(ScanPanel.NONE)
+        private set
+
+    /** The scan screen's line for a code it will not use. */
+    var scanMessage by mutableStateOf<ScanMessage?>(null)
+        private set
+
+    /** Fingerprints of the scanned code, held until a match, "Forget the scanned code", Back or a new scan. */
+    var heldKeys by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    /** Fingerprints that answered as a mismatch in this visit. */
+    var ruledOut by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    /** The search after a scan (or after "Continue" with keys held) runs: the fields are locked. */
+    var searching by mutableStateOf(false)
+        private set
+
+    /** What step 1 says above the fields after a search that kept no address. */
+    var pairingNotice by mutableStateOf<PairingNotice?>(null)
+        private set
+
+    /** The field checks after a match whose derived name is taken. */
+    var pairingErrors by mutableStateOf<FormErrors?>(null)
+        private set
+
+    /** "Scan the code from the machine": the scan screen, after the permission when it is not granted. */
+    fun tapScan() {}
+
+    /** The reason screen's "Not now": nothing is asked of the system. */
+    fun cameraReasonNotNow() {}
+
+    /** The reason screen's "Continue": Android's dialog. */
+    fun cameraReasonContinue() {}
+
+    /** Step 1 shows again (back from Settings): a granted camera clears the refused line. */
+    fun onCameraReturn() {}
+
+    /** The camera is allowed but cannot be opened. */
+    fun onCameraFailed() {}
+
+    /** A text the decoder read on the scan screen. */
+    fun onScanned(text: String) {}
+
+    /** The scan screen's "Cancel": step 1 unchanged, the camera off. */
+    fun cancelScan() {}
+
+    /** "Forget the scanned code": the held keys go, the ruled-out keys stay for the visit. */
+    fun forgetScannedCode() {}
+
+    /** Step 2's "Connect" for a held machine: its first attempt starts. */
+    fun connect() {}
 
     /** Why the last hub call failed, shown where it was made. */
     var error by mutableStateOf<String?>(null)
@@ -689,6 +762,9 @@ class MachineFlows(
             progress: SetupProgress = MemorySetupProgress(SetupPhase.COMPLETED),
             ports: PasswordPorts = PasswordPorts.None,
             field: SecretField = StringSecretField(),
+            camera: CameraAccess = CameraAccess.None,
+            search: PairingSearch = PairingSearch.None,
+            // Last, so callers can still pass it as a trailing lambda.
             isDeviceSecure: () -> Boolean = { true },
         ): Saver<MachineFlows, Any> = listSaver(
             save = {
@@ -700,7 +776,7 @@ class MachineFlows(
                 )
             },
             restore = { saved ->
-                MachineFlows(hubHost, progress, ports, field, isDeviceSecure).apply {
+                MachineFlows(hubHost, progress, ports, field, isDeviceSecure, camera, search).apply {
                     screen = Screen.valueOf(saved[0] as String)
                     machine = saved[1] as String?
                     waitingFor = saved[2] as String?
