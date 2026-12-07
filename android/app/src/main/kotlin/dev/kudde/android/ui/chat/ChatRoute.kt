@@ -141,6 +141,8 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                     val p = visit.lock.withLock { withContext(Dispatchers.IO) { if (showing) chat.poll(event) else chat.watch(event) } }
                     val now = SystemClock.uptimeMillis()
                     val before = state.poll
+                    // Before anything below can suspend (the take-back lock, enterAgain): the rows are drawn from it.
+                    state.poll = p
                     if (showing) {
                         val session = terminal()
                         // A poll that crossed a detach cannot decide a wait for the next attachment.
@@ -180,7 +182,6 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                         state.live.saw(p.rows, now, live = false)
                     }
                     state.turnEnd = nextTurnEnd(state.turnEnd, before?.status, before?.rows.orEmpty(), p.status, p.rows, now)
-                    state.poll = p
                     if (showing) state.card.follow(p.question)
                     switch.onPoll(p)
                     if (switch.chat != showing) break
