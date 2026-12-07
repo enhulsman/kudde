@@ -187,3 +187,25 @@ fn a_title_change_renames_the_row() {
     );
     assert_eq!(t.rows()[0].name, "Fix login redirect");
 }
+
+// ---- A child terminal is named like every other terminal ----
+
+fn children(t: &Tracker) -> Vec<(String, String)> {
+    t.child_terminals()
+        .map(|(machine, c)| (machine.to_owned(), c.name))
+        .collect()
+}
+
+#[test]
+fn a_child_terminal_is_named_after_its_pane_title_when_it_has_one() {
+    let mut t = Tracker::default();
+    t.observe(WSL, &[], 0);
+    t.observe(WSL, &[with(agent("t2"), "parent", json!("t1"))], 1);
+    t.set_pane_titles(
+        WSL,
+        [("t2".to_owned(), "reviewer".to_owned())]
+            .into_iter()
+            .collect(),
+    );
+    assert_eq!(children(&t), [(WSL.to_owned(), "reviewer".to_owned())]);
+}

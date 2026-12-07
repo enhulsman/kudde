@@ -384,7 +384,7 @@ impl Tracker {
     }
 
     pub fn child_terminals(&self) -> impl Iterator<Item = (&str, ChildTerminal)> + '_ {
-        self.machines.iter().flat_map(|(machine, m)| {
+        self.machines.iter().flat_map(move |(machine, m)| {
             m.terminals.iter().filter_map(move |t| {
                 if t["state"] != "live" {
                     return None;
@@ -398,7 +398,7 @@ impl Tracker {
                     ChildTerminal {
                         address: address.to_owned(),
                         parent: parent.to_owned(),
-                        name: name_of(t, address, None),
+                        name: name_of(t, address, self.pane_title(machine, address)),
                         working: t.pointer("/status/state").and_then(Value::as_str)
                             == Some("working"),
                     },
