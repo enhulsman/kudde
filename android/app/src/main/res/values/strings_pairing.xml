@@ -16,7 +16,7 @@
     <!-- L3, L4: the scan screen -->
     <string name="scan_title">Scan the code</string>
     <string name="scan_point">Point the camera at the code in the terminal.</string>
-    <!-- L32 (not yet approved): the camera preview, spoken by TalkBack only -->
+    <!-- L32 (approved 6 December): the camera preview, spoken by TalkBack only -->
     <string name="scan_camera_view">Camera view</string>
     <!-- L6, L7: before the camera permission -->
     <string name="scan_reason">kudde uses the camera only to read the code.</string>
@@ -41,7 +41,7 @@
     <!-- L24, L25: step 2 for a held machine -->
     <string name="scan_key_from_code">The host key came from the scanned code.</string>
     <string name="scan_connect">Connect</string>
-    <!-- L33 (not yet approved): a typed address that failed for an unnamed reason; today's setup_reach_other without its reason -->
+    <!-- L33 (approved 6 December): a typed address that failed for an unnamed reason; today's setup_reach_other without its reason -->
     <string name="setup_reach_other_bare">Could not connect to %1$s</string>
     <!-- L30 and the rest of today's m_note_what: the note under the command for a confirmed key -->
     <string name="m_note_what_confirmed">It adds this phone\'s key. With this key, SSH runs only herdr-core: no terminal session, no forwarding. herdr-core can still run commands as that user, so treat the key like a shell login.</string>
