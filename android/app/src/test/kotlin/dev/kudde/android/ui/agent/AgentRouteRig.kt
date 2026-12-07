@@ -346,7 +346,9 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     )
     private val signal = io.signal()
     override fun held(): ChatPoll = current
-    override fun poll(event: Boolean): ChatPoll = io.call { current }
+    /** Called as each poll starts, on the poll's own thread: the chat state it sees is what the last read left. */
+    @Volatile var onPoll: (ChatPoll) -> Unit = {}
+    override fun poll(event: Boolean): ChatPoll = io.call { current.also { onPoll(it) } }
     override fun watch(event: Boolean): ChatPoll = io.call { current }
     override fun older(): ChatPoll = io.call { current }
     @Volatile var autoPoll = true

@@ -181,30 +181,8 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                     }
                     state.turnEnd = nextTurnEnd(state.turnEnd, before?.status, before?.rows.orEmpty(), p.status, p.rows, now)
                     state.poll = p
-                    var enterAgain = false
-                    if (showing) {
-                        val session = terminal()
-                        // A poll that crossed a detach cannot decide a wait for the next attachment.
-                        val status = if (session.attachmentId === attachment) p.status else ""
-                        val live = session.liveAttachment?.takeIf { status.isNotEmpty() }
-                        val grid = session.grid
-                        val lines by lazy { (0 until grid.rows).map(grid::rowText) }
-                        state.pending = followPending(state.pending, p.rows, status, now, queuedBy(p) {
-                            if (live == null) emptyList() else lines
-                        })
-                        if (live != null && state.pending.isNotEmpty()) {
-                            if (state.pending.any { it.waitOpen }) {
-                                state.sawScreen(p.agent, lines, now, live) { grid.waitRows(lines) }
-                            }
-                            enterAgain = state.enterAgain(p.agent, lines, now, canSend = p.canSend && !p.exited) != null
-                        }
-                    }
-                    // Rows first seen now arrived live; the first read and rows read back are history.
-                    state.live.saw(p.rows, now, live = showing && before != null)
-                    state.turnEnd = nextTurnEnd(state.turnEnd, before?.status, before?.rows.orEmpty(), p.status, p.rows, now)
                     if (showing) state.card.follow(p.question)
                     switch.onPoll(p)
-                    if (enterAgain) withContext(Dispatchers.IO) { chat.enterAgain() }
                     if (switch.chat != showing) break
                     // An answer on its way or just arrived: the next step shows soon.
                     val wait = when {
