@@ -143,6 +143,8 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                     val before = state.poll
                     // Before anything below can suspend (the take-back lock, enterAgain): the rows are drawn from it.
                     state.poll = p
+                    // The screen to press Enter again against, once the rest of this poll is followed.
+                    var againLines: List<String>? = null
                     if (showing) {
                         val session = terminal()
                         // A poll that crossed a detach cannot decide a wait for the next attachment.
@@ -157,12 +159,7 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                             if (state.pending.any { it.waitOpen }) {
                                 state.sawScreen(p.agent, lines, now, attached) { grid.waitRows(lines) }
                             }
-                            // Under the lock a take-back holds: decided and pressed never in the middle of one.
-                            visit.lock.withLock {
-                                if (state.enterAgain(p.agent, lines, now, canSend = p.canSend && !p.exited) != null) {
-                                    withContext(Dispatchers.IO) { chat.enterAgain() }
-                                }
-                            }
+                            againLines = lines
                         }
                         val replaced = p.generation != before?.generation
                         val live = !replaced && p.generation != null && !visit.awaitingForegroundPoll
@@ -184,6 +181,16 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                     state.turnEnd = nextTurnEnd(state.turnEnd, before?.status, before?.rows.orEmpty(), p.status, p.rows, now)
                     if (showing) state.card.follow(p.question)
                     switch.onPoll(p)
+                    // Last, because it can suspend (a take-back holds the lock): the card, the live rows
+                    // and the turn end above must not wait on it. Under the lock, decided and pressed
+                    // never in the middle of a take-back.
+                    againLines?.let { lines ->
+                        visit.lock.withLock {
+                            if (state.enterAgain(p.agent, lines, now, canSend = p.canSend && !p.exited) != null) {
+                                withContext(Dispatchers.IO) { chat.enterAgain() }
+                            }
+                        }
+                    }
                     if (switch.chat != showing) break
                     // An answer on its way or just arrived: the next step shows soon.
                     val wait = when {
