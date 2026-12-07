@@ -68,7 +68,8 @@ not scan.
 | 30 | Step 2, "Add it yourself" for a machine whose key is confirmed, first sentence of the note under the command (new; today's "It adds this phone's key, then prints the machine's host key." stays for an unconfirmed key, and the rest of the note is today's) | It adds this phone's key. |
 
 Line 2 is retired (owner's pick, 6 December): step 1 shows the pairing
-line itself with Copy and Share (draft lines 34 to 37). Lines 8
+line itself with Copy and Share (lines 34 to 37, approved 7 December, with
+the line hidden while the camera is refused or cannot open). Lines 8
 and 26 replace that block under the button. Lines 14 and 15 show
 above the fields; with Network off or a refused port, today's texts for
 those show there instead. A held machine's card reuses today's "Its setup
