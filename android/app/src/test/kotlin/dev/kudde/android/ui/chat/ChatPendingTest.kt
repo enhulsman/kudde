@@ -76,6 +76,21 @@ class ChatPendingTest {
     }
 
     @Test
+    fun slashTwinsAcrossADetachKeepTheFloor() {
+        val before = listOf(said("0:0", "Hi"))
+        val a = send("/usage", before, id = 1).dismissWait()
+        val b = send("/usage", before, id = 2)
+        val rows = before + user("50:0", "/usage")
+        // A poll with no status (a detach): a takes the row, b's open wait skips it.
+        var left = follow(listOf(a, b), rows, status = "")
+        assertEquals(listOf(2L), left.map { it.id })
+        // The next poll has a status: b must not match a's row.
+        left = follow(left, rows, status = "idle")
+        assertEquals("the second stays", listOf(2L), left.map { it.id })
+        assertEquals(0, follow(left, rows + user("90:0", "/usage"), status = "idle").size)
+    }
+
+    @Test
     fun aTwinStaysUntilItsOwnRowAcrossPolls() {
         val before = listOf(said("0:0", "Hi"))
         val rows = before + user("50:0", "again")
@@ -140,6 +155,31 @@ class ChatPendingTest {
         val before = listOf(said("0:0", "Done."))
         val p = send("!echo hi", before)
         assertEquals(0, follow(listOf(p), before + user("30:0", "!echo hi") + shell("30:1", "echo hi")).size)
+    }
+
+    @Test
+    fun twinBangCommandsDoNotBothGoOnTheFirstShellCall() {
+        val before = listOf(said("0:0", "Hi"))
+        val a = send("!git status", before, id = 1)
+        val b = send("!git status", before, id = 2)
+        // The first one's user row and its one Shell call arrive; the second is still queued.
+        val rows = before + user("50:0", "!git status") + shell("60:0", "git status")
+        var left = follow(listOf(a, b), rows)
+        assertEquals("the second stays", listOf(2L), left.map { it.id })
+        left = follow(left, rows)
+        assertEquals(listOf(2L), left.map { it.id })
+        val both = rows + user("90:0", "!git status") + shell("100:0", "git status")
+        assertEquals(0, follow(left, both).size)
+    }
+
+    @Test
+    fun aCreditedCallOfOneCommandDoesNotHoldBackAnother() {
+        val before = listOf(said("0:0", "Hi"))
+        val a = send("!ls", before, id = 1)
+        val b = send("!pwd", before, id = 2)
+        // The first one's row and call arrive, and the second one's call without a row of its own.
+        val rows = before + user("50:0", "!ls") + shell("60:0", "ls") + shell("70:0", "pwd")
+        assertEquals(0, follow(listOf(a, b), rows).size)
     }
 
     @Test
