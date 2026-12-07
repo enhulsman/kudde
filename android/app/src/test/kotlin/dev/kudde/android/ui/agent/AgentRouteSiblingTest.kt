@@ -16,6 +16,9 @@ import dev.kudde.android.ui.terminal.FCell
 import dev.kudde.android.ui.terminal.GridSize
 import dev.kudde.android.ui.terminal.cellsOf
 import dev.kudde.android.ui.terminal.frameOf
+import dev.kudde.android.ui.terminal.terminalTheme
+import dev.kudde.android.ui.theme.ThemeName
+import dev.kudde.android.ui.theme.kuddeColors
 import java.lang.reflect.Proxy
 import org.junit.Assert.*
 import org.junit.Test
@@ -179,11 +182,35 @@ class AgentRouteSiblingTest {
                 override fun onState(state: TermState) {}
                 override fun onInterrupt(report: String) {}
             }
-            assertNull(HubPorts(it.rig.app).watchTerminal(next, listener))
+            assertNull(HubPorts(it.rig.app).watchTerminal(next, listener, null))
             assertEquals(listOf("watchTerminal [workstation, t2]"), calls)
         } finally {
             hub.set(hubHost, original)
         }
+    }
+
+    // Sibling watches open with the app's theme from the start, so a swipe preview never
+    // paints the engine's default palette before the shown attach replaces it.
+    @Test fun siblingWatchesOpenWithTheAppsTheme() = AgentRouteScenario().use {
+        it.show()
+        val graphite = kuddeColors(ThemeName.Graphite).terminalTheme()
+        val watches = it.rig.ports.watches
+        assertEquals(2, watches.size)
+        assertEquals(listOf(graphite, graphite), watches.map { w -> w.theme })
+        assertEquals(graphite, it.opened.theme)
+    }
+
+    @Test fun aThemeChangeReopensTheSiblingWatchesInTheNewTheme() = AgentRouteScenario().use {
+        it.show()
+        val paper = kuddeColors(ThemeName.Paper).terminalTheme()
+        val old = it.rig.ports.watches.toList()
+        it.dark = false
+        it.rig.frames(2)
+        it.draw()
+        assertTrue("the old watches were released", old.all { w -> w.detaches == 1 })
+        val fresh = it.rig.ports.watches.drop(old.size)
+        assertEquals(setOf(next, shell), fresh.map { w -> w.key }.toSet())
+        assertEquals(listOf(paper, paper), fresh.map { w -> w.theme })
     }
 
     @Test fun theNewestWatchRowsAppearBeforeTakeoverAndYieldToTheShownFrame() = AgentRouteScenario().use {

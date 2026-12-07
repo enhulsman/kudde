@@ -9,9 +9,10 @@ import uniffi.kudde_mobile.HubSnapshot
 import uniffi.kudde_mobile.TermPhase
 import uniffi.kudde_mobile.TermState
 import uniffi.kudde_mobile.TerminalListener
+import uniffi.kudde_mobile.TerminalTheme
 
 /** Main-thread owner of the watches for the tab of the committed host. */
-internal class SiblingPanes(private val ports: AgentPorts) {
+internal class SiblingPanes(private val ports: AgentPorts, private val theme: () -> TerminalTheme? = { null }) {
     private data class Tab(val machine: String, val spaceId: String, val tabId: String)
 
     private val entries = mutableMapOf<AgentKey, Watch>()
@@ -20,6 +21,7 @@ internal class SiblingPanes(private val ports: AgentPorts) {
     private var started = false
     private var lastSnapshot: HubSnapshot? = null
     private var lastHub: HubInterface? = null
+    private var watchedTheme: TerminalTheme? = null
 
     fun start(key: AgentKey?, snapshot: HubSnapshot, hub: HubInterface?) {
         started = true
@@ -30,6 +32,7 @@ internal class SiblingPanes(private val ports: AgentPorts) {
         started = false
         lastSnapshot = null
         lastHub = null
+        watchedTheme = null
         clear()
     }
 
@@ -43,10 +46,13 @@ internal class SiblingPanes(private val ports: AgentPorts) {
     /** A snapshot can change membership before the next Compose frame. */
     fun refresh(key: AgentKey?, snapshot: HubSnapshot, hub: HubInterface?) {
         if (!started || key != shown) return
-        if (lastSnapshot === snapshot && lastHub === hub) return
-        if (lastHub !== hub) clear()
+        val appTheme = theme()
+        if (lastSnapshot === snapshot && lastHub === hub && watchedTheme == appTheme) return
+        // A watch keeps the palette it opened with, so a theme change reopens them all.
+        if (lastHub !== hub || watchedTheme != appTheme) clear()
         lastSnapshot = snapshot
         lastHub = hub
+        watchedTheme = appTheme
 
         val stops = key?.let { DeskOrder.stops(snapshot, it) }.orEmpty()
         val currentTab = stops.firstOrNull { it.key == key }?.tab()
@@ -60,7 +66,7 @@ internal class SiblingPanes(private val ports: AgentPorts) {
         (entries.keys - wanted).forEach(::retire)
         for (sibling in wanted - entries.keys) {
             val watch = Watch()
-            val handle = ports.watchTerminal(sibling, watch)
+            val handle = ports.watchTerminal(sibling, watch, appTheme)
             if (handle == null) {
                 watch.release()
                 continue

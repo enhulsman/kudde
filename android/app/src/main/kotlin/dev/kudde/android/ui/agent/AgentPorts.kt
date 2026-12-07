@@ -28,8 +28,8 @@ interface AgentPorts {
      * check to the owner. The hub opens it as an observer (watchTerminal), so a desk resize
      * marks only siblings Attaching.
      */
-    fun watchTerminal(key: AgentKey, listener: TerminalListener): SiblingHandle? =
-        openTerminal(key, 1u, 1u, false, listener, null)?.releaseOnly()
+    fun watchTerminal(key: AgentKey, listener: TerminalListener, theme: TerminalTheme?): SiblingHandle? =
+        openTerminal(key, 1u, 1u, false, listener, theme)?.releaseOnly()
 
     fun openChat(key: AgentKey): ChatInterface?
     fun openChanges(key: AgentKey): ChangesInterface?
@@ -68,8 +68,8 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
     override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface? =
         app.hubHost.hub?.openTerminal(key.machine, key.address, cols, rows, lead, listener, theme)
 
-    override fun watchTerminal(key: AgentKey, listener: TerminalListener): SiblingHandle? =
-        app.hubHost.hub?.watchTerminal(key.machine, key.address, listener)?.releaseOnly()
+    override fun watchTerminal(key: AgentKey, listener: TerminalListener, theme: TerminalTheme?): SiblingHandle? =
+        app.hubHost.hub?.watchTerminal(key.machine, key.address, listener, theme)?.releaseOnly()
 
     override fun openChat(key: AgentKey): ChatInterface? =
         app.hubHost.hub?.openChat(key.machine, key.address)

@@ -428,14 +428,21 @@ impl Hub {
     /// Watches a sibling pane of the open tab: an observer attach at the
     /// desk's grid that never takes over (live-sibling-panes). Unlike the
     /// shown pane, it reports `Attaching` while a desk resize reattaches it,
-    /// so its old grid no longer seeds a swipe.
+    /// so its old grid no longer seeds a swipe. With a `theme` the engine paints
+    /// the app's colours from the first frame, so a swipe preview never shows the
+    /// default palette.
+    #[uniffi::method(default(theme = None))]
     pub fn watch_terminal(
         &self,
         machine: String,
         address: String,
         listener: Arc<dyn TerminalListener>,
-    ) -> Arc<TerminalView> {
-        self.terminal(machine, address, (1, 1), false, true, listener, None)
+        theme: Option<TerminalTheme>,
+    ) -> Result<Arc<TerminalView>, VtError> {
+        if let Some(theme) = &theme {
+            theme.validate()?;
+        }
+        Ok(self.terminal(machine, address, (1, 1), false, true, listener, theme))
     }
 }
 

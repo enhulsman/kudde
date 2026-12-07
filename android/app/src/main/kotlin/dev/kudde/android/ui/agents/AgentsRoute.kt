@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.Lifecycle
@@ -28,6 +29,8 @@ import dev.kudde.android.KuddeApp
 import dev.kudde.android.ui.components.rememberWallClock
 import dev.kudde.android.ui.flows.MachineFlows
 import dev.kudde.android.ui.spaces.SpacesScreen
+import dev.kudde.android.ui.terminal.terminalTheme
+import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.spaces.TabOverviewRoute
 import dev.kudde.android.ui.spaces.spacesTexts
 import dev.kudde.android.ui.spaces.spacesUi
@@ -52,7 +55,9 @@ import java.util.Locale
 fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: AgentPorts = remember(app) { HubPorts(app) }) {
     val snapshot by app.hubHost.snapshot.collectAsState()
     val startError by app.hubHost.startError.collectAsState()
-    val watches = remember(home, ports) { SiblingPanes(ports) }
+    val terminalTheme = KuddeTheme.colors.terminalTheme()
+    val currentTheme by rememberUpdatedState(terminalTheme)
+    val watches = remember(home, ports) { SiblingPanes(ports) { currentTheme } }
     DisposableEffect(app, home, watches) {
         val listener: (HubSnapshot) -> Unit = { watches.refresh(home.openKey, it, app.hubHost.hub) }
         app.hubHost.addSnapshotListener(listener)
