@@ -28,6 +28,7 @@ import dev.kudde.android.ui.components.rememberScreenReaderOn
 import dev.kudde.android.ui.components.rememberStarted
 import dev.kudde.android.ui.components.rememberUptimeTicker
 import dev.kudde.android.ui.terminal.TerminalActions
+import dev.kudde.android.ui.terminal.TerminalGrid
 import dev.kudde.android.ui.terminal.TerminalHeader
 import dev.kudde.android.ui.terminal.TerminalSession
 import dev.kudde.android.ui.terminal.TitleMap
@@ -143,8 +144,9 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                     val before = state.poll
                     // Before anything below can suspend (the take-back lock, enterAgain): the rows are drawn from it.
                     state.poll = p
-                    // The screen to press Enter again against, once the rest of this poll is followed.
-                    var againLines: List<String>? = null
+                    // The grid to press Enter again against, once the rest of this poll is followed; its
+                    // screen is read only under the lock (a take-back changes the desk box meanwhile).
+                    var againGrid: TerminalGrid? = null
                     if (showing) {
                         val session = terminal()
                         // A poll that crossed a detach cannot decide a wait for the next attachment.
@@ -159,7 +161,7 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                             if (state.pending.any { it.waitOpen }) {
                                 state.sawScreen(p.agent, lines, now, attached) { grid.waitRows(lines) }
                             }
-                            againLines = lines
+                            againGrid = grid
                         }
                         val replaced = p.generation != before?.generation
                         val live = !replaced && p.generation != null && !visit.awaitingForegroundPoll
@@ -184,8 +186,9 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                     // Last, because it can suspend (a take-back holds the lock): the card, the live rows
                     // and the turn end above must not wait on it. Under the lock, decided and pressed
                     // never in the middle of a take-back.
-                    againLines?.let { lines ->
+                    againGrid?.let { grid ->
                         visit.lock.withLock {
+                            val lines = (0 until grid.rows).map(grid::rowText)
                             if (state.enterAgain(p.agent, lines, now, canSend = p.canSend && !p.exited) != null) {
                                 withContext(Dispatchers.IO) { chat.enterAgain() }
                             }
