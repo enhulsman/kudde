@@ -24,7 +24,10 @@ import dev.kudde.android.testing.unmergedSemanticsNodes
 import dev.kudde.android.ui.agent.AgentRouteRig
 import dev.kudde.android.ui.flows.MachineFlows
 import dev.kudde.android.ui.terminal.TerminalInputView
+import dev.kudde.android.ui.terminal.terminalTheme
 import dev.kudde.android.ui.theme.KuddeTheme
+import dev.kudde.android.ui.theme.ThemeName
+import dev.kudde.android.ui.theme.kuddeColors
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +56,7 @@ class SubAgentPeekTest {
     private var controller: ActivityController<ComponentActivity>? = null
     private val activity get() = controller!!.get()
     private var wasSpaces = false
+    private val dark = androidx.compose.runtime.mutableStateOf(true)
     private var inputMode: androidx.compose.ui.input.InputModeManager? = null
 
     @Before
@@ -120,6 +124,28 @@ class SubAgentPeekTest {
         assertNotNull(nodeSaying("Sub-agents"))
         assertNull(nodeSaying("Terminal"))
         assertTrue("observer detached", "detach" in opened.view.calls)
+    }
+
+    // Review 2026-12-07 M2: the observer engine takes the app's palette from its first
+    // frame, not libghostty's default; a light or dark flip re-opens it in the new one.
+    @Test
+    fun thePeekOpensItsObserverWithTheAppsTheme() {
+        showParent()
+        openPeek()
+        assertEquals(kuddeColors(ThemeName.Graphite).terminalTheme(), rig.ports.opens.single().initialTheme)
+    }
+
+    @Test
+    fun aThemeChangeReopensThePeekInTheNewTheme() {
+        showParent()
+        openPeek()
+        val first = rig.ports.opens.single()
+        dark.value = false
+        rig.frames()
+        assertTrue("the old observer detached", "detach" in first.view.calls)
+        assertEquals(2, rig.ports.opens.size)
+        assertEquals(kuddeColors(ThemeName.Paper).terminalTheme(), rig.ports.opens.last().initialTheme)
+        assertNotNull(nodeSaying("Terminal"))
     }
 
     @Test
@@ -540,7 +566,7 @@ class SubAgentPeekTest {
         }
         val flows = MachineFlows(rig.app.hubHost)
         activity.setContent {
-            KuddeTheme(dark = true) {
+            KuddeTheme(dark = dark.value) {
                 inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
                 AgentsRoute(rig.app, flows, rig.home, rig.ports)
             }

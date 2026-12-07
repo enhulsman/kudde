@@ -74,7 +74,7 @@ internal fun BoxScope.SubAgentPeek(
 ) {
     val main = LocalContext.current.mainExecutor
     val theme = KuddeTheme.colors.terminalTheme()
-    var session by remember(child.key, main) { mutableStateOf(TerminalSession(child.key, main, theme)) }
+    var session by remember(child.key, main, theme) { mutableStateOf(TerminalSession(child.key, main, theme)) }
     // Only a fresh list without the child ends the peek. A stream close
     // (observer.ended) is not that: the child may run on, and a start retries.
     // A confirmed end holds for the peek's lifetime (review 147): a later
@@ -83,13 +83,13 @@ internal fun BoxScope.SubAgentPeek(
     val ended = gone || childLive == false
     SideEffect { if (ended) gone = true }
     val presentOnStart by rememberUpdatedState(!ended)
-    LifecycleStartEffect(child.key, main, ports) {
+    LifecycleStartEffect(child.key, main, ports, theme) {
         if (presentOnStart) {
             val lastFrame = session.grid.toFullFrameOrNull()
             session = TerminalSession(child.key, main, theme).also { observer ->
                 lastFrame?.let(observer::showCached)
                 // Observe attaches use the desktop grid. The phone size is never sent.
-                ports.openTerminal(child.key, 80u, 24u, lead = false, observer.listener, null)?.let(observer::attach)
+                ports.openTerminal(child.key, 80u, 24u, lead = false, observer.listener, theme)?.let(observer::attach)
             }
         }
         val observer = session
