@@ -1431,3 +1431,56 @@ fn usage_sensor_code_holds_no_network_or_core_call() {
         assert!(!source.contains(call), "usage.rs mentions {call}");
     }
 }
+
+#[cfg(feature = "usage-test-faults")]
+#[test]
+fn usage_a_settings_file_rewritten_in_place_during_the_last_read_retries() {
+    // An editor that writes the file in place, after the last read took its
+    // bytes, leaves the same file and the bytes read equal to the first read:
+    // only its size and times show the edit, which the rename would lose.
+    let d = Desk::new();
+    let settings = d.settings();
+    for verb in ["on", "off"] {
+        fs::write(&settings, r#"{"statusLine":null,"other":0}"#).unwrap();
+        if verb == "off" {
+            d.on();
+        }
+        let edited = fs::read_to_string(&settings)
+            .unwrap()
+            .replace("\"other\":0", "\"other\":10");
+        let out = d
+            .cli(verb)
+            .env("KUDDE_TEST_USAGE_REWRITE_IN_READ", &edited)
+            .output()
+            .unwrap();
+        if verb == "on" {
+            desk_message(out, 0, &on_message(&settings));
+            assert_eq!(read(&settings)["other"], 10);
+            d.off();
+        } else {
+            desk_message(out, 0, &off_message(&settings));
+            assert_eq!(read(&settings)["other"], 10);
+            assert_eq!(read(&settings)["statusLine"], Value::Null);
+        }
+    }
+}
+
+#[test]
+fn usage_a_held_readings_lock_does_not_hold_up_the_draw() {
+    // Whoever holds the readings folder's lock, the draw ends with the
+    // original's output and status; it skips that reading instead of waiting.
+    let d = Desk::new();
+    let installed = d.install(Some(original("printf drawn; exit 3")));
+    let held = fs::File::open(d.readings()).unwrap();
+    held.lock().unwrap();
+    let started = std::time::Instant::now();
+    streams(d.draw(&installed, PAYLOAD), 3, b"drawn", b"");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the draw waited for the lock"
+    );
+    assert!(!d.readings().join(SESSION).exists());
+    drop(held);
+    streams(d.draw(&installed, PAYLOAD), 3, b"drawn", b"");
+    assert!(d.readings().join(SESSION).exists());
+}
