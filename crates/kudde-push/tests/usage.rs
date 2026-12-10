@@ -1410,3 +1410,24 @@ fn usage_off_changes_nothing_when_the_readings_folder_cannot_be_looked_up() {
     assert!(d.readings().exists());
     d.off();
 }
+
+#[test]
+fn usage_sensor_code_holds_no_network_or_core_call() {
+    // Task 3.1: besides the unshare run above, which some hosts skip, the
+    // sensor's module may not reach for a socket, an HTTP client or the core.
+    let source = include_str!("../src/usage.rs");
+    for call in [
+        "std::net",
+        "TcpStream",
+        "UdpSocket",
+        "UnixStream",
+        "UnixDatagram",
+        "tokio",
+        "ureq",
+        "herdr_proto",
+        "kudde_push::",
+        "crate::",
+    ] {
+        assert!(!source.contains(call), "usage.rs mentions {call}");
+    }
+}
