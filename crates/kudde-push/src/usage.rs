@@ -474,13 +474,33 @@ impl Settings {
                 fs::write(&swap, text.as_encoded_bytes())?;
                 fs::rename(&swap, &self.target)?;
             }
+            static IN_PLACE: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if let Some(text) = env::var_os("KUDDE_TEST_USAGE_REWRITE_IN_READ")
+                && !IN_PLACE.swap(true, Ordering::Relaxed)
+            {
+                fs::write(&self.target, text.as_encoded_bytes())?;
+            }
         }
         // A file renamed into place while it was read is another file: the
-        // bytes read are the old one's (review 156).
+        // bytes read are the old one's (review 156). One written in place
+        // after its bytes were read is the same file with the old bytes read:
+        // only its size and times tell.
         let now = fs::metadata(&self.target)?;
+        let stamp = |m: &fs::Metadata| {
+            (
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        };
         Ok(opened.permissions().mode() == self.mode
             && text == self.text.as_bytes()
-            && (now.dev(), now.ino()) == (opened.dev(), opened.ino()))
+            && stamp(&now) == stamp(&opened))
     }
 }
 
@@ -862,7 +882,9 @@ fn save_reading(input: &[u8], original: &Path) -> Option<()> {
         return None;
     }
     let directory = File::open(&dir).ok()?;
-    directory.lock().ok()?;
+    // Never wait for it: a draw that finds it held skips this reading, so
+    // the status line shows as fast as without the sensor.
+    directory.try_lock().ok()?;
     // Under the lock off takes to remove it: the kept file still there means
     // off has not finished, so this save is not after it.
     Backup::load(original)?;
