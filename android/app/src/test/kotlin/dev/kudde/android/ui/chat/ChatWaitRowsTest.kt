@@ -129,7 +129,7 @@ class ChatWaitRowsTest {
     private fun poll(agent: String = "claude") = ChatPoll(
         found = ChatFound.FOUND, answered = true, agent = agent, title = "Model switch", version = "2.1.330", status = "idle",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false, rows = rows,
-        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "",
+        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "",
     )
 
     private var controller: ActivityController<ComponentActivity>? = null

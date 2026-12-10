@@ -176,7 +176,7 @@ class ChatSentFilesTest {
     private fun poll(vararg rows: ChatRow) = ChatPoll(
         found = ChatFound.FOUND, answered = true, agent = "claude", title = "Upload retry", version = "2.1.331", status = "idle",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false, rows = rows.toList(),
-        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "",
+        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "",
     )
 
     private fun show(vararg rows: ChatRow, files: SentFiles = sent, state: ChatState = ChatState(), images: ChatImageSource = source): ChatState {

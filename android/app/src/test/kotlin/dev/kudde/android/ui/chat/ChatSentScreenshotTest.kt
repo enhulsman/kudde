@@ -61,7 +61,7 @@ class ChatSentScreenshotTest {
     private fun poll(rows: List<ChatRow>) = ChatPoll(
         found = ChatFound.FOUND, answered = true, agent = "claude", title = "Upload retry", version = "2.1.331", status = "idle",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false, rows = rows,
-        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "",
+        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "",
     )
 
     private fun capture(scene: String, rows: List<ChatRow>, state: () -> ChatState = { ChatState() }) {

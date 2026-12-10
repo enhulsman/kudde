@@ -124,7 +124,7 @@ class ReadOnceTest {
             found = ChatFound.FOUND, answered = true, agent = "claude", title = "Upload retry fix", version = "2.1.325", status = "idle",
             health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false,
             rows = listOf(ChatRow("10:0", "said", "Done.", "", emptyList(), emptyList())),
-            gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "",
+            gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "",
         )
         val images = object : ChatImageSource {
             override fun cached(key: String) = null

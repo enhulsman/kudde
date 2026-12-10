@@ -127,7 +127,7 @@ class RenameScreenTest {
         val poll = ChatPoll(
             found = ChatFound.FOUND, answered = true, agent = "claude", title = "", version = "", status = "idle",
             health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false, rows = emptyList(),
-            gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "",
+            gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "",
         )
         val images = object : ChatImageSource {
             override fun cached(key: String): ImageBitmap? = null

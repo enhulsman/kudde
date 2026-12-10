@@ -120,6 +120,42 @@ mv ~/.local/state/herdr-push ~/.local/state/kudde-push
 If your config sets `token_file` to a path under `herdr-push`, change it. Then
 follow steps 1, 2 and 5 above, and turn alerts on in kudde (step 7).
 
+## Usage in the chat
+
+The ring in the chat's title bar shows how much of the agent's context is
+used; its sheet also shows the 5-hour and weekly windows. Codex writes these
+numbers into its own log, so it needs nothing more. Claude Code hands them only
+to its status line, so for Claude Code kudde-push can run inside that status
+line and keep a copy. This is off until you turn it on, on each machine:
+
+```
+kudde-push usage on
+```
+
+This changes `statusLine` in Claude Code's user settings: `~/.claude/settings.json`,
+or `settings.json` in `CLAUDE_CONFIG_DIR` when that is set where you run the
+command. Run it once for each settings file you use. Your earlier status line
+is kept in `~/.config/kudde-push/usage/` and still runs: Claude Code shows the
+same status line as before.
+
+For each session kudde-push keeps one small file in
+`~/.local/state/kudde-push/usage/claude/` (readable by you only): the context
+window size, how much of each limit window is used and when it resets, and the
+time it was written. Nothing else from Claude Code is kept, files older than
+seven days are removed, and nothing leaves the machine: the phone reads the
+file through herdr-core, over the connection it already has.
+
+```
+kudde-push usage status   # on or off, and for which settings file
+kudde-push usage off      # your earlier status line back, the files removed
+```
+
+A project whose own settings set a `statusLine` replaces yours in that
+project, so kudde-push does not run there and its sessions show tokens only.
+
+Before you remove kudde-push, run `kudde-push usage off`; otherwise Claude
+Code's status line calls a program that is no longer there.
+
 ## Checking it
 
 ```

@@ -53,6 +53,13 @@ enum Fail {
     NetworkOff,
 }
 
+/// A Claude Code chat's read of the usage sensor (usage-gauge design D1), on
+/// its opening and once a minute. [`Core::request`] answers it as a desk
+/// without the sensor and skips it: its own tests are in `usage_tests`.
+fn is_usage_read(req: &Value) -> bool {
+    req["method"] == "machine.exec" && req["params"]["argv"][2] == super::chat::CLAUDE_USAGE_SCRIPT
+}
+
 /// The far end of one connection: the test plays herdr-core on it.
 struct Core {
     host: String,
@@ -110,6 +117,12 @@ impl Core {
                 if !self.serve_start && starting::is_start_read(&req) {
                     let reply = json!({"jsonrpc": "2.0", "id": req["id"],
                                        "result": starting::quiet_answer(&req)});
+                    self.send(0, wire::DATA, reply.to_string().as_bytes()).await;
+                    continue;
+                }
+                if is_usage_read(&req) {
+                    let reply = json!({"jsonrpc": "2.0", "id": req["id"],
+                                       "result": starting::exec_out("none\n", Some(0))});
                     self.send(0, wire::DATA, reply.to_string().as_bytes()).await;
                     continue;
                 }

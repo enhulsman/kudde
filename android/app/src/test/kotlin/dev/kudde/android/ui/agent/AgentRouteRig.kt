@@ -342,6 +342,7 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
         found = ChatFound.FOUND, answered = true, agent = "claude", title = "", version = "", status = "idle",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false,
         rows = emptyList(), gaugeUsed = null, gaugeWindow = null, gaugePercent = null,
+        limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false,
         queued = emptyList(), timings = "", generation = 1uL, refreshed = true,
     )
     private val signal = io.signal()
@@ -364,13 +365,19 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     /** Runs on the IO thread when the poll presses Enter again; the test may hold it there. */
     @Volatile var onEnterAgain: () -> Unit = {}
     override fun enterAgain(): Boolean {
+        sent += "enter again"
         io.call { onEnterAgain() }
         return false
     }
-    override fun send(text: String): ChatSent = ChatSent.Typed
-    override fun sendWithImages(text: String, images: List<ChatUpload>): ChatSent = ChatSent.Typed
-    override fun answerQuestion(id: String, step: UInt, choice: ChatChoice): ChatAnswer = io.call { ChatAnswer.Done }
-    override fun sendAnswers(id: String, answers: List<ChatChoice>, from: UInt): ChatAnswer = io.call { ChatAnswer.Done }
+    /** Every sheet open and close the route told the hub, in order. */
+    val usageOpens = CopyOnWriteArrayList<Boolean>()
+    override fun setUsageOpen(open: Boolean) = io.call { usageOpens += open; Unit }
+    /** Everything the route handed to the terminal session through the chat, in order. */
+    val sent = CopyOnWriteArrayList<String>()
+    override fun send(text: String): ChatSent { sent += "send $text"; return ChatSent.Typed }
+    override fun sendWithImages(text: String, images: List<ChatUpload>): ChatSent { sent += "send $text"; return ChatSent.Typed }
+    override fun answerQuestion(id: String, step: UInt, choice: ChatChoice): ChatAnswer = io.call { sent += "answer $id"; ChatAnswer.Done }
+    override fun sendAnswers(id: String, answers: List<ChatChoice>, from: UInt): ChatAnswer = io.call { sent += "answers $id"; ChatAnswer.Done }
 
     /** What [sessions] answers, and each session id [switchSession] was asked for. */
     @Volatile var listing: ChatSessions = ChatSessions.Listed(emptyList())

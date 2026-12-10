@@ -140,3 +140,173 @@ fn the_percent_rounds_and_a_window_of_zero_has_none() {
         None
     );
 }
+
+fn count_with_limits(limits: serde_json::Value, timestamp: &str) -> String {
+    serde_json::json!({"type":"event_msg", "timestamp":timestamp,
+        "payload":{"type":"token_count", "rate_limits":limits}})
+    .to_string()
+}
+fn weekly() -> serde_json::Value {
+    serde_json::json!({"primary":{"used_percent":6.0,"window_minutes":10080,"resets_at":1795500000i64},
+        "secondary":null,"limit_name":null,"credits":{"has_credits":false},"plan_type":"team"})
+}
+const AT: &str = "2026-11-20T10:00:00.123Z";
+
+#[test]
+fn limits_one_weekly_window_excludes_account_metadata() {
+    let limits = parse(Agent::Codex, &[count_with_limits(weekly(), AT)])
+        .limits()
+        .unwrap();
+    assert_eq!(
+        limits,
+        kudde_chat::Limits {
+            at: Some(1795168800),
+            name: None,
+            windows: vec![kudde_chat::Window {
+                minutes: Some(10080),
+                used_percent: 6.0,
+                resets_at: Some(1795500000)
+            }]
+        }
+    );
+    // Exhaustive patterns make the retained data contract explicit.
+    let kudde_chat::Limits {
+        at: _,
+        name: _,
+        windows,
+    } = limits;
+    let kudde_chat::Window {
+        minutes: _,
+        used_percent: _,
+        resets_at: _,
+    } = windows[0];
+}
+#[test]
+fn limits_two_windows_keep_primary_secondary_order() {
+    let l = serde_json::json!({"primary":{"used_percent":12.5,"window_minutes":300},"secondary":{"used_percent":40,"window_minutes":10080}});
+    let limits = parse(Agent::Codex, &[count_with_limits(l, AT)])
+        .limits()
+        .unwrap();
+    assert_eq!(
+        limits
+            .windows
+            .iter()
+            .map(|w| (w.minutes, w.used_percent))
+            .collect::<Vec<_>>(),
+        vec![(Some(300), 12.5), (Some(10080), 40.0)]
+    );
+}
+#[test]
+fn limits_later_null_missing_array_string_or_empty_keeps_reading_and_time() {
+    for next in [
+        serde_json::Value::Null,
+        serde_json::json!([]),
+        serde_json::json!("bad"),
+        serde_json::json!({}),
+        serde_json::json!({"primary":{"used_percent":"six"}}),
+    ] {
+        let p = parse(
+            Agent::Codex,
+            &[
+                count_with_limits(weekly(), AT),
+                count_with_limits(next, "2026-11-20T11:00:00Z"),
+                "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\"}}".into(),
+            ],
+        );
+        let l = p.limits().unwrap();
+        assert_eq!(l.at, Some(1795168800));
+        assert_eq!(l.windows[0].used_percent, 6.0);
+    }
+}
+#[test]
+fn limits_odd_fields_drop_bad_share_and_allow_missing_length() {
+    let l = serde_json::json!({"primary":{"used_percent":"six"},"secondary":{"used_percent":3}});
+    let l = parse(Agent::Codex, &[count_with_limits(l, AT)])
+        .limits()
+        .unwrap();
+    assert_eq!(
+        l.windows,
+        vec![kudde_chat::Window {
+            minutes: None,
+            used_percent: 3.0,
+            resets_at: None
+        }]
+    );
+}
+#[test]
+fn limits_window_without_reset() {
+    let l = serde_json::json!({"primary":{"used_percent":20,"window_minutes":10080}});
+    let l = parse(Agent::Codex, &[count_with_limits(l, AT)])
+        .limits()
+        .unwrap();
+    assert_eq!(
+        l.windows[0],
+        kudde_chat::Window {
+            minutes: Some(10080),
+            used_percent: 20.0,
+            resets_at: None
+        }
+    );
+}
+#[test]
+fn limits_names_and_invalid_timestamp() {
+    for (name, expected) in [
+        (serde_json::json!("Turbo"), Some("Turbo")),
+        (serde_json::json!(""), None),
+        (serde_json::Value::Null, None),
+    ] {
+        let mut l = weekly();
+        l["limit_name"] = name;
+        let l = parse(Agent::Codex, &[count_with_limits(l, "not a time")])
+            .limits()
+            .unwrap();
+        assert_eq!(l.name.as_deref(), expected);
+        assert_eq!(l.at, None);
+    }
+}
+#[test]
+fn limits_never_reported_and_claude_logs_have_none() {
+    assert_eq!(
+        parse(
+            Agent::Codex,
+            &[count_with_limits(serde_json::Value::Null, AT)]
+        )
+        .limits(),
+        None
+    );
+    assert_eq!(
+        parse(
+            Agent::Claude,
+            &[
+                claude_said(false, 10, 0, 0),
+                count_with_limits(weekly(), AT)
+            ]
+        )
+        .limits(),
+        None
+    );
+}
+
+#[test]
+fn limits_timestamp_validates_calendar_and_utc_shape() {
+    for (stamp, expected) in [
+        ("1970-01-01T00:00:00Z", Some(0)),
+        ("2000-03-01T00:00:00Z", Some(951868800)),
+        ("1969-12-31T23:59:59Z", Some(-1)),
+        ("2026-02-29T10:00:00Z", None),
+        ("2026-11-31T10:00:00Z", None),
+        ("2026-11-20T24:00:00Z", None),
+        ("2026-11-20T10:00:00.Z", None),
+        ("2026-11-20T10:00:00+01:00", None),
+        ("é026-11-20T10:00:00Z", None),
+    ] {
+        assert_eq!(
+            parse(Agent::Codex, &[count_with_limits(weekly(), stamp)])
+                .limits()
+                .unwrap()
+                .at,
+            expected,
+            "{stamp}"
+        );
+    }
+}

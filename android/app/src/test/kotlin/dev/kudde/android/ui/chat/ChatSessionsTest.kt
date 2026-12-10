@@ -63,7 +63,7 @@ class ChatSessionsTest {
     ) = ChatPoll(
         found = found, answered = true, agent = agent, title = "Upload retry", version = "2.1.335", status = status,
         health = ChatHealth.Ok, problem = "", exited = exited, canSend = !exited, cut = false, rows = rows,
-        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = queued, timings = "",
+        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = queued, timings = "",
     )
 
     private fun session(id: String, title: String = "", first: String = "", modified: ULong = 1_800_000_000u) =
