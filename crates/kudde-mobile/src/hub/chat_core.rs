@@ -123,6 +123,10 @@ pub(crate) struct ChatCore {
     lookup: Option<Lookup>,
     guard: EmptyGuard,
     located: Option<(Option<i64>, Instant)>,
+    /// The agent in front at the last lookup: a launcher (`claude` as a
+    /// shell script) execs the agent under its own pid, so the pid alone
+    /// does not say another program is in front.
+    located_agent: Option<Agent>,
     relook_until: Option<Instant>,
     command_sent: Option<Instant>,
     problem: Option<String>,
@@ -206,7 +210,8 @@ impl ChatCore {
     }
 
     /// Whether this poll runs the lookup script first: on the first poll and
-    /// on return, when another process is in front, every [`RELOCATE`], on
+    /// on return, when another process is in front (another pid, or another
+    /// agent under the same pid), every [`RELOCATE`], on
     /// every poll for [`RELOOK`] after a `/` command, and on an event while
     /// Empty or Missed with an agent in front.
     pub fn needs_lookup(&self, t: &Term, event: bool, now: Instant) -> bool {
@@ -216,6 +221,7 @@ impl ChatCore {
         let waiting = matches!(self.lookup, Some(Lookup::Empty { .. } | Lookup::Missed(_)));
         self.returned
             || pid != t.pid
+            || self.another_agent(t)
             || now.duration_since(at) >= RELOCATE
             || self.relook_until.is_some_and(|u| now < u)
             || (event && waiting && t.agent.is_some())
@@ -224,6 +230,7 @@ impl ChatCore {
     /// The lookup's result; `None` when the desk did not answer.
     pub fn take_lookup(&mut self, t: &Term, l: Option<Lookup>, now: Instant) {
         self.located = Some((t.pid, now));
+        self.located_agent = t.agent;
         self.returned = false;
         let l = match l {
             Some(Lookup::Missed(why)) if why == NO_ANSWER => None,
@@ -268,7 +275,8 @@ impl ChatCore {
     }
 
     /// Whether the terminal view looks the log up (design D5): on opening,
-    /// when another process is in front, and on an event while Empty or
+    /// when another process is in front (another pid, or another agent under
+    /// the same pid), and on an event while Empty or
     /// Missed with an agent in front. Never on a timer: a Found agent's log
     /// is not read again while the terminal shows.
     pub fn needs_watch(&self, t: &Term, event: bool) -> bool {
@@ -276,7 +284,14 @@ impl ChatCore {
             return true;
         };
         let waiting = matches!(self.lookup, Some(Lookup::Empty { .. } | Lookup::Missed(_)));
-        pid != t.pid || (event && waiting && t.agent.is_some())
+        pid != t.pid || self.another_agent(t) || (event && waiting && t.agent.is_some())
+    }
+
+    /// An agent is in front that the last lookup did not see there: a
+    /// launcher replaced by the agent it execs keeps its pid. The reverse (an
+    /// agent's pid running a plain program) looks nothing up, as before.
+    fn another_agent(&self, t: &Term) -> bool {
+        t.agent.is_some() && t.agent != self.located_agent
     }
 
     /// A lookup made for the terminal view: a chat left meanwhile still
