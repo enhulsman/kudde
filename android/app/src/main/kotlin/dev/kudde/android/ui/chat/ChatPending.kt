@@ -212,10 +212,12 @@ fun followPending(pending: List<Pending>, rows: List<ChatRow>, status: String, n
     val left = ArrayList<Pending>(pending.size)
     // The last row an earlier message took, carried to the ones still waiting.
     var lastTaken = -1
+    // Shell calls already credited to earlier `!` twins in this call, per command: one command, one call.
+    val credited = HashMap<String, Int>()
     for (p in pending) {
         // With no status, the screen cannot settle an open wait.
         if (p.waitOpen && status.isEmpty()) {
-            left += p.withoutWaitRows()
+            left += p.withoutWaitRows().let { if (lastTaken >= 0) it.copy(after = rows[lastTaken].key) else it }
             continue
         }
         val from = p.anchor?.let(index::get)
@@ -225,13 +227,21 @@ fun followPending(pending: List<Pending>, rows: List<ChatRow>, status: String, n
         if (hit != null) {
             taken += hit
             lastTaken = maxOf(lastTaken, hit)
+            p.command?.let { credited.merge(it, 1, Int::plus) }
             continue
         }
         // A command the log never shows goes once a newer row is there.
         if (p.state(now) == PendingState.Sent && after < rows.size) continue
-        if (p.command != null) {
-            val shells = ((from ?: 0) until rows.size).sumOf { p.shells(rows[it]) }
-            if (shells > (if (from != null) p.shellsAt else 0)) continue
+        val cmd = p.command
+        if (cmd != null) {
+            // Behind a twin's row, its own call is the one already there.
+            val twinAt = p.after?.let(index::get)?.takeIf { p.matches(rows[it]) }
+            val shells = ((twinAt ?: from ?: 0) until rows.size).sumOf { p.shells(rows[it]) }
+            val seen = if (twinAt != null) 1 else if (from != null) p.shellsAt else 0
+            if (shells - (credited[cmd] ?: 0) > seen) {
+                credited.merge(cmd, 1, Int::plus)
+                continue
+            }
         }
         val q = queued(p)
         val was = p.wasQueued || q

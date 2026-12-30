@@ -361,7 +361,12 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     override fun leave() = io.call { signal.release() }
     override fun image(key: String): ByteArray? = null
     override fun sentFile(dir: String, file: ChatSentFile, progress: SentFileProgress?): ChatFileFetch = ChatFileFetch.Failed
-    override fun enterAgain() = false
+    /** Runs on the IO thread when the poll presses Enter again; the test may hold it there. */
+    @Volatile var onEnterAgain: () -> Unit = {}
+    override fun enterAgain(): Boolean {
+        io.call { onEnterAgain() }
+        return false
+    }
     override fun send(text: String): ChatSent = ChatSent.Typed
     override fun sendWithImages(text: String, images: List<ChatUpload>): ChatSent = ChatSent.Typed
     override fun answerQuestion(id: String, step: UInt, choice: ChatChoice): ChatAnswer = io.call { ChatAnswer.Done }
@@ -395,8 +400,11 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     /** What the next take-back answers, and the threads each one ran on. */
     @Volatile var takeBackAnswer: ChatTakeBack = ChatTakeBack.Unclean
     val takeBacks = java.util.concurrent.CopyOnWriteArrayList<Thread>()
+    /** Runs on the IO thread inside the take-back, while it holds the visit's lock. */
+    @Volatile var onTakeBack: () -> Unit = {}
     override fun takeBack(): ChatTakeBack = io.call {
         takeBacks += Thread.currentThread()
+        onTakeBack()
         takeBackAnswer
     }
     fun answer(row: ChatRow) {
