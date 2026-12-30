@@ -4,7 +4,8 @@
 A queued Claude Code message SHALL show dimmed until the agent takes it,
 and the newest queued message SHALL carry a cancel button on its right,
 read by TalkBack as "Take back", or "Take back all <n>" when n messages
-are queued. Tapping it SHALL take every queued message back. Taking back
+are queued. Tapping it SHALL take every queued message back, and the
+button SHALL show the working spinner until the outcome is known. Taking back
 SHALL press Up only while the same agent process and session hold the
 message as queued and the screen's input box reads "Press up to edit
 queued messages"; SHALL accept queued text only from a `popAll` record;
@@ -17,7 +18,9 @@ go into the phone's box, and the note "The agent already took it in"
 SHALL show. When the box does not read empty after clearing, the note
 "Could not take it back cleanly. Check the agent's box at the desk."
 SHALL show and no further keys SHALL be pressed. Tapping the bubble itself
-SHALL NOT take it back. Codex agents SHALL NOT offer it.
+SHALL NOT take it back. Codex agents SHALL NOT offer it. When a queued
+message is pulled back at the desk instead, its bubble SHALL leave the
+phone, and the phone SHALL NOT press Enter for it.
 
 #### Scenario: One queued message
 - **WHEN** one message is queued and Ezra takes it back
@@ -46,3 +49,11 @@ SHALL NOT take it back. Codex agents SHALL NOT offer it.
 #### Scenario: A stray tap
 - **WHEN** Ezra taps a dimmed queued bubble itself
 - **THEN** nothing is taken back
+
+#### Scenario: Pulled back at the desk
+- **WHEN** a message sent from the phone is queued and someone presses Up at the desk
+- **THEN** its bubble leaves the phone's chat, the text stays in the desk box, and the phone presses no key
+
+#### Scenario: The tap shows
+- **WHEN** Ezra taps the cancel button
+- **THEN** the × turns into the working spinner until the message is back or a note shows

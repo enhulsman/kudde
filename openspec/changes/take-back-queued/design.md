@@ -66,8 +66,27 @@ before Up reads the log once more: taken in shows the first note. On the
 phone, a take-back that ends with either note stops the automatic Enter
 for every pending message with the same text.
 
+The phone sitting (10 to 30 December) changed three things. Claude Code
+2.1.358 draws its working line between the queue and the input box, so the
+screen check read an empty queue and refused without a note: the queue now
+ends at its own hint line, wherever the working line is, and entries above
+the known ones count only when they are the log's last prompts in order. A
+message pulled back at the desk (Up there, a `popAll` in the log) now loses
+its bubble on the phone, where it stayed on "Sending…"; records read with
+the first look at a log are history and move nothing. And the phone never
+presses Enter for a Claude Code message once shown queued: found in the box
+again, someone put it there to edit.
+
 Known limits, no extra handling:
 
+- A queued message whose text, or first paragraph, repeats the log's last
+  prompt can let Up go before its own record is read; the text then stays
+  in the desk's box and nothing is cleared.
+- A pull at the desk is missed, and its bubble stays, when the log grew by
+  more than 2 MB since the phone last read it, or for a slash command when
+  the terminal detaches during that very read.
+- A photo sent without text can lose its bubble to a desk pull of a
+  one-line message holding a "/" while the photo is still on its way.
 - Text typed at the desk in the short time between the box read and the
   clearing keys is cleared with it (and an appended space at a line's end
   is never visible on the screen).
@@ -83,7 +102,8 @@ Known limits, no extra handling:
 
 A queued Claude Code bubble is drawn dimmed. The newest queued bubble has
 a small cancel button (× icon) on its right; tapping it takes all queued
-messages back. Its TalkBack label reads "Take back" or "Take back all
+messages back. From the tap to the answer the × is the working spinner, as
+the owner saw no sign that his tap had landed. Its TalkBack label reads "Take back" or "Take back all
 <n>". Tapping the bubble itself does nothing new, so a stray tap never
 takes a message back.
 
