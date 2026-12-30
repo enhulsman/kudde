@@ -16,7 +16,7 @@ class TerminalOpenerTest {
     private val view = FakeTerminalView()
     private val opened = mutableListOf<GridSize>()
     private var hubRunning = true
-    private val opener = TerminalOpener(session) { size ->
+    private val opener = TerminalOpener(session) { size, _, _ ->
         if (hubRunning) view.also { opened += size } else null
     }
 
@@ -55,7 +55,7 @@ class TerminalOpenerTest {
     private inner class Shown(val name: String, dwell: Long) {
         val view = FakeTerminalView()
         val session = TerminalSession(AgentKey("workstation", name)) { it.run() }
-        val opener: TerminalOpener = TerminalOpener(session, arrivalMs = clock, dwellMs = dwell) {
+        val opener: TerminalOpener = TerminalOpener(session, arrivalMs = clock, dwellMs = dwell) { _, _, _ ->
             if (running) view.also { log += "$name@$clock" } else null
         }
 

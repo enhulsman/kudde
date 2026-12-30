@@ -51,7 +51,7 @@ starts only after the previous phone check passed. Version 1 = M0-M3.
 ### M4. Spaces, wide layout, themes
 - [ ] M4.1 Tests: lenient layout parsing (mod pane, unknown node, malformed tab), focus rule, address normalisation
 - [ ] M4.2 Spaces drawer, tab overview tiles, sub-agent peek
-- [ ] M4.3 Six themes with per-mode choice; rail at 600 dp and wider
+- [ ] M4.3 Rail at 600 dp and wider (themes: see `theme-pairs`)
 - [ ] M4.4 Phone check
 
 ### M5. Changes view
