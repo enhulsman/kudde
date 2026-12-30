@@ -46,9 +46,10 @@ import dev.kudde.android.ui.chat.ChatPolling
 import dev.kudde.android.ui.changes.ChangesRoute
 import dev.kudde.android.ui.chat.ChatRoute
 import dev.kudde.android.ui.chat.rememberChatVisit
+import dev.kudde.android.ui.spaces.TabOverviewRoute
+import java.util.concurrent.Executor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
-import dev.kudde.android.ui.spaces.TabOverviewRoute
 
 /**
  * The terminal screen fed by the app: opens [key] through the hub once the
@@ -89,6 +90,7 @@ fun AgentHost(
         val keeper = remember(key) {
             AgentKeeper(
                 key, ports, context.mainExecutor, chat,
+                lastScreens = app.lastScreens,
                 arrivedByStep = home.arrivedByStep,
                 zoom = app.terminalZoom[key],
                 estimate = estimate,
@@ -147,21 +149,12 @@ fun AgentHost(
             if (top == AgentScreen.Chat) keeper.terminalShown(ports.now())
         }
 
-        // Instant open: the last screen, until the live first paint replaces it; after a
-        // background detach, the frame kept in memory, with no disk load or Keystore call.
         DisposableEffect(key, generation) {
-            var cancelled = false
-            val seed = reopen.takeSeed()
-            if (seed != null) {
-                session.showCached(seed)
-            } else {
-                app.terminalCacheExecutor.execute {
-                    val frame = app.terminalCache.load(key) ?: return@execute
-                    context.mainExecutor.execute { if (!cancelled) session.showCached(frame) }
-                }
+            val cancelLoad = loadLastScreen(current, app.terminalCacheExecutor, context.mainExecutor) {
+                app.terminalCache.load(key)
             }
             onDispose {
-                cancelled = true
+                cancelLoad()
                 val last = keeper.closeGeneration(current)
                 if (last != null) app.terminalCacheExecutor.execute { app.terminalCache.store(key, last) }
             }
@@ -323,4 +316,21 @@ fun AgentHost(
             }
         }
     }
+}
+
+/** Schedules the disk fallback for a generation that still has no screen. */
+internal fun loadLastScreen(
+    generation: AgentKeeper.Generation,
+    cacheExecutor: Executor,
+    main: Executor,
+    load: () -> ByteArray?,
+): () -> Unit {
+    val session = generation.session
+    if (session.shape != null) return {}
+    var cancelled = false
+    cacheExecutor.execute {
+        val frame = load() ?: return@execute
+        main.execute { if (!cancelled) session.showCached(frame) }
+    }
+    return { cancelled = true }
 }

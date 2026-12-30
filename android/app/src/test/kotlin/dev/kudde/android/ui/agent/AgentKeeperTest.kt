@@ -6,6 +6,7 @@ import dev.kudde.android.ui.chat.ChatSwitch
 import dev.kudde.android.ui.chat.ChatVisit
 import dev.kudde.android.ui.terminal.FakeTerminalView
 import dev.kudde.android.ui.terminal.GridSize
+import dev.kudde.android.ui.terminal.LastScreens
 import dev.kudde.android.ui.terminal.TerminalMetrics
 import dev.kudde.android.ui.terminal.cellsOf
 import dev.kudde.android.ui.terminal.frameOf
@@ -34,12 +35,18 @@ class AgentKeeperTest {
         }
     }
 
-    private inner class Rig(chat: Boolean = false, step: Boolean = false, processGrid: GridSize? = null) {
+    private inner class Rig(
+        chat: Boolean = false,
+        step: Boolean = false,
+        processGrid: GridSize? = null,
+        screens: LastScreens = LastScreens(),
+        key: AgentKey = this@AgentKeeperTest.key,
+    ) {
         val ports = Ports()
         var lastPhoneGrid = processGrid
         val visit = ChatVisit(key, null, ChatState(), ChatSwitch(chat, null))
         val keeper = AgentKeeper(key, ports, Executor { it.run() }, visit,
-            arrivedByStep = step, estimate = estimate,
+            lastScreens = screens, arrivedByStep = step, estimate = estimate,
             lastPhoneGrid = { lastPhoneGrid }, rememberPhoneGrid = { lastPhoneGrid = it })
         val view get() = ports.opens.last().view
         fun reopen() {
@@ -218,6 +225,56 @@ class AgentKeeperTest {
         assertEquals(listOf("detach", "destroy"), r.view.calls)
     }
 
+    @Test fun anotherKeeperShowsTheReleasedScreenOnlyForTheFullKey() {
+        val screens = LastScreens()
+        val r = Rig(screens = screens)
+        r.keeper.onTerminalGrid(grid, 0)
+        r.keeper.session.listener.onFrame(frameOf(6, 2, mapOf(0 to cellsOf("last"))))
+        r.keeper.release()
+
+        for (step in listOf(false, true)) {
+            val next = Rig(step = step, screens = screens)
+            assertEquals("last", next.keeper.session.grid.text())
+            assertFalse(next.keeper.session.painted)
+            assertTrue(next.ports.opens.isEmpty())
+        }
+        for (other in listOf(AgentKey("workstation", "t2"), AgentKey("server", key.address))) {
+            assertTrue(Rig(screens = screens, key = other).keeper.session.grid.isEmpty)
+        }
+    }
+
+    @Test fun eitherDisposalOrderSavesTheFullLiveScreenOnce() {
+        for (releaseFirst in listOf(false, true)) {
+            val screens = LastScreens()
+            val r = Rig(screens = screens)
+            r.keeper.onTerminalGrid(grid, 0)
+            val generation = r.keeper.generation(0)
+            val frame = frameOf(6, 2, mapOf(0 to cellsOf("first"), 1 to cellsOf("next")))
+            generation.session.listener.onFrame(frameOf(6, 2, mapOf(0 to cellsOf("first"))))
+            generation.session.listener.onFrame(frameOf(6, 2, mapOf(1 to cellsOf("next")), full = false))
+            assertArrayEquals(frame, if (releaseFirst) r.keeper.release() else r.keeper.closeGeneration(generation))
+            assertArrayEquals(frame, screens[key])
+
+            val newer = frameOf(6, 2, mapOf(0 to cellsOf("newer")))
+            screens.save(key, newer)
+            assertNull(r.keeper.closeGeneration(generation))
+            assertNull(r.keeper.release())
+            assertEquals(listOf("detach", "destroy"), r.view.calls)
+            assertArrayEquals(newer, screens[key])
+        }
+    }
+
+    @Test fun aCachedOnlyVisitCannotOverwriteASavedLiveFrame() {
+        val screens = LastScreens()
+        val saved = frameOf(6, 2, mapOf(0 to cellsOf("saved")))
+        screens.save(key, saved)
+        val r = Rig(screens = screens)
+        r.keeper.onTerminalGrid(grid, 0)
+        assertTrue(r.keeper.session.showCached(frameOf(6, 2, mapOf(0 to cellsOf("older")))))
+        assertNull(r.keeper.release())
+        assertArrayEquals(saved, screens[key])
+    }
+
     @Test fun aReleasedKeeperNeverOpens() {
         val r = Rig(step = true)
         r.keeper.onTerminalGrid(grid, 0)
@@ -259,7 +316,9 @@ class AgentKeeperTest {
         assertSame(chat, r.keeper.chat)
         assertSame(stack, r.keeper.stack)
         assertEquals("kept", r.keeper.screen.composeText)
-        assertArrayEquals(frame, r.keeper.reopen.takeSeed())
+        assertEquals("last", next.session.grid.text())
+        assertFalse(next.session.painted)
+        assertNull(r.keeper.reopen.takeSeed())
         assertFalse(r.keeper.measured)
         assertEquals(2, r.ports.opens.size)
         assertFalse(r.ports.opens.last().lead)
