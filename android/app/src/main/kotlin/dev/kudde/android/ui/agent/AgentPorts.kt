@@ -23,6 +23,14 @@ import uniffi.kudde_mobile.TerminalViewInterface
 /** The native objects and monotonic time used by one visit to an agent. */
 interface AgentPorts {
     fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface?
+    /**
+     * A desk-sized sibling observer exposing only its release operation and its pending-state
+     * check to the owner. The hub opens it as an observer (watchTerminal), so a desk resize
+     * marks only siblings Attaching.
+     */
+    fun watchTerminal(key: AgentKey, listener: TerminalListener, theme: TerminalTheme?): SiblingHandle? =
+        openTerminal(key, 1u, 1u, false, listener, theme)?.releaseOnly()
+
     fun openChat(key: AgentKey): ChatInterface?
     fun openChanges(key: AgentKey): ChangesInterface?
     fun now(): Long
@@ -60,6 +68,9 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
     override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface? =
         app.hubHost.hub?.openTerminal(key.machine, key.address, cols, rows, lead, listener, theme)
 
+    override fun watchTerminal(key: AgentKey, listener: TerminalListener, theme: TerminalTheme?): SiblingHandle? =
+        app.hubHost.hub?.watchTerminal(key.machine, key.address, listener, theme)?.releaseOnly()
+
     override fun openChat(key: AgentKey): ChatInterface? =
         app.hubHost.hub?.openChat(key.machine, key.address)
 
@@ -84,4 +95,19 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
     }
 
     override fun now(): Long = SystemClock.uptimeMillis()
+}
+
+/** What the sibling owner may do with an observer: check for a state in transit, and release it. */
+interface SiblingHandle : AutoCloseable {
+    /** True while a state is on its way to the listener, so its grid may be retired (review 153 F1). */
+    fun statePending(): Boolean
+}
+
+/** Detaches and frees the view on close; nothing else of it reaches the owner. */
+private fun TerminalViewInterface.releaseOnly(): SiblingHandle = object : SiblingHandle {
+    override fun statePending() = this@releaseOnly.statePending()
+    override fun close() {
+        detach()
+        (this@releaseOnly as? AutoCloseable)?.close()
+    }
 }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -51,6 +52,7 @@ import uniffi.kudde_mobile.ChatRow
 class AgentRouteScenario : AutoCloseable {
     val rig = AgentRouteRig().also { it.install() }
     var heightDp by mutableIntStateOf(915)
+    var dark by mutableStateOf(true)
     var measuredHost = IntSize.Zero
         private set
     var routePorts: AgentPorts = rig.ports
@@ -71,7 +73,7 @@ class AgentRouteScenario : AutoCloseable {
             val snapshot by rig.app.hubHost.snapshot.collectAsState()
             LaunchedEffect(snapshot) { rig.home.onSnapshot(snapshot) }
             val flows = remember { MachineFlows(rig.app.hubHost) }
-            KuddeTheme(dark = true) {
+            KuddeTheme(dark = dark) {
                 Box(Modifier.fillMaxWidth().height(heightDp.dp).onSizeChanged { measuredHost = it }) {
                     AgentsRoute(rig.app, flows, rig.home, ports = routePorts)
                 }

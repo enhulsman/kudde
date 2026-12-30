@@ -210,13 +210,32 @@ fn open_themed(rig: &Rig, lead: bool, theme: Option<(u32, u32, Vec<u32>)>) -> Op
 }
 
 fn open_at(rig: &Rig, address: &str, lead: bool, theme: Option<(u32, u32, Vec<u32>)>) -> Open {
+    open_full(rig, address, lead, false, theme)
+}
+
+/// `observer`: a sibling watch of another pane in the open tab.
+fn open_as(rig: &Rig, lead: bool, observer: bool) -> Open {
+    open_full(rig, "t3", lead, observer, None)
+}
+
+fn open_full(
+    rig: &Rig,
+    address: &str,
+    lead: bool,
+    observer: bool,
+    theme: Option<(u32, u32, Vec<u32>)>,
+) -> Open {
     let (tx, rx) = mpsc::unbounded_channel();
     let cmds = term::spawn(
         &rig.hub,
         WS,
         address,
         PHONE,
-        lead,
+        match (lead, observer) {
+            (_, true) => term::Role::Sibling,
+            (true, false) => term::Role::Lead,
+            (false, false) => term::Role::Watch,
+        },
         Arc::new(Sink(tx)),
         Arc::default(),
         theme.map(|(fg, bg, ansi)| crate::TerminalTheme { fg, bg, ansi }),
@@ -238,13 +257,17 @@ fn open_at(rig: &Rig, address: &str, lead: bool, theme: Option<(u32, u32, Vec<u3
 
 /// Connected, the terminal open and watched at 80x24 on channel 5.
 async fn watching(name: &str) -> (Rig, Core, Open) {
+    watching_as(name, false).await
+}
+
+async fn watching_as(name: &str, observer: bool) -> (Rig, Core, Open) {
     let mut rig = rig(name);
     rig.add_trusted(WS, WS_KEY);
     rig.hub.resume();
     let mut core = rig.core().await;
     core.connect("0.1.15", vec![sized("t3", 80, 24)]).await;
     rig.until_state(WS, connected).await;
-    let mut o = open(&rig);
+    let mut o = open_as(&rig, false, observer);
     let params = core.attach(5, (80, 24)).await;
     assert_eq!(params["observe"], true);
     assert_eq!(params["history"], 2000);
@@ -416,25 +439,364 @@ async fn without_bracketed_paste_a_paste_with_a_line_break_types_nothing() {
 }
 
 // "Desk resizes mid-stream" and "Back at the desk": a size event that is not
-// the phone's own discards the VT and attaches afresh as a watcher.
+// the phone's own discards the VT and attaches afresh as a watcher. The shown
+// pane keeps its lifecycle (live-sibling-panes): it stays Watching through
+// the reattach, with no "Attaching" in between.
 #[tokio::test(start_paused = true)]
 async fn a_desk_size_event_reattaches_into_a_fresh_vt() {
     let (_rig, mut core, mut o) = watching("term-size").await;
+    let mark = o.screen.states.len();
     core.event(1, "size", "t3", json!({"cols": 120, "rows": 40}))
         .await;
     let close = core.frame().await;
     assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
-    let params = core.attach(7, (120, 40)).await;
-    assert_eq!(params["observe"], true);
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    assert_eq!(req["params"]["observe"], true);
+    let terminal = json!({"address": "t3", "cols": 120, "rows": 40});
+    core.reply_to(&req, json!({"channel": 7, "terminal": terminal}))
+        .await;
     core.get((120, 40)).await;
     let s = o
         .screen
         .until_state(|s| s.phase == TermPhase::Watching && s.cols == 120)
         .await;
     assert_eq!(s.rows, 40);
+    let between: Vec<_> = o.screen.states[mark..].iter().map(|s| &s.phase).collect();
+    assert!(
+        !between.contains(&&TermPhase::Attaching),
+        "the shown pane left Watching on a desk resize: {between:?}"
+    );
     core.send(7, wire::DATA, b"wider").await;
     o.screen.until_text("wider").await;
     assert!(!o.screen.text().contains("desk paint"));
+}
+
+// A sibling watch: while the new attach is still pending after a desk resize,
+// the listener already knows the previous grid can no longer seed a swipe.
+#[tokio::test(start_paused = true)]
+async fn a_desk_size_event_marks_a_sibling_watch_attaching_until_it_reattaches() {
+    let (_rig, mut core, mut o) = watching_as("term-size-sibling", true).await;
+    assert!(!o.cmds.size_unhandled(), "the attach's size is handled");
+    core.event(1, "size", "t3", json!({"cols": 120, "rows": 40}))
+        .await;
+    let close = core.frame().await;
+    assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    assert_eq!(req["params"]["observe"], true);
+    assert!(o.screen.pump().await);
+    assert_eq!(o.screen.states.last().unwrap().phase, TermPhase::Attaching);
+    let terminal = json!({"address": "t3", "cols": 120, "rows": 40});
+    core.reply_to(&req, json!({"channel": 7, "terminal": terminal}))
+        .await;
+    core.get((120, 40)).await;
+    let s = o
+        .screen
+        .until_state(|s| s.phase == TermPhase::Watching && s.cols == 120)
+        .await;
+    assert_eq!(s.rows, 40);
+    assert!(!o.cmds.size_unhandled(), "the task took the new size");
+}
+
+// Review 192 (2): the first pass compares with the grid the attach gave, not
+// with the size seen when asking. Asked at 80x24, the desk answers at 120x40,
+// and by then the hub shows 80x24 again: the sibling reattaches at 80x24
+// instead of calling its 120x40 grid handled.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_attach_answered_at_another_size_than_published_reattaches() {
+    let mut rig = rig("term-first-pass");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![sized("t3", 80, 24)]).await;
+    rig.until_state(WS, connected).await;
+    let mut o = open_as(&rig, false, true);
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    let sizes = rig.hub.connection(WS).borrow().clone().unwrap().sizes;
+    let until = |size: (u16, u16)| {
+        let sizes = sizes.clone();
+        async move {
+            while sizes.borrow().get("t3") != Some(&size) {
+                tokio::task::yield_now().await;
+            }
+        }
+    };
+    core.event(1, "size", "t3", json!({"cols": 120, "rows": 40}))
+        .await;
+    until((120, 40)).await;
+    core.event(2, "size", "t3", json!({"cols": 80, "rows": 24}))
+        .await;
+    until((80, 24)).await;
+    let terminal = json!({"address": "t3", "cols": 120, "rows": 40});
+    core.reply_to(&req, json!({"channel": 5, "terminal": terminal}))
+        .await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let f = core.frame().await;
+            if (f.channel, f.kind) == (5, wire::CLOSE) {
+                return;
+            }
+            if f.channel == 0 && f.kind == wire::DATA {
+                let req: Value = serde_json::from_slice(&f.payload).unwrap();
+                let t = json!({"address": "t3", "cols": 120, "rows": 40});
+                core.reply_to(&req, t).await;
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "the 120x40 grid was kept");
+    let params = core.attach(7, (80, 24)).await;
+    assert_eq!(params["observe"], true);
+    core.get((80, 24)).await;
+    let s = o
+        .screen
+        .until_state(|s| s.phase == TermPhase::Watching && s.cols == 80)
+        .await;
+    assert_eq!(s.rows, 24);
+    assert!(!o.cmds.size_unhandled());
+}
+
+/// Lets every task run until it waits (paused time moves on only then).
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+// Review 198 B1: a replacement attach answered at another grid than the
+// published size keeps that publication unhandled, so the 120x40 frame never
+// seeds a swipe; a publication about another terminal does not reattach
+// again; and once the hub publishes the grid the desk gave, it is handled.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_reattach_answered_at_another_size_stays_unhandled() {
+    let mut rig = rig("term-reattach-mismatch");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![sized("t3", 80, 24), sized("t4", 80, 24)])
+        .await;
+    rig.until_state(WS, connected).await;
+    let mut o = open_as(&rig, false, true);
+    core.attach(5, (80, 24)).await;
+    core.get((80, 24)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching)
+        .await;
+    core.event(1, "size", "t3", json!({"cols": 100, "rows": 30}))
+        .await;
+    let close = core.frame().await;
+    assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
+    core.attach(7, (120, 40)).await;
+    core.get((120, 40)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching && s.cols == 120)
+        .await;
+    settle().await;
+    assert!(
+        o.cmds.size_unhandled(),
+        "a 120x40 grid was handled for a published 100x30"
+    );
+
+    core.event(2, "size", "t4", json!({"cols": 90, "rows": 30}))
+        .await;
+    let again = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let f = core.frame().await;
+            if (f.channel, f.kind) == (7, wire::CLOSE) {
+                return;
+            }
+            if f.channel == 0 && f.kind == wire::DATA {
+                let req: Value = serde_json::from_slice(&f.payload).unwrap();
+                if req["method"] == "terminal.attach" {
+                    return;
+                }
+            }
+        }
+    })
+    .await;
+    assert!(again.is_err(), "reattached on another terminal's resize");
+    assert!(o.cmds.size_unhandled(), "still not the published size");
+
+    core.event(3, "size", "t3", json!({"cols": 120, "rows": 40}))
+        .await;
+    settle().await;
+    assert!(!o.cmds.size_unhandled(), "the desk's grid is published now");
+}
+
+// Review 198 B2: a size published at the attach's grid and then removed is
+// not handled: the grid is no longer known to be the desk's.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_size_that_appears_and_goes_stays_unhandled() {
+    let mut rig = rig("term-size-appears-goes");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![agent("t3", "blocked", 1)])
+        .await;
+    rig.until_state(WS, connected).await;
+    let mut o = open_as(&rig, false, true);
+    core.attach(5, (80, 24)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching)
+        .await;
+    settle().await;
+    assert!(
+        !o.cmds.size_unhandled(),
+        "no size published: nothing to handle"
+    );
+    core.event(1, "size", "t3", json!({"cols": 80, "rows": 24}))
+        .await;
+    settle().await;
+    assert!(!o.cmds.size_unhandled(), "published at the attach's grid");
+    core.event(2, "removed", "t3", json!({})).await;
+    settle().await;
+    assert!(
+        o.cmds.size_unhandled(),
+        "the size went missing after it was seen"
+    );
+}
+
+/// Waits until the hub's published size for t3 is `size`.
+async fn until_published(rig: &Rig, size: Option<(u16, u16)>) {
+    let sizes = rig.hub.connection(WS).borrow().clone().unwrap().sizes;
+    while sizes.borrow().get("t3").copied() != size {
+        tokio::task::yield_now().await;
+    }
+}
+
+// Review 208 B1: while a reattach for 100x30 is outstanding, t3 goes to
+// 120x40 and back to 100x30. The reply comes at 120x40. The task reads only
+// the latest publication, 100x30 again, but it is a new one for t3, so the
+// sibling asks again instead of staying pending for good.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_asks_again_when_its_terminal_went_away_and_back_meanwhile() {
+    let (rig, mut core, mut o) = watching_as("term-a-b-a", true).await;
+    core.event(1, "size", "t3", json!({"cols": 100, "rows": 30}))
+        .await;
+    let close = core.frame().await;
+    assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    core.event(2, "size", "t3", json!({"cols": 120, "rows": 40}))
+        .await;
+    until_published(&rig, Some((120, 40))).await;
+    core.event(3, "size", "t3", json!({"cols": 100, "rows": 30}))
+        .await;
+    until_published(&rig, Some((100, 30))).await;
+    let terminal = json!({"address": "t3", "cols": 120, "rows": 40});
+    core.reply_to(&req, json!({"channel": 7, "terminal": terminal}))
+        .await;
+    let again = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let f = core.frame().await;
+            if (f.channel, f.kind) == (7, wire::CLOSE) {
+                return;
+            }
+            if f.channel == 0 && f.kind == wire::DATA {
+                let req: Value = serde_json::from_slice(&f.payload).unwrap();
+                if req["method"] == "terminal.get" {
+                    core.reply_to(&req, json!({"address": "t3", "cols": 120, "rows": 40}))
+                        .await;
+                }
+            }
+        }
+    })
+    .await;
+    assert!(again.is_ok(), "the sibling did not ask again for 100x30");
+    let params = core.attach(9, (100, 30)).await;
+    assert_eq!(params["observe"], true);
+    core.get((100, 30)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching && s.cols == 100)
+        .await;
+    settle().await;
+    assert!(!o.cmds.size_unhandled());
+}
+
+// Review 208 B2: the size appears and goes again before the task's first
+// read (no settle between them). The task sees no size, as before the
+// attach, but t3 had one meanwhile, so the attach's grid is not handled.
+#[tokio::test(start_paused = true)]
+async fn a_size_that_came_and_went_before_the_first_read_stays_unhandled() {
+    let mut rig = rig("term-came-went");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![agent("t3", "blocked", 1)])
+        .await;
+    rig.until_state(WS, connected).await;
+    let mut o = open_as(&rig, false, true);
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    core.event(1, "size", "t3", json!({"cols": 80, "rows": 24}))
+        .await;
+    until_published(&rig, Some((80, 24))).await;
+    core.event(2, "removed", "t3", json!({})).await;
+    until_published(&rig, None).await;
+    let terminal = json!({"address": "t3", "cols": 80, "rows": 24});
+    core.reply_to(&req, json!({"channel": 5, "terminal": terminal}))
+        .await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching)
+        .await;
+    settle().await;
+    assert!(
+        o.cmds.size_unhandled(),
+        "a size came and went before the first read"
+    );
+}
+
+// Review 153 F2 and 182 F1: a sibling watch is observe-only even through its
+// exported view. No command takes over, types, clicks, resizes or interrupts,
+// and after a reconnect it attaches as an observer again.
+#[tokio::test(start_paused = true)]
+async fn a_sibling_watch_never_takes_over_or_types() {
+    let (mut rig, mut core, mut o) = watching_as("term-sibling-observe", true).await;
+    // A full-screen program tracking the mouse, so a click would be sent.
+    core.send(5, wire::DATA, b"\x1b[?1049h\x1b[?1000hfull screen")
+        .await;
+    o.screen.until_text("full screen").await;
+    for cmd in [
+        Cmd::Lead,
+        Cmd::Watch,
+        Cmd::Paste("pasted".into()),
+        Cmd::Scroll(-3),
+        Cmd::Click(2, 1),
+        Cmd::PhoneSize(53, 45),
+        Cmd::Interrupt,
+    ] {
+        o.cmds.send(cmd).unwrap();
+    }
+    key(&o, 'y');
+    if let Ok(f) = tokio::time::timeout(Duration::from_secs(1), core.frame()).await {
+        panic!("the sibling sent {f:?}");
+    }
+    // Every callback so far taken (a short pump: a long idle wait would let
+    // the link time out): none is Typing, and no interrupt ran.
+    while tokio::time::timeout(Duration::from_millis(100), o.screen.pump()).await == Ok(true) {}
+    assert!(
+        !o.screen.states.iter().any(|s| s.phase == TermPhase::Typing),
+        "the sibling took over: {:?}",
+        o.screen.states
+    );
+    assert!(o.screen.reports.is_empty(), "{:?}", o.screen.reports);
+    core.exit(0, "");
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Waiting)
+        .await;
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![sized("t3", 80, 24)]).await;
+    let params = core.attach(5, (80, 24)).await;
+    assert_eq!(params["observe"], true);
+    core.get((80, 24)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching)
+        .await;
+    o.cmds.send(Cmd::Lead).unwrap();
+    key(&o, 'z');
+    if let Ok(f) = tokio::time::timeout(Duration::from_secs(1), core.frame()).await {
+        panic!("after the reconnect the sibling sent {f:?}");
+    }
 }
 
 // Hiding the keyboard while typing: RESIZE on the attach, the VT follows,
@@ -527,6 +889,72 @@ async fn leaving_the_terminal_detaches() {
     drop(o);
     let f = core.frame().await;
     assert_eq!((f.channel, f.kind), (6, wire::CLOSE));
+}
+
+// Release a pending attach while another pane stays shown on its own stream.
+#[tokio::test(start_paused = true)]
+async fn releasing_a_pending_observer_closes_its_late_stream_once() {
+    let mut rig = rig("term-late-observer");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![sized("t3", 80, 24), sized("t4", 100, 30)])
+        .await;
+    rig.until_state(WS, connected).await;
+    let shown = open_with(&rig, true);
+    let params = core.attach(5, PHONE).await;
+    assert_ne!(params["observe"], true);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let observer = term::spawn(
+        &rig.hub,
+        WS,
+        "t4",
+        (1, 1),
+        term::Role::Sibling,
+        Arc::new(Sink(tx)),
+        Arc::default(),
+        None,
+    );
+    let req = core.request().await;
+    assert_eq!(req["method"], "terminal.attach");
+    assert_eq!(req["params"]["terminal"], "t4");
+    assert_eq!(req["params"]["observe"], true);
+    assert!(req["params"].get("display").is_none());
+    drop(observer);
+    let terminal = json!({"address": "t4", "cols": 100, "rows": 30});
+    core.reply_to(&req, json!({"channel": 7, "terminal": terminal}))
+        .await;
+    let mut closes = 0;
+    while closes == 0 {
+        let f = tokio::time::timeout(WAIT, core.frame()).await.unwrap();
+        match (f.channel, f.kind) {
+            (7, wire::CLOSE) => closes += 1,
+            (0, wire::DATA) => {
+                let read: Value = serde_json::from_slice(&f.payload).unwrap();
+                assert_eq!(read["method"], "terminal.get");
+                assert_eq!(read["params"]["terminal"], "t4");
+                core.reply_to(&read, terminal.clone()).await;
+            }
+            _ => panic!("unexpected frame {f:?}"),
+        }
+    }
+    key(&shown, 'y');
+    loop {
+        let f = tokio::time::timeout(WAIT, core.frame()).await.unwrap();
+        match (f.channel, f.kind) {
+            (5, wire::DATA) => {
+                assert_eq!(f.payload, b"y");
+                break;
+            }
+            (0, wire::DATA) => {
+                let read: Value = serde_json::from_slice(&f.payload).unwrap();
+                assert_eq!(read["method"], "terminal.get");
+                assert_eq!(read["params"]["terminal"], "t4");
+                core.reply_to(&read, terminal.clone()).await;
+            }
+            _ => panic!("unexpected frame {f:?}"),
+        }
+    }
 }
 
 // design.md "Reconnect": the open terminal reattaches into a fresh VT.
@@ -1062,7 +1490,7 @@ fn gated_connection_with_rejection(
             epoch,
             serial: next_serial(),
             client,
-            sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+            sizes: tokio::sync::watch::channel(Arc::default()).1,
             git: Default::default(),
         },
     );
@@ -1177,7 +1605,7 @@ fn parking_connection(rig: &Rig, epoch: u64) -> (Core, SendQueue) {
             epoch,
             serial: next_serial(),
             client,
-            sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+            sizes: tokio::sync::watch::channel(Arc::default()).1,
             git: Default::default(),
         },
     );
@@ -1240,6 +1668,7 @@ async fn typing_plain(rig: &Rig, core: &mut Core, channel: u32) -> (crate::Termi
         crate::TerminalView {
             term: Mutex::new(Some(cmds)),
             keys: Mutex::default(),
+            pending: Default::default(),
         },
         screen,
     )
@@ -1327,6 +1756,7 @@ async fn plain_keys_drop_final_enter_on_close_or_switch() {
     let new = crate::TerminalView {
         term: Mutex::new(Some(cmds)),
         keys: Mutex::default(),
+        pending: Default::default(),
     };
     old.type_plain("closed".into(), true);
     new.type_plain("fresh".into(), false);
@@ -1380,6 +1810,7 @@ async fn plain_keys_drop_while_offline_or_between_attaches() {
     let view = crate::TerminalView {
         term: Mutex::new(Some(cmds)),
         keys: Mutex::default(),
+        pending: Default::default(),
     };
     view.type_plain("offline".into(), true);
     let (mut core, mut confirmations) = gated_connection(&rig, 1);

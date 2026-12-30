@@ -727,7 +727,7 @@ private fun TerminalArea(
         // Only the grid's size and whether it is live recompose; a frame alone redraws the canvas.
         val shape = session.shape
         val grid = session.grid
-        val watch = if (screen.typing || shape == null) {
+        val watch = if (shape == null || (screen.typing && !session.showingWatchedFrame)) {
             null
         } else {
             WatchLayout(widthPx, heightPx, padX, padTop, shape.cols, shape.rows, phoneFont)
@@ -742,13 +742,20 @@ private fun TerminalArea(
                 .semantics { contentDescription = described }
                 // Keyed by what the handlers act on: moving to another agent's terminal swaps them.
                 .pointerInput(session, screen, screen.typing, padX, padTop, phoneFont) {
+                    // Latched at the press: a gesture that began on the desk seed stays off the
+                    // phone's grid even when the first phone frame lands before the lift.
+                    var pressedOnSeed = false
                     detectTapGestures(
+                        onPress = { pressedOnSeed = screen.typing && session.showingWatchedFrame },
                         // A tap reads and clicks; the keyboard has its own key. At the phone's
                         // size the cell under the finger is the program's: a program that takes
                         // clicks gets one, as on the desk. Watching draws the desk's size, which
                         // the takeover changes, so a tap there only takes over at phone size.
                         onTap = { at ->
-                            if (screen.typing) {
+                            if (screen.typing && (pressedOnSeed || session.showingWatchedFrame)) {
+                                // The desk-sized seed shows until the phone-sized attach paints:
+                                // no cell under the finger maps to the program's grid yet.
+                            } else if (screen.typing) {
                                 val col = floor((at.x - padX) / (phoneFont * TerminalMetrics.ADVANCE_EM)).toInt()
                                 val row = floor((at.y - padTop) / (phoneFont * TerminalMetrics.LINE_EM)).toInt()
                                 session.click(col.coerceAtLeast(0), row.coerceAtLeast(0))
@@ -816,7 +823,7 @@ private fun TerminalArea(
                     .onSizeChanged { hintHeight = it.height },
             )
         }
-        if (screen.typing && shape != null) SizeTag(shape.cols, shape.rows)
+        if (screen.typing && shape != null && !session.showingWatchedFrame) SizeTag(shape.cols, shape.rows)
         if (shape != null && !shape.live) {
             LiveControl(
                 Modifier

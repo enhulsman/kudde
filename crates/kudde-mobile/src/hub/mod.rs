@@ -394,7 +394,68 @@ pub(crate) struct HubCore {
 }
 
 /// Every terminal's size as the event stream reports it, by address.
-pub(crate) type Sizes = Arc<HashMap<String, (u16, u16)>>;
+pub(crate) type Sizes = Arc<Published>;
+
+/// One publication of the sizes. `seq` grows with every publication and
+/// every new connection, across the hub, so a task can say which one it has
+/// handled even when two carry the same sizes (review 192).
+#[derive(Default, PartialEq, Debug)]
+pub(crate) struct Published {
+    pub seq: u64,
+    pub sizes: HashMap<String, (u16, u16)>,
+    /// For each terminal whose size came, changed or went on this
+    /// connection, the publication that last did so. A task that reads only
+    /// the latest publication still sees that a size changed and changed
+    /// back meanwhile (review 208).
+    pub changed: HashMap<String, u64>,
+}
+
+impl Published {
+    fn next_seq() -> u64 {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+
+    /// A connection's first publication: every size it holds is new.
+    pub(crate) fn new(sizes: HashMap<String, (u16, u16)>) -> Self {
+        let seq = Self::next_seq();
+        let changed = sizes.keys().map(|a| (a.clone(), seq)).collect();
+        Published {
+            seq,
+            sizes,
+            changed,
+        }
+    }
+
+    /// The publication after this one on the same connection.
+    pub(crate) fn next(&self, sizes: HashMap<String, (u16, u16)>) -> Self {
+        let seq = Self::next_seq();
+        let mut changed = self.changed.clone();
+        for address in self.sizes.keys().chain(sizes.keys()) {
+            if self.sizes.get(address) != sizes.get(address) {
+                changed.insert(address.clone(), seq);
+            }
+        }
+        Published {
+            seq,
+            sizes,
+            changed,
+        }
+    }
+
+    /// The publication that last changed this terminal's size; 0 for none.
+    #[cfg_attr(not(feature = "vt"), allow(dead_code))]
+    pub(crate) fn changed_at(&self, address: &str) -> u64 {
+        self.changed.get(address).copied().unwrap_or(0)
+    }
+}
+
+impl std::ops::Deref for Published {
+    type Target = HashMap<String, (u16, u16)>;
+    fn deref(&self) -> &Self::Target {
+        &self.sizes
+    }
+}
 
 /// A machine's live connection: what an open terminal attaches through.
 #[derive(Clone)]
@@ -1416,7 +1477,7 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
     ) {
         return Outcome::wait(MachineState::Paused);
     }
-    let (sizes, sizes_rx) = watch::channel::<Sizes>(Arc::new(sizes_of(&lines)));
+    let (sizes, sizes_rx) = watch::channel::<Sizes>(Arc::new(Published::new(sizes_of(&lines))));
     hub.publish_conn(
         name,
         Conn {
@@ -1474,10 +1535,10 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
                 }
                 let now = sizes_of(&lines);
                 sizes.send_if_modified(|s| {
-                    if **s == now {
+                    if s.sizes == now {
                         false
                     } else {
-                        *s = Arc::new(now);
+                        *s = Arc::new(s.next(now));
                         true
                     }
                 });

@@ -68,6 +68,9 @@ class TerminalSession(
     var painted by mutableStateOf(false)
         private set
 
+    var showingWatchedFrame by mutableStateOf(false)
+        private set
+
     private var view: TerminalViewInterface? = null
     private var closed by mutableStateOf(false)
     private var followingChat by mutableStateOf(false)
@@ -116,11 +119,14 @@ class TerminalSession(
 
     private fun applyLive(frame: ByteArray) {
         if (closed) return
-        if (applyFrame(frame)) painted = true
+        if (applyFrame(frame, requireComplete = showingWatchedFrame)) {
+            painted = true
+            showingWatchedFrame = false
+        }
     }
 
-    private fun applyFrame(frame: ByteArray): Boolean {
-        val result = grid.apply(frame) as? FrameResult.Applied ?: return false
+    private fun applyFrame(frame: ByteArray, requireComplete: Boolean = false): Boolean {
+        val result = grid.apply(frame, requireComplete) as? FrameResult.Applied ?: return false
         if (result.full) damage.markAll() else damage.mark(result.rows)
         val now = GridShape(grid.cols, grid.rows, grid.live)
         if (now != shape) shape = now
@@ -130,13 +136,18 @@ class TerminalSession(
 
     /** The cached last screen, shown only while nothing live has been drawn; true when shown. */
     fun showCached(frame: ByteArray): Boolean {
-        if (closed || painted) return false
+        if (closed || painted || showingWatchedFrame) return false
         if (frame.size < TerminalGrid.HEADER_LEN) return false
         val header = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
         if ((header.getInt(12) and TerminalGrid.RGB).toUInt() != theme.fg ||
             (header.getInt(16) and TerminalGrid.RGB).toUInt() != theme.bg
         ) return false
         return applyFrame(frame)
+    }
+
+    /** A complete observer image for this visit, replaced by the shown attach's first frame. */
+    fun showWatched(frame: ByteArray) {
+        if (!closed && !painted && applyFrame(frame, requireComplete = true)) showingWatchedFrame = true
     }
 
     /** The person's input: ends a step's wait first ([onInputWithoutView]). */
