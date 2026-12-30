@@ -3,6 +3,8 @@ package dev.kudde.android.ui.changes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +30,8 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -188,6 +192,27 @@ private fun ListBody(list: ChangesList, state: LazyListState, onOpen: (String) -
     }
 }
 
+/**
+ * A press that moves past touch slop on a row is a drag, never a tap (agent-screens spec, "A swipe
+ * on Changes never steps the terminal": Changes stays). A clickable alone keeps its press while the
+ * finger stays inside the row's wide bounds, so a sideways swipe would open the file.
+ * The drag is consumed on the Final pass: the clickable checks it there and cancels, while the
+ * list above has already seen the move unconsumed and can still take it as a scroll.
+ * (Consuming on the Initial pass, as cancelTapOnDrag does, would stop the list scrolling from a row.)
+ */
+private fun Modifier.dragIsNoTap(): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+        var dragged = false
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!dragged && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) dragged = true
+            if (dragged) event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed })
+    }
+}
+
 /** `.frow`: the file, its folder and status word, the counts; a repository is flat and does not open. */
 @Composable
 private fun FileRow(e: ChangesEntry, onOpen: (String) -> Unit) {
@@ -197,7 +222,7 @@ private fun FileRow(e: ChangesEntry, onOpen: (String) -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 60.dp)
             .drawBehind { drawLine(border, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1.dp.toPx()) }
-            .then(if (e.opens) Modifier.clickable(role = Role.Button) { onOpen(e.path) } else Modifier)
+            .then(if (e.opens) Modifier.dragIsNoTap().clickable(role = Role.Button) { onOpen(e.path) } else Modifier)
             .clearAndSetSemantics { contentDescription = r.description }
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,

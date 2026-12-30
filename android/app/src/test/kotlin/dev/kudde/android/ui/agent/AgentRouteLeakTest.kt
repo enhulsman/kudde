@@ -514,6 +514,39 @@ class AgentRouteLeakTest {
     // red until 5.2
     @Test fun aSwipeOnChangesEmptyPartAndRowDoesNotStep() = assertNoLeaks("Changes", listOf("inert", "row"))
 
+    // A drag is never a tap on a row, but the drag still belongs to the list: an upward drag that
+    // starts on a row scrolls Changes and opens nothing, and a plain tap on a row still opens it.
+    @Test fun anUpwardDragFromAChangesRowScrollsTheListAndATapStillOpens() = AgentRouteScenario().use {
+        it.routePorts = it.rig.ports.withListedChanges(List(30) { i -> "docs/page-$i.md" })
+        it.show()
+        it.changes()
+        fun row(name: String) = semanticsNodes().firstOrNull { n -> n.descriptions().any { d -> name in d } }
+        it.rig.await("listed Changes rows are drawn") { it.draw(); row("page-1.md") != null }
+        val scroller = unmergedSemanticsNodes().single { n ->
+            n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange)
+                ?.maxValue()?.let { max -> max > 0f } == true
+        }
+        val range = scroller.config[androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange]
+        val before = range.value()
+        it.swipe(row("page-1.md")!!.boundsInWindow, vertical = true)
+        it.draw()
+        assertTrue("the drag scrolls the list", range.value() > before)
+        assertNotNull("the drag opens no file", nodeSaying("Changes"))
+        // Let the drag's fling end: a press on a flinging list only stops it.
+        it.rig.advance(2_000)
+        it.draw()
+        assertNotNull("nor does its fling", nodeSaying("Changes"))
+        val page = Regex("page-\\d+\\.md")
+        val shown = semanticsNodes().filter { n -> n.descriptions().any { d -> page in d } }.sortedBy { n -> n.boundsInWindow.top }
+        val target = shown[shown.size / 2]
+        val name = target.descriptions().firstNotNullOf { d -> page.find(d)?.value }
+        val b = target.boundsInWindow
+        val down = android.os.SystemClock.uptimeMillis()
+        it.touch(android.view.MotionEvent.ACTION_DOWN, b.center.x, b.center.y, down)
+        it.touch(android.view.MotionEvent.ACTION_UP, b.center.x, b.center.y, down)
+        it.rig.await("a tap on a row opens its file") { it.draw(); nodeSaying("Changes") == null && nodeSaying(name) != null }
+    }
+
     // red until 5.2
     @Test fun onlyTheTopScreensNodesExist() = AgentRouteScenario().use {
         it.show(chat = true)
