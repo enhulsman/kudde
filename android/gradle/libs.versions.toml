@@ -11,6 +11,8 @@ robolectric = "4.17"
 # verified). SDK 35, not 36: Robolectric needs Java 21 for 36 and the build runs on 17.
 robolectricAndroidAll = "15-robolectric-13954326-i7"
 roborazzi = "1.77.0"
+# The Keys screen's reorder list (key-bar-editor design D6).
+reorderable = "3.1.0"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
@@ -23,6 +25,7 @@ robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectr
 robolectric-android-all = { module = "org.robolectric:android-all-instrumented", version.ref = "robolectricAndroidAll" }
 roborazzi = { module = "io.github.takahirom.roborazzi:roborazzi", version.ref = "roborazzi" }
 roborazzi-compose = { module = "io.github.takahirom.roborazzi:roborazzi-compose", version.ref = "roborazzi" }
+reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

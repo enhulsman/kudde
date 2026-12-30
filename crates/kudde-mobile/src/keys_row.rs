@@ -16,6 +16,12 @@ pub enum Key {
     Down,
     Left,
     Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Delete,
+    F(u8),
     /// A character, typed or from the shelf.
     Char(char),
 }
@@ -39,8 +45,15 @@ pub enum RowKey {
     Down,
     Left,
     Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Delete,
+    F(u8),
     Enter,
     CtrlC,
+    CtrlChar(char),
     /// A shelf symbol such as `|`, `~`, `/`, `-`.
     Symbol(char),
     /// A character from the phone keyboard.
@@ -76,6 +89,18 @@ impl KeysRow {
                 self.armed.ctrl = true;
                 Key::Char('c')
             }
+            RowKey::CtrlChar(c) if c.is_ascii_lowercase() => {
+                self.armed.ctrl = true;
+                Key::Char(c)
+            }
+            RowKey::CtrlChar(_) => return None,
+            RowKey::Home => Key::Home,
+            RowKey::End => Key::End,
+            RowKey::PageUp => Key::PageUp,
+            RowKey::PageDown => Key::PageDown,
+            RowKey::Delete => Key::Delete,
+            RowKey::F(n @ 1..=12) => Key::F(n),
+            RowKey::F(_) => return None,
             RowKey::Esc => Key::Escape,
             RowKey::Tab => Key::Tab,
             RowKey::ShiftTab => Key::BackTab,
@@ -93,6 +118,28 @@ impl KeysRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_keys_use_and_release_each_sticky_modifier() {
+        let keys = [
+            (RowKey::Home, Key::Home),
+            (RowKey::End, Key::End),
+            (RowKey::PageUp, Key::PageUp),
+            (RowKey::PageDown, Key::PageDown),
+            (RowKey::Delete, Key::Delete),
+        ]
+        .into_iter()
+        .chain((1..=12).map(|n| (RowKey::F(n), Key::F(n))));
+        let mut row = KeysRow::default();
+        for (tap, key) in keys {
+            for modifier in [RowKey::Ctrl, RowKey::Alt] {
+                row.tap(modifier);
+                let held = row.armed();
+                assert_eq!(row.tap(tap), Some((key, held)));
+                assert_eq!(row.armed(), Mods::default());
+            }
+        }
+    }
 
     #[test]
     fn sticky_ctrl_applies_to_the_next_key_only() {

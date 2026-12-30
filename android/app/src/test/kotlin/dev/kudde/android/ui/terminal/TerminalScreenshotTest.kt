@@ -22,6 +22,7 @@ import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.agents.connected
 import dev.kudde.android.ui.agents.row
 import dev.kudde.android.ui.agents.snapshot
+import dev.kudde.android.ui.keys.KeyBar
 import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.ThemeName
 import dev.kudde.android.ui.theme.kuddeColors
@@ -164,6 +165,29 @@ class TerminalScreenshotTest {
         }
     }
 
+    @Test
+    fun customBarTextAt2x() {
+        RuntimeEnvironment.setFontScale(2f)
+        try {
+            val texts = KeyBar.standard.saveText(null, "commit", "git status", false)!!.texts
+            val row = listOf("esc", "ctrl", "alt", "keyboard", "shift_tab", "pgup", "f12", "text:1")
+            val bar = KeyBar.repair(listOf(row), texts)
+            val size = phoneSizeFor(heightDp = 915 - 64 - 34 - 48)
+            val session = session(TermPhase.Typing, SessionFixture.frame(size.cols, size.rows, wide = false, bottom = true))
+            capture("terminal-text-key-font2x-graphite", session, typing(), keyBar = bar)
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
+    }
+
+    @Test
+    fun customBarArrows() {
+        val bar = KeyBar.standard.remove("up")!!.add("arrows")!!
+        val size = phoneSizeFor(heightDp = 915 - 64 - 34 - 48 - 48)
+        val session = session(TermPhase.Typing, SessionFixture.frame(size.cols, size.rows, wide = false, bottom = true))
+        capture("terminal-arrows-key-graphite", session, typing(), keyBar = bar)
+    }
+
     /** Render 5: the compose sheet over the terminal, above the keyboard. */
     @Test
     fun composeGraphite() {
@@ -243,6 +267,7 @@ class TerminalScreenshotTest {
         chat: (() -> Unit)? = null,
         changes: (() -> Unit)? = null,
         dark: Boolean = true,
+        keyBar: KeyBar = KeyBar.standard,
     ) {
         val ui = terminalUi(hub, key, res)
         val actions = TerminalActions(onBack = {}, onOpen = {}, onSwipe = { false }, onPhoneGrid = {})
@@ -250,7 +275,7 @@ class TerminalScreenshotTest {
             KuddeTheme(dark = dark) {
                 Column {
                     Box(Modifier.fillMaxWidth().weight(1f)) {
-                        TerminalScreen(ui, session, screen, actions, TerminalInputHandle.None, composeFocus = composeFocus, onChat = chat, onChanges = changes)
+                        TerminalScreen(ui, session, screen, actions, TerminalInputHandle.None, composeFocus = composeFocus, onChat = chat, onChanges = changes, keyBar = keyBar)
                     }
                     if (keyboardDp > 0) {
                         Box(Modifier.fillMaxWidth().height(keyboardDp.dp).background(KuddeTheme.colors.canvas))

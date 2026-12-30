@@ -16,13 +16,13 @@
 //!   connection. Dropping the command sender ends the task and detaches.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use herdr_proto::rpc::{CallError, StreamItem};
 use herdr_proto::viewer::{Attached, Mode, Viewer};
 use serde_json::json;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::hub::{Conn, HubCore};
@@ -35,6 +35,65 @@ const FRAME_GAP: Duration = Duration::from_millis(8);
 /// A failed attach is tried again after this long, or on a reconnect.
 const RETRY: Duration = Duration::from_secs(3);
 
+const PLAIN_EXPIRY: Duration = Duration::from_secs(1);
+const PLAIN_CAPACITY: usize = 8;
+
+/// A distinct shared identity for every typing attach, even on the same connection.
+#[derive(Debug)]
+pub(crate) struct Attachment {
+    machine: Arc<str>,
+    terminal: Arc<str>,
+    epoch: u64,
+}
+
+type Live = Arc<watch::Sender<Option<Arc<Attachment>>>>;
+
+#[derive(Debug)]
+pub(crate) struct Plain {
+    text: String,
+    enter: bool,
+    attachment: Arc<Attachment>,
+    activated: Instant,
+    _slot: OwnedSemaphorePermit,
+}
+
+#[derive(Debug)]
+struct ArrowDrag {
+    id: u64,
+    attachment: Arc<Attachment>,
+    first: AtomicBool,
+    repeat_generation: AtomicU64,
+}
+
+#[derive(Debug)]
+struct Repeat {
+    drag: Arc<ArrowDrag>,
+    generation: u64,
+    _slot: OwnedSemaphorePermit,
+}
+
+#[derive(Debug)]
+pub(crate) struct Arrow {
+    attachment: Arc<Attachment>,
+    key: Key,
+    mods: Mods,
+    repeat: Option<Repeat>,
+}
+
+fn is_current(
+    live: &Live,
+    conns: &watch::Receiver<Option<Conn>>,
+    attachment: &Arc<Attachment>,
+) -> bool {
+    live.borrow()
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, attachment))
+        && conns
+            .borrow()
+            .as_ref()
+            .is_some_and(|conn| conn.epoch == attachment.epoch && !conn.client.is_ended())
+}
+
 /// What the screen asks of the open terminal.
 #[derive(Debug)]
 pub(crate) enum Cmd {
@@ -42,6 +101,8 @@ pub(crate) enum Cmd {
     Theme(crate::TerminalTheme),
     /// A key press, typed or from the keys row, with its modifiers.
     Key(Key, Mods),
+    Plain(Plain),
+    Arrow(Arrow),
     /// Compose text, pasted without Enter.
     Paste(String),
     /// Scroll the view by rows; up is negative.
@@ -98,10 +159,13 @@ pub(crate) fn spawn(
     let (tx, rx) = mpsc::unbounded_channel();
     let conns = hub.connection(machine);
     let paused = Arc::<AtomicBool>::default();
+    let live = Arc::new(watch::channel(None).0);
     let task = Task {
         hub: hub.clone(),
         conns: conns.clone(),
-        address: address.to_owned(),
+        machine: machine.into(),
+        address: address.into(),
+        live: live.clone(),
         phone,
         lead,
         cmds: rx,
@@ -114,6 +178,11 @@ pub(crate) fn spawn(
     hub.runtime().spawn(task.run());
     Term {
         cmds: tx,
+        live,
+        plain_slots: Arc::new(Semaphore::new(PLAIN_CAPACITY)),
+        repeat_slot: Arc::new(Semaphore::new(1)),
+        next_drag: 0,
+        drag: None,
         conns,
         paused,
         bracketed,
@@ -131,15 +200,124 @@ pub(crate) fn spawn(
 /// terminal. Text taken while it attaches waits in the queue for the attach.
 pub(crate) struct Term {
     cmds: mpsc::UnboundedSender<Cmd>,
+    live: Live,
+    plain_slots: Arc<Semaphore>,
+    repeat_slot: Arc<Semaphore>,
+    next_drag: u64,
+    drag: Option<Arc<ArrowDrag>>,
     conns: watch::Receiver<Option<Conn>>,
     /// Set by the task while it waits after a failed attach or an ended terminal.
     paused: Arc<AtomicBool>,
     bracketed: Arc<AtomicBool>,
 }
 
+impl Drop for Term {
+    fn drop(&mut self) {
+        self.live.send_replace(None);
+    }
+}
+
 impl Term {
     pub(crate) fn send(&self, cmd: Cmd) -> Result<(), mpsc::error::SendError<Cmd>> {
+        if matches!(cmd, Cmd::Watch) {
+            self.live.send_replace(None);
+        }
         self.cmds.send(cmd)
+    }
+
+    pub(crate) fn typing_attachment(&self) -> Option<Arc<Attachment>> {
+        let attachment = self.live.borrow().clone()?;
+        is_current(&self.live, &self.conns, &attachment).then_some(attachment)
+    }
+
+    pub(crate) fn type_plain(
+        &self,
+        attachment: Arc<Attachment>,
+        text: String,
+        enter: bool,
+        activated: Instant,
+    ) {
+        let Ok(slot) = self.plain_slots.clone().try_acquire_owned() else {
+            return;
+        };
+        let _ = self.send(Cmd::Plain(Plain {
+            text,
+            enter,
+            attachment,
+            activated,
+            _slot: slot,
+        }));
+    }
+
+    pub(crate) fn begin_arrows(&mut self) -> Option<u64> {
+        if let Some(old) = &self.drag {
+            self.end_arrows(old.id);
+        }
+        let attachment = self.typing_attachment()?;
+        self.next_drag += 1;
+        self.drag = Some(Arc::new(ArrowDrag {
+            id: self.next_drag,
+            attachment,
+            first: AtomicBool::new(true),
+            repeat_generation: AtomicU64::new(0),
+        }));
+        Some(self.next_drag)
+    }
+
+    pub(crate) fn arrow(
+        &self,
+        id: u64,
+        key: Key,
+        repeating: bool,
+        take_mods: impl FnOnce() -> Mods,
+    ) -> bool {
+        let Some(drag) = self.drag.as_ref().filter(|drag| drag.id == id) else {
+            return false;
+        };
+        if !is_current(&self.live, &self.conns, &drag.attachment) {
+            return false;
+        }
+        let repeat = if repeating {
+            if drag.first.load(Ordering::Acquire) {
+                return true;
+            }
+            // Keep the slot occupied all the way through transport handoff.
+            let Ok(slot) = self.repeat_slot.clone().try_acquire_owned() else {
+                return true;
+            };
+            Some(Repeat {
+                generation: drag.repeat_generation.load(Ordering::Acquire),
+                drag: drag.clone(),
+                _slot: slot,
+            })
+        } else {
+            None
+        };
+        let mods = if !repeating && drag.first.swap(false, Ordering::AcqRel) {
+            take_mods()
+        } else {
+            Mods::default()
+        };
+        self.send(Cmd::Arrow(Arrow {
+            attachment: drag.attachment.clone(),
+            key,
+            mods,
+            repeat,
+        }))
+        .is_ok()
+    }
+
+    pub(crate) fn cancel_arrow_repeat(&self, id: u64) {
+        if let Some(drag) = self.drag.as_ref().filter(|drag| drag.id == id) {
+            drag.repeat_generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    pub(crate) fn end_arrows(&mut self, id: u64) {
+        if self.drag.as_ref().is_some_and(|drag| drag.id == id) {
+            self.cancel_arrow_repeat(id);
+            self.drag = None;
+        }
     }
 
     /// Whether input sent now reaches an attach (see [`Term`]).
@@ -183,7 +361,9 @@ struct Task {
     theme: Option<crate::TerminalTheme>,
     hub: Arc<HubCore>,
     conns: watch::Receiver<Option<Conn>>,
-    address: String,
+    machine: Arc<str>,
+    address: Arc<str>,
+    live: Live,
     phone: (u16, u16),
     /// Open (and reopen after a reconnect) at the phone's size, not watching.
     lead: bool,
@@ -220,7 +400,7 @@ impl Task {
                 return;
             };
             self.state(TermPhase::Attaching, None);
-            let before = conn.sizes.borrow().get(&self.address).copied();
+            let before = conn.sizes.borrow().get(self.address.as_ref()).copied();
             let mode = if self.lead {
                 Mode::Typing
             } else {
@@ -241,6 +421,7 @@ impl Task {
                     Over::Pause
                 }
             };
+            self.live.send_replace(None);
             match over {
                 Over::Closed => return,
                 Over::Lost => {}
@@ -316,7 +497,7 @@ impl Task {
                 return;
             }
             let Ok(t) = client
-                .call("terminal.get", json!({"terminal": address}))
+                .call("terminal.get", json!({"terminal": address.as_ref()}))
                 .await
             else {
                 return;
@@ -333,7 +514,7 @@ impl Task {
         });
     }
 
-    fn fresh_vt(&mut self, attached: &Attached) -> Option<vt::Terminal> {
+    fn fresh_vt(&mut self, epoch: u64, attached: &Attached) -> Option<vt::Terminal> {
         self.bracketed.store(false, Ordering::Relaxed);
         match vt::Terminal::new(attached.cols, attached.rows) {
             Ok(mut t) => {
@@ -352,6 +533,13 @@ impl Task {
                     Mode::Watching => TermPhase::Watching,
                     Mode::Typing => TermPhase::Typing,
                 };
+                if attached.mode == Mode::Typing {
+                    self.live.send_replace(Some(Arc::new(Attachment {
+                        machine: self.machine.clone(),
+                        terminal: self.address.clone(),
+                        epoch,
+                    })));
+                }
                 self.state(phase, Some((attached.cols, attached.rows)));
                 Some(t)
             }
@@ -377,12 +565,15 @@ impl Task {
         attached: Attached,
         mut seen: Option<(u16, u16)>,
     ) -> Over {
-        let Some(mut vt) = self.fresh_vt(&attached) else {
+        let Some(mut vt) = self.fresh_vt(conn.epoch, &attached) else {
             return Over::Pause;
         };
         let mut sizes = conn.sizes.clone();
         // Look at the current size once at the start, whatever was marked seen.
         sizes.mark_changed();
+        // A closed sizes channel answers changed() at once, forever: stop
+        // watching it then, or this loop never goes idle.
+        let mut sizes_open = true;
         let mut dirty = false;
         let mut next_frame = Instant::now();
         loop {
@@ -394,6 +585,7 @@ impl Task {
                         dirty = true;
                     }
                     StreamItem::Closed(_) => {
+                        self.live.send_replace(None);
                         self.flush(&mut vt, &mut dirty);
                         self.state(TermPhase::Ended { reason: "The terminal closed".into() }, None);
                         return Over::Pause;
@@ -415,21 +607,25 @@ impl Task {
                         return Over::Lost;
                     }
                 }
-                changed = sizes.changed() => {
+                changed = sizes.changed(), if sizes_open => {
                     if changed.is_err() {
+                        sizes_open = false;
                         continue;
                     }
-                    let size = sizes.borrow_and_update().get(&self.address).copied();
+                    let size = sizes.borrow_and_update().get(self.address.as_ref()).copied();
                     if size == seen {
                         continue;
                     }
                     seen = size;
                     if let Some((c, r)) = size {
                         let before = (c, r);
+                        if !viewer.attachment_sizes().any(|size| size == before) {
+                            self.live.send_replace(None);
+                        }
                         match viewer.size_changed(c, r).await {
                             Ok(Some(a)) => {
                                 self.check_observe_size(conn, Some(before), &a);
-                                let Some(t) = self.fresh_vt(&a) else { return Over::Pause };
+                                let Some(t) = self.fresh_vt(conn.epoch, &a) else { return Over::Pause };
                                 vt = t;
                                 dirty = false;
                             }
@@ -453,15 +649,36 @@ impl Task {
                         }
                         Cmd::Key(key, mods) => {
                             let bytes = vt.encode_key(key, mods);
-                            if let Err(over) = self.input(&mut viewer, &mut vt, &mut dirty, &bytes).await {
+                            if let Err(over) = self.input(conn.epoch, &mut viewer, &mut vt, &mut dirty, &bytes).await {
                                 return over;
+                            }
+                        }
+                        Cmd::Plain(plain) => {
+                            if self.deliver_plain(&viewer, &mut vt, &sizes, seen, plain).await {
+                                vt.scroll_to_live();
+                                dirty = true;
+                            }
+                        }
+                        Cmd::Arrow(arrow) => {
+                            let guard = self.typing_guard(&viewer, &sizes, seen, arrow.attachment);
+                            // Hold the permit on this task until the result. The writer
+                            // also checks the repeat generation immediately before handoff.
+                            let condition = arrow.repeat.as_ref().map(|repeat| (repeat.drag.clone(), repeat.generation));
+                            let current = move || guard() && condition.as_ref().is_none_or(|(drag, generation)|
+                                drag.repeat_generation.load(Ordering::Acquire) == *generation);
+                            if current() {
+                                let bytes = vt.encode_key(arrow.key, arrow.mods);
+                                if !bytes.is_empty() && viewer.write_current(&bytes, current).await {
+                                    vt.scroll_to_live();
+                                    dirty = true;
+                                }
                             }
                         }
                         // Refused (nothing typed) when a line break would run as Enter;
                         // the view already said so when the mode was off then.
                         Cmd::Paste(text) => {
                             if let Some(bytes) = vt::keys::paste_bytes(&text, vt.bracketed_paste())
-                                && let Err(over) = self.input(&mut viewer, &mut vt, &mut dirty, &bytes).await
+                                && let Err(over) = self.input(conn.epoch, &mut viewer, &mut vt, &mut dirty, &bytes).await
                             {
                                 return over;
                             }
@@ -470,7 +687,7 @@ impl Task {
                         // main screen scrolls the phone's own scrollback.
                         Cmd::Scroll(rows) => match vt.program_scroll(rows) {
                             Some(bytes) => {
-                                if let Err(over) = self.input(&mut viewer, &mut vt, &mut dirty, &bytes).await {
+                                if let Err(over) = self.input(conn.epoch, &mut viewer, &mut vt, &mut dirty, &bytes).await {
                                     return over;
                                 }
                             }
@@ -485,7 +702,7 @@ impl Task {
                         }
                         Cmd::Click(col, row) if viewer.mode() == Mode::Typing => {
                             if let Some(bytes) = vt.program_click(col, row)
-                                && let Err(over) = self.input(&mut viewer, &mut vt, &mut dirty, &bytes).await
+                                && let Err(over) = self.input(conn.epoch, &mut viewer, &mut vt, &mut dirty, &bytes).await
                             {
                                 return over;
                             }
@@ -494,10 +711,13 @@ impl Task {
                         Cmd::Lead | Cmd::Watch => {
                             // A reattach after a reconnect keeps the choice.
                             self.lead = matches!(cmd, Cmd::Lead);
+                            if !self.lead {
+                                self.live.send_replace(None);
+                            }
                             let r = if self.lead { viewer.lead().await } else { viewer.step_back().await };
                             match r {
                                 Ok(Some(a)) => {
-                                    let Some(t) = self.fresh_vt(&a) else {
+                                    let Some(t) = self.fresh_vt(conn.epoch, &a) else {
                                         return Over::Pause;
                                     };
                                     vt = t;
@@ -537,10 +757,63 @@ impl Task {
         }
     }
 
+    fn typing_guard(
+        &self,
+        viewer: &Viewer,
+        sizes: &watch::Receiver<crate::hub::Sizes>,
+        seen: Option<(u16, u16)>,
+        attachment: Arc<Attachment>,
+    ) -> impl Fn() -> bool + Clone + Send + Sync + 'static + use<> {
+        let compatible: Arc<[_]> = viewer.attachment_sizes().collect();
+        let conns = self.conns.clone();
+        let live = self.live.clone();
+        let sizes = sizes.clone();
+        let same_target = attachment.machine == self.machine && attachment.terminal == self.address;
+        move || {
+            same_target
+                && is_current(&live, &conns, &attachment)
+                && sizes
+                    .borrow()
+                    .get(attachment.terminal.as_ref())
+                    .is_none_or(|size| Some(*size) == seen || compatible.contains(size))
+        }
+    }
+
+    async fn deliver_plain(
+        &self,
+        viewer: &Viewer,
+        vt: &mut vt::Terminal,
+        sizes: &watch::Receiver<crate::hub::Sizes>,
+        seen: Option<(u16, u16)>,
+        plain: Plain,
+    ) -> bool {
+        let guard = self.typing_guard(viewer, sizes, seen, plain.attachment);
+        let deadline = plain.activated + PLAIN_EXPIRY;
+        let current = move || Instant::now() < deadline && guard();
+        let mut wrote = false;
+        for key in plain
+            .text
+            .chars()
+            .map(Key::Char)
+            .chain(plain.enter.then_some(Key::Enter))
+        {
+            if !current() {
+                break;
+            }
+            let bytes = vt.encode_key(key, Mods::default());
+            if bytes.is_empty() || !viewer.write_current(&bytes, current.clone()).await {
+                break;
+            }
+            wrote = true;
+        }
+        wrote
+    }
+
     /// Typed input: back to the bottom, then through the viewer, which
     /// reattaches at the phone's size on the first input.
     async fn input(
         &mut self,
+        epoch: u64,
         viewer: &mut Viewer,
         vt: &mut vt::Terminal,
         dirty: &mut bool,
@@ -553,7 +826,7 @@ impl Task {
         *dirty = true;
         match viewer.input(bytes).await {
             Ok(Some(a)) => {
-                let Some(t) = self.fresh_vt(&a) else {
+                let Some(t) = self.fresh_vt(epoch, &a) else {
                     return Err(Over::Pause);
                 };
                 *vt = t;
@@ -566,6 +839,7 @@ impl Task {
     }
 
     fn failed(&mut self, e: CallError) -> Over {
+        self.live.send_replace(None);
         self.state(
             TermPhase::Failed {
                 detail: e.to_string(),
@@ -580,7 +854,7 @@ impl Task {
             (conn.client.clone(), self.address.clone(), self.sink.clone());
         self.hub.runtime().spawn(async move {
             let r = client
-                .call("terminal.interrupt", json!({"terminal": address}))
+                .call("terminal.interrupt", json!({"terminal": address.as_ref()}))
                 .await;
             sink.interrupted(interrupt_report(r));
         });

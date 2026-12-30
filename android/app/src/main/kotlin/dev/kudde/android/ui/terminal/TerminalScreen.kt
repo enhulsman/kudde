@@ -1,5 +1,7 @@
 package dev.kudde.android.ui.terminal
 
+import dev.kudde.android.ui.keys.KeyBar
+import dev.kudde.android.ui.keys.TextKey
 import dev.kudde.android.ui.agent.AgentMotion
 import dev.kudde.android.ui.agents.AgentsHome
 import dev.kudde.android.ui.agents.agentSheet
@@ -258,6 +260,7 @@ fun TerminalScreen(
     /** The title bar's hint (task 4.8): shown over the area's top while the bar has a map and it is due. */
     hint: dev.kudde.android.ui.hint.TitleBarHintSetting? = null,
     renderer: TerminalRenderer? = null,
+    keyBar: KeyBar = KeyBar.standard,
 ) {
     val c = KuddeTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -276,10 +279,14 @@ fun TerminalScreen(
             )
             ui.queue?.let { QueueStripRow(it) { actions.onOpen(it.next) } }
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                TerminalArea(session, screen, actions, input, keysShown, ui.key.machine, renderer, hint.takeIf { ui.map != null })
+                TerminalArea(session, screen, actions, input, keysShown, keyBar.rows.size, ui.key.machine,
+                    renderer, hint.takeIf { ui.map != null })
             }
             if (keysShown) {
                 KeysRow(
+                    bar = keyBar,
+                    onText = { session.typePlain(it.text, it.enter) },
+                    arrows = { ArrowsKey(session) },
                     armed = session.armed,
                     onTap = session::tap,
                     onInterrupt = session::interrupt,
@@ -640,6 +647,7 @@ private fun TerminalArea(
     actions: TerminalActions,
     input: TerminalInputHandle,
     keysShown: Boolean,
+    keyRows: Int,
     machine: String,
     heldRenderer: TerminalRenderer?,
     hint: dev.kudde.android.ui.hint.TitleBarHintSetting? = null,
@@ -670,9 +678,11 @@ private fun TerminalArea(
         val padX = with(density) { KuddeLayout.terminalPaddingX.toPx() }
         val padTop = with(density) { KuddeLayout.terminalPaddingTop.toPx() }
         val phoneFont = with(density) { KuddeType.terminalPhone.fontSize.toPx() }
-        // The phone's grid always leaves room for the two keys rows, which typing shows.
-        val keysPx = if (keysShown) 0f else with(density) { KuddeLayout.keysRowHeight.toPx() } * 2
-        val phone = phoneGrid(widthPx, heightPx - keysPx, padX, padTop, phoneFont)
+        val phone = phoneGridWithKeyBar(
+            widthPx, heightPx, padX, padTop, phoneFont, keyRows,
+            if (keysShown) keyRows else 0,
+            with(density) { KuddeLayout.keysRowHeight.toPx() },
+        )
         SideEffect { actions.onPhoneGrid(phone) }
 
         // Only the grid's size and whether it is live recompose; a frame alone redraws the canvas.
@@ -952,67 +962,112 @@ private fun SelectionLayer(text: String, session: TerminalSession, onDone: () ->
 
 // --- Keys row ----------------------------------------------------------------
 
-internal sealed interface RowKey {
-    data class Tap(val label: String, val key: RowKeyTap, val description: Int? = null) : RowKey
-    data object Keyboard : RowKey
-    data object Compose : RowKey
+private data class KeyTap(val label: String, val tap: RowKeyTap, @StringRes val name: Int)
+
+private val keyTaps = mapOf(
+    "esc" to KeyTap("esc", RowKeyTap.Esc, R.string.key_esc),
+    "ctrl" to KeyTap("ctrl", RowKeyTap.Ctrl, R.string.key_ctrl),
+    "alt" to KeyTap("alt", RowKeyTap.Alt, R.string.key_alt),
+    "tab" to KeyTap("tab", RowKeyTap.Tab, R.string.key_tab),
+    "dash" to KeyTap("-", RowKeyTap.Symbol("-"), R.string.key_dash),
+    "slash" to KeyTap("/", RowKeyTap.Symbol("/"), R.string.key_slash),
+    "up" to KeyTap("↑", RowKeyTap.Up, R.string.key_up),
+    "tilde" to KeyTap("~", RowKeyTap.Symbol("~"), R.string.key_tilde),
+    "ctrl:c" to KeyTap("^C", RowKeyTap.CtrlC, R.string.key_ctrl_c),
+    "shift_tab" to KeyTap("⇧⇥", RowKeyTap.ShiftTab, R.string.key_shift_tab),
+    "backslash" to KeyTap("\\", RowKeyTap.Symbol("\\"), R.string.key_backslash),
+    "enter" to KeyTap("⏎", RowKeyTap.Enter, R.string.key_enter),
+    "pipe" to KeyTap("|", RowKeyTap.Symbol("|"), R.string.key_pipe),
+    "left" to KeyTap("←", RowKeyTap.Left, R.string.key_left),
+    "down" to KeyTap("↓", RowKeyTap.Down, R.string.key_down),
+    "right" to KeyTap("→", RowKeyTap.Right, R.string.key_right),
+    "home" to KeyTap("home", RowKeyTap.Home, R.string.key_home),
+    "end" to KeyTap("end", RowKeyTap.End, R.string.key_end),
+    "pgup" to KeyTap("pgup", RowKeyTap.PageUp, R.string.key_page_up),
+    "pgdn" to KeyTap("pgdn", RowKeyTap.PageDown, R.string.key_page_down),
+    "del" to KeyTap("del", RowKeyTap.Delete, R.string.key_delete),
+)
+
+/** What a key shows in the bar: a text key's label, `^R` for ctrl + letter, else its fixed label ("pgup", "f5"). */
+internal fun keyLabel(id: String, text: TextKey?): String =
+    text?.label ?: keyTaps[id]?.label ?: if (id.startsWith("ctrl:")) "^${id.last().uppercase()}" else id
+
+internal fun spokenKey(id: String, text: TextKey?, res: Resources): String {
+    keyTaps[id]?.let { return res.getString(it.name) }
+    return when {
+        text != null -> res.getString(
+            if (text.enter) R.string.key_text_enter else R.string.key_text,
+            text.label, text.text,
+        )
+        id == KeyBar.KEYBOARD -> res.getString(R.string.key_keyboard)
+        id == "compose" -> res.getString(R.string.key_compose)
+        id == "arrows" -> res.getString(R.string.key_arrows)
+        id.startsWith("ctrl:") -> res.getString(R.string.key_ctrl_letter, id.last().uppercase())
+        else -> res.getString(R.string.key_function, id.drop(1).toInt())
+    }
 }
 
 /**
- * The two keys rows (design-tokens.json `components.keysRow`, 2026-11-03),
- * Termux-like: modifiers and the stop and enter keys on the left, away from
- * the arrows; the keyboard key in the middle of the top row, compose under it.
- */
-internal val KEY_LINES: List<List<RowKey>> = listOf(
-    listOf(
-        RowKey.Tap("esc", RowKeyTap.Esc, R.string.key_esc),
-        RowKey.Tap("ctrl", RowKeyTap.Ctrl, R.string.key_ctrl),
-        RowKey.Tap("alt", RowKeyTap.Alt, R.string.key_alt),
-        RowKey.Tap("tab", RowKeyTap.Tab, R.string.key_tab),
-        RowKey.Keyboard,
-        RowKey.Tap("-", RowKeyTap.Symbol("-"), R.string.key_dash),
-        RowKey.Tap("/", RowKeyTap.Symbol("/"), R.string.key_slash),
-        RowKey.Tap("↑", RowKeyTap.Up, R.string.key_up),
-        RowKey.Tap("~", RowKeyTap.Symbol("~"), R.string.key_tilde),
-    ),
-    listOf(
-        RowKey.Tap("^C", RowKeyTap.CtrlC, R.string.key_ctrl_c),
-        RowKey.Tap("⇧⇥", RowKeyTap.ShiftTab, R.string.key_shift_tab),
-        RowKey.Tap("\\", RowKeyTap.Symbol("\\"), R.string.key_backslash),
-        RowKey.Tap("⏎", RowKeyTap.Enter, R.string.key_enter),
-        RowKey.Compose,
-        RowKey.Tap("|", RowKeyTap.Symbol("|"), R.string.key_pipe),
-        RowKey.Tap("←", RowKeyTap.Left, R.string.key_left),
-        RowKey.Tap("↓", RowKeyTap.Down, R.string.key_down),
-        RowKey.Tap("→", RowKeyTap.Right, R.string.key_right),
-    ),
-)
-
-/**
- * `.keys`: two rows of nine, 48 dp each, on chrome, always both while typing.
- * Ctrl and alt latch (solid) while held for the next key; a long press on
- * esc interrupts the agent; the keyboard key shows and hides the keyboard.
+ * The keys row as a picture (the Keys screen's preview, key-bar-editor design
+ * D6): drawn by the terminal's own [KeysRow] at the terminal's size, with no
+ * touch handling and nothing a screen reader reads.
  */
 @Composable
+internal fun KeyBarPreview(bar: KeyBar, modifier: Modifier = Modifier) {
+    val c = KuddeTheme.colors
+    Box(modifier.fillMaxWidth().clearAndSetSemantics {}) {
+        KeysRow(
+            bar = bar,
+            armed = uniffi.kudde_mobile.Armed(ctrl = false, alt = false),
+            onTap = {}, onText = {}, onInterrupt = {}, onCompose = {}, onKeyboard = {},
+            arrows = {
+                Box(
+                    Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(KuddeRadius.key)).background(c.raised),
+                    contentAlignment = Alignment.Center,
+                ) { LineIconImage(LineIcon.Arrows, c.fg, 18.dp) }
+            },
+            interactive = false,
+        )
+    }
+}
+
+@Composable
 private fun KeysRow(
+    bar: KeyBar,
     armed: uniffi.kudde_mobile.Armed,
     onTap: (RowKeyTap) -> Unit,
+    onText: (TextKey) -> Unit,
+    arrows: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
     onInterrupt: () -> Unit,
     onCompose: () -> Unit,
     onKeyboard: () -> Unit,
+    /** False for the Keys screen's preview: the keys take no touch. */
+    interactive: Boolean = true,
 ) {
     val c = KuddeTheme.colors
     val view = LocalView.current
+    val res = view.resources
     Column(Modifier.fillMaxWidth().background(c.chrome)) {
-        for (line in KEY_LINES) {
+        for (line in bar.rows) {
             KeyLine {
-                for (key in line) {
-                    when (key) {
-                        RowKey.Keyboard -> IconKey(LineIcon.Keyboard, R.string.key_keyboard, outlined = false, onClick = onKeyboard)
-                        RowKey.Compose -> IconKey(LineIcon.Pen, R.string.key_compose, outlined = true, onClick = onCompose)
-                        is RowKey.Tap -> {
-                            val latched = (key.key == RowKeyTap.Ctrl && armed.ctrl) || (key.key == RowKeyTap.Alt && armed.alt)
-                            val hold = if (key.key == RowKeyTap.Esc) {
+                for (id in line) {
+                    val text = bar.text(id)
+                    when {
+                        id == KeyBar.KEYBOARD -> IconKey(LineIcon.Keyboard, R.string.key_keyboard, outlined = false,
+                            onClick = onKeyboard, interactive = interactive)
+                        id == "compose" -> IconKey(LineIcon.Pen, R.string.key_compose, outlined = true,
+                            onClick = onCompose, interactive = interactive)
+                        id == "arrows" -> arrows()
+                        text != null -> Key(text.label, spokenKey(id, text, res), false,
+                            onClick = { onText(text) }, places = KeyBar.places(id), interactive = interactive)
+                        else -> {
+                            val known = keyTaps[id]
+                            val ctrl = id.startsWith("ctrl:")
+                            val label = known?.label ?: if (ctrl) "^${id.last().uppercase()}" else id
+                            val tap = known?.tap ?: if (ctrl) RowKeyTap.CtrlChar(id.takeLast(1))
+                                else RowKeyTap.F(id.drop(1).toUByte())
+                            val latched = (tap == RowKeyTap.Ctrl && armed.ctrl) || (tap == RowKeyTap.Alt && armed.alt)
+                            val hold = if (tap == RowKeyTap.Esc) {
                                 {
                                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                     onInterrupt()
@@ -1020,7 +1075,8 @@ private fun KeysRow(
                             } else {
                                 null
                             }
-                            Key(key.label, key.description, latched, onClick = { onTap(key.key) }, onLongClick = hold)
+                            Key(label, spokenKey(id, null, res), latched, onClick = { onTap(tap) }, onLongClick = hold,
+                                interactive = interactive)
                         }
                     }
                 }
@@ -1046,28 +1102,29 @@ private fun KeyLine(content: @Composable androidx.compose.foundation.layout.RowS
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.Key(
     label: String,
-    description: Int?,
+    spoken: String,
     latched: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    places: Int = 1,
+    interactive: Boolean = true,
 ) {
     val c = KuddeTheme.colors
-    val spoken = description?.let { stringResource(it) }
     Box(
         Modifier
-            .weight(1f)
+            .weight(places.toFloat())
             .height(40.dp)
             .clip(RoundedCornerShape(KuddeRadius.key))
             .background(if (latched) c.solid else c.raised)
-            .combinedClickableCompat(onClick, onLongClick)
-            .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier),
+            .then(if (interactive) Modifier.combinedClickableCompat(onClick, onLongClick) else Modifier)
+            .semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
     ) {
         // At large font sizes a label shrinks to fit its key rather than being cut ("ctr").
         BasicText(
             label,
             // The key's spoken name says it; read the label too and TalkBack says "Dash, dash".
-            modifier = if (spoken != null) Modifier.clearAndSetSemantics {} else Modifier,
+            modifier = Modifier.clearAndSetSemantics {},
             style = KuddeType.keysRow.copy(color = if (latched) c.solidFg else c.fg),
             maxLines = 1,
             // No wrapping: a label too wide must count as overflowing its width, which shrinks it.
@@ -1079,7 +1136,11 @@ private fun androidx.compose.foundation.layout.RowScope.Key(
 
 /** An icon key: the keyboard key (raised, like the others) or compose (outlined with the input colour). */
 @Composable
-private fun androidx.compose.foundation.layout.RowScope.IconKey(icon: LineIcon, description: Int, outlined: Boolean, onClick: () -> Unit) {
+private fun androidx.compose.foundation.layout.RowScope.IconKey(
+    icon: LineIcon, description: Int, outlined: Boolean,
+    onClick: () -> Unit,
+    interactive: Boolean = true,
+) {
     val c = KuddeTheme.colors
     val shape = RoundedCornerShape(KuddeRadius.key)
     val spoken = stringResource(description)
@@ -1089,7 +1150,7 @@ private fun androidx.compose.foundation.layout.RowScope.IconKey(icon: LineIcon, 
             .height(40.dp)
             .clip(shape)
             .then(if (outlined) Modifier.border(KuddeBorder.thin, c.input, shape) else Modifier.background(c.raised))
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(if (interactive) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .semantics { contentDescription = spoken },
         contentAlignment = Alignment.Center,
     ) {

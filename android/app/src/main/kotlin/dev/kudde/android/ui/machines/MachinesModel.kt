@@ -108,6 +108,8 @@ data class MachinesUi(
     val stayConnectedDetail: String = "",
     /** The Theme row's second line (themeRowDetail); null leaves the row out, as screens drawn before it. */
     val themeDetail: String? = null,
+    /** The Keys row's second line ("2 rows, 18 keys", keysRowDetail); null leaves the row out, as screens drawn before it. */
+    val keysDetail: String? = null,
 )
 
 /**
@@ -124,6 +126,7 @@ fun machinesUi(
     alerts: PhoneAlerts? = null,
     stayConnected: StayConnectedRow = StayConnectedRow.Off,
     themeDetail: String? = null,
+    keysDetail: String? = null,
 ): MachinesUi =
     MachinesUi(
         machines = snapshot.machines.map { m ->
@@ -150,6 +153,7 @@ fun machinesUi(
             },
         ),
         themeDetail = themeDetail,
+        keysDetail = keysDetail,
     )
 
 private fun machineCard(m: MachineView, nowMs: Long, res: Resources): MachineCardUi {

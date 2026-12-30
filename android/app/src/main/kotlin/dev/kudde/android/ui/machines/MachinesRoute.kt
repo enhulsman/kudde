@@ -37,6 +37,7 @@ import dev.kudde.android.ui.components.rememberWallClock
 import dev.kudde.android.ui.flows.MachineFlows
 import dev.kudde.android.ui.theme.ContrastSetting
 import dev.kudde.android.ui.theme.themeRowDetail
+import dev.kudde.android.ui.keys.keysRowDetail
 import dev.kudde.android.ui.transfer.MachineTransfer
 import dev.kudde.android.ui.transfer.transferNotice
 import uniffi.kudde_mobile.HubException
@@ -105,6 +106,7 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val darkTheme by app.theme.dark.collectAsState()
     val lightTheme by app.theme.light.collectAsState()
     val appearance by app.theme.appearance.collectAsState()
+    val keyBar by app.keyBar.bar.collectAsState()
     val clock = rememberWallClock()
     val res = LocalContext.current.resources
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -219,8 +221,12 @@ fun MachinesRoute(app: KuddeApp, flows: MachineFlows, onBack: (() -> Unit)?) {
     val stayRow = StayConnectedRow.of(stayConnected, permitted && statusShown)
     // Read from the stored choice, never from the configuration (appearance spec).
     val themeDetail = themeRowDetail(res, darkTheme, lightTheme, appearance)
-    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, themeDetail) {
-        machinesUi(snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow, themeDetail)
+    val keysDetail = keysRowDetail(res, keyBar)
+    val machines = remember(snapshot, startError, tick, res, contrast, phoneAlerts, stayRow, themeDetail, keysDetail) {
+        machinesUi(
+            snapshot, startError, Snapshot.withoutReadObservation { clock.value }, res, contrast, phoneAlerts, stayRow,
+            themeDetail, keysDetail,
+        )
     }
     val ui = machines.copy(
         transfer = transferResult?.let { transferNotice(it, res) },

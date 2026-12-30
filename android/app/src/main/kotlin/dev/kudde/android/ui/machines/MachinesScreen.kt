@@ -84,6 +84,8 @@ data class MachinesActions(
     val onImport: () -> Unit,
     /** The "Theme" row: opens the Theme screen (MachineFlows). */
     val onTheme: () -> Unit = {},
+    /** The "Keys" row: opens the Keys screen (MachineFlows). */
+    val onKeys: () -> Unit = {},
     /** The "Text contrast" row: switches to the other choice in place. */
     val onTextContrast: () -> Unit = {},
     /** The "Stay connected" row: turns the option on or off in place (MachinesRoute). */
@@ -180,6 +182,10 @@ private fun MachinesList(ui: MachinesUi, actions: MachinesActions) {
             // Renders 24 to 27: after Phone key, naming the chosen themes; the detail wraps, never cut.
             ui.themeDetail?.let { detail ->
                 CardRow(stringResource(R.string.machines_theme), detail, onClick = actions.onTheme)
+            }
+            // key-bar-editor D8: a plain row with a chevron after Theme, counting the bar's rows and keys.
+            ui.keysDetail?.let { detail ->
+                CardRow(stringResource(R.string.machines_keys), detail, onClick = actions.onKeys)
             }
             // Switch rows (owner, 2026-11-13; render 7 drew them as plain rows): the whole row toggles, as Mute alerts does.
             CardRow(

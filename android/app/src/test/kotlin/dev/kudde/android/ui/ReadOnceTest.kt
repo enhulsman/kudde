@@ -22,8 +22,19 @@ import dev.kudde.android.ui.agents.connected
 import dev.kudde.android.ui.agents.row
 import dev.kudde.android.ui.agents.snapshot
 import dev.kudde.android.ui.terminal.FakeTerminalView
-import dev.kudde.android.ui.terminal.KEY_LINES
-import dev.kudde.android.ui.terminal.RowKey
+import dev.kudde.android.ui.chat.ChatImageSource
+import dev.kudde.android.ui.chat.ChatScreen
+import dev.kudde.android.ui.chat.ChatState
+import dev.kudde.android.ui.keys.KeyBar
+import dev.kudde.android.ui.keys.TextKey
+import dev.kudde.android.ui.terminal.TerminalHeader
+import uniffi.kudde_mobile.ChatFound
+import uniffi.kudde_mobile.ChatHealth
+import uniffi.kudde_mobile.ChatPoll
+import uniffi.kudde_mobile.ChatRow
+import dev.kudde.android.ui.keys.KeysScreen
+import dev.kudde.android.ui.keys.keyRowSpoken
+import dev.kudde.android.ui.terminal.spokenKey
 import dev.kudde.android.ui.terminal.SessionFixture
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalGrid
@@ -69,16 +80,68 @@ class ReadOnceTest {
         val screen = TerminalScreenState().apply { typing = true; inputOpen = true }
         val actions = TerminalActions(onBack = {}, onOpen = {}, onSwipe = { false }, onPhoneGrid = {})
 
-        val nodes = mergedNodes {
-            TerminalScreen(terminalUi(hub, key, res), session, screen, actions, TerminalInputHandle.None)
+        val records = KeyBar.standard.saveText(null, "clear", "/clear", true)!!
+            .saveText(null, "status", "git status", false)!!.texts
+        for (offered in (KeyBar.offered + records.map { it.keyId }).chunked(6)) {
+            val bar = KeyBar.repair(listOf(offered), records)
+            val nodes = mergedNodes {
+                TerminalScreen(terminalUi(hub, key, res), session, screen, actions, TerminalInputHandle.None, keyBar = bar)
+            }
+            for (id in offered) {
+                val name = spokenKey(id, bar.text(id), res)
+                val node = nodes.singleOrNull { it.descriptions == listOf(name) }
+                assertNotNull("no node reads \"$name\"", node)
+                assertEquals("\"$name\" also reads its label", emptyList<String>(), node!!.texts)
+            }
         }
+    }
 
-        for (tap in KEY_LINES.flatten().filterIsInstance<RowKey.Tap>()) {
-            val name = res.getString(tap.description!!)
-            val node = nodes.singleOrNull { it.descriptions == listOf(name) }
-            assertNotNull("no node reads \"$name\"", node)
-            assertEquals("\"$name\" also reads its label", emptyList<String>(), node!!.texts)
+    // key-bar spec, "With a screen reader": a key row of the Keys screen reads its name and place once,
+    // never its label or words after it.
+    @Test
+    fun aKeyRowOnTheKeysScreenIsReadOnce() {
+        val bar = KeyBar.standard.remove("tilde")!!.remove("pipe")!!
+        val nodes = mergedNodes { KeysScreen(bar, onChange = {}, onBack = {}) }
+        val rows = nodes.filter { node -> node.descriptions.any { ". Row " in it } }
+        assertTrue("no key rows read", rows.size >= 9)
+        for (row in rows) {
+            assertEquals("${row.descriptions} reads more than once", 1, row.descriptions.size)
+            assertEquals("${row.descriptions} also reads ${row.texts}", emptyList<String>(), row.texts)
+            assertEquals(1, nodes.count { it.descriptions == row.descriptions })
         }
+        val escape = keyRowSpoken("esc", bar, res)
+        assertEquals("Escape. Row 1, key 1 of 8", escape)
+        assertTrue(nodes.any { it.descriptions == listOf(escape) })
+    }
+
+    // chat-view delta "Text keys show above the message box", scenario "With a screen reader":
+    // a key in the chat's row says its label and that it puts its text in the message, once,
+    // never its label again after it.
+    @Test
+    fun aTextKeyInTheChatIsReadOnce() {
+        val keys = listOf(TextKey(1, "clear", "/clear", true), TextKey(2, "yes", "yes, go ahead", false))
+        val poll = ChatPoll(
+            found = ChatFound.FOUND, answered = true, agent = "claude", title = "Upload retry fix", version = "2.1.325", status = "idle",
+            health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false,
+            rows = listOf(ChatRow("10:0", "said", "Done.", "", emptyList(), emptyList())),
+            gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "",
+        )
+        val images = object : ChatImageSource {
+            override fun cached(key: String) = null
+            override suspend fun load(key: String) = null
+        }
+        val header = TerminalHeader("upload retry", dev.kudde.android.ui.agents.ProgramIcon.Claude, "website · workstation")
+        val actions = TerminalActions(onBack = {}, onOpen = {}, onSwipe = { false }, onPhoneGrid = {})
+        val nodes = mergedNodes {
+            ChatScreen(header, actions, poll, ChatState(), images, { 0L }, onTerminal = {}, onPick = {}, onSend = {}, animate = false, textKeys = keys)
+        }
+        val yes = "yes. Puts yes, go ahead in the message"
+        assertEquals("\"$yes\" is read once", 1, nodes.count { yes in it.descriptions })
+        val node = nodes.single { yes in it.descriptions }
+        assertEquals(listOf(yes), node.descriptions)
+        assertEquals("the label is read again", emptyList<String>(), node.texts)
+        assertEquals(1, nodes.count { it.descriptions == listOf("clear. Puts /clear in the message") })
+        assertTrue("a label is read on its own", nodes.none { it.texts == listOf("yes") || it.texts == listOf("clear") })
     }
 
     @Test

@@ -40,6 +40,18 @@ class MachineFlowsTest {
         assertTrue(hub.calls.isEmpty())
     }
 
+    // key-bar spec, "A Keys screen arranges the bar": the Keys row opens it, back returns to Machines.
+    @Test
+    fun theKeysRowOpensTheKeysScreenAndBackReturnsToMachines() {
+        flows.openMachines()
+        flows.actions(MachinesActions.Preview).onKeys()
+        assertEquals(Screen.Keys, flows.screen)
+        assertNull(flows.machine)
+        assertTrue(flows.back())
+        assertEquals(Screen.Machines, flows.screen)
+        assertTrue(hub.calls.isEmpty())
+    }
+
     private val hub = FakeHub()
     private lateinit var listener: HubListener
     private val hubHost = HubHost(createHub = { listener = it; hub }, mainExecutor = Executor { it.run() })
