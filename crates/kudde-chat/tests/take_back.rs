@@ -989,11 +989,11 @@ fn only_a_visibly_cut_message_matches_its_start() {
     let hint = format!("❯ {HINT}");
     let q = vec!["Run the tests".to_string()];
     let cut = screen_with(&["❯ Run the te…"], BOX_RULE, &[&hint]);
-    assert!(take_back::shows_queue(&cut, &q));
+    assert!(take_back::shows_queue(&cut, &q, &[]));
     let short = screen_with(&["❯ Run the te"], BOX_RULE, &[&hint]);
-    assert!(!take_back::shows_queue(&short, &q));
+    assert!(!take_back::shows_queue(&short, &q, &[]));
     let whole = screen_with(&["❯ Run the tests"], BOX_RULE, &[&hint]);
-    assert!(take_back::shows_queue(&whole, &q));
+    assert!(take_back::shows_queue(&whole, &q, &[]));
 }
 
 #[test]
@@ -1047,4 +1047,149 @@ fn a_joined_pop_all_returns_one_text_per_message() {
         Outcome::Returned(vec!["first".into(), "second".into()])
     );
     assert_eq!(desk.input, "");
+}
+
+// ---- Claude Code 2.1.358: the queue above the working line
+
+/// The screen as 2.1.358 draws it (probed on the desk, 30 December): the
+/// messages apart by blank lines, the queue's line after a "⎿", then the
+/// working line, then the box.
+fn screen_2_1_358(above: &[&str], queued: &[&str], inside: &str) -> String {
+    let mut s: Vec<String> = above.iter().map(|l| l.to_string()).collect();
+    for q in queued {
+        s.push(String::new());
+        for (i, l) in q.lines().enumerate() {
+            s.push(format!("{}{l}", if i == 0 { "❯ " } else { "  " }));
+        }
+    }
+    if !queued.is_empty() {
+        s.push("  ⎿  Queued · ctrl+enter to send now".into());
+    }
+    s.extend(["", "", "✽ Stacking blocks… (23s · ↓ 187 tokens)", ""].map(String::from));
+    s.extend([
+        BOX_RULE.into(),
+        inside.into(),
+        BOX_RULE.into(),
+        FOOTER.into(),
+    ]);
+    s.join("\n") + "\n"
+}
+
+const TOOL: [&str; 3] = [
+    "● Running the build · 19s",
+    "  ⎿  $ make build (19s)",
+    "     (ctrl+b to run in background)",
+];
+
+fn texts(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn the_queue_above_the_working_line_is_read() {
+    let hint = format!("❯\u{a0}{HINT}");
+    for q in [
+        &["Run the tests"][..],
+        &["Run the tests", "Check the docs"],
+        &["Run the tests", "line one\nline two"],
+    ] {
+        let s = screen_2_1_358(&TOOL, q, &hint);
+        assert!(take_back::shows_queue(&s, &texts(q), &[]), "{q:?}\n{s}");
+        let (mut tb, _) = TakeBack::new(texts(q));
+        assert_eq!(
+            tb.screen(Ok(&s), Duration::ZERO),
+            Do::Keys(vec!["up".into()])
+        );
+    }
+}
+
+#[test]
+fn above_the_working_line_another_or_a_further_message_presses_nothing() {
+    let hint = format!("❯\u{a0}{HINT}");
+    let log = texts(&["Run the tests"]);
+    for q in [
+        &["Check the docs"][..],
+        &["Check the docs", "Run the tests"],
+        &["Run the tests", "Check the docs"],
+        &["Run"],
+        &[],
+    ] {
+        let s = screen_2_1_358(&TOOL, q, &hint);
+        assert!(!take_back::shows_queue(&s, &log, &[]), "{q:?}");
+    }
+}
+
+#[test]
+fn prompts_taken_in_right_above_the_queue_are_not_queued() {
+    // The agent took "first one" in mid-turn: it stands right above the
+    // queue, and a tool line whose bullet blinks off reads as indented.
+    let hint = format!("❯\u{a0}{HINT}");
+    let above = ["❯ Build it", "", "  Ran 1 shell command", "", "❯ first one"];
+    let s = screen_2_1_358(&above, &["Run the tests"], &hint);
+    let queued = texts(&["Run the tests"]);
+    let prompts = texts(&["Build it", "first one"]);
+    assert!(take_back::shows_queue(&s, &queued, &prompts));
+    // One the log does not hold may be queued: nothing is pressed.
+    assert!(!take_back::shows_queue(&s, &queued, &prompts[..1]));
+    assert!(!take_back::shows_queue(&s, &queued, &[]));
+}
+
+#[test]
+fn a_prompt_sign_under_the_queues_line_is_no_queue() {
+    let hint = format!("❯\u{a0}{HINT}");
+    let s = screen_2_1_358(&TOOL, &["Run the tests"], &hint).replacen(
+        "✽ Stacking",
+        "❯ Check the docs\n✽ Stacking",
+        1,
+    );
+    assert!(!take_back::shows_queue(&s, &texts(&["Run the tests"]), &[]));
+}
+
+// ---- texts an Up at the desk moved into the box
+
+#[test]
+fn an_older_prompt_does_not_authorise_up_for_a_further_queued_message() {
+    let hint = format!("❯\u{a0}{HINT}");
+    let log = texts(&["Check the docs"]);
+    // Begins like a prompt, and is one from further back.
+    for more in ["Run deployment", "Run\nnow"] {
+        let s = screen_2_1_358(&TOOL, &[more, "Check the docs"], &hint);
+        assert!(
+            !take_back::shows_queue(&s, &log, &texts(&["Run"])),
+            "{more}"
+        );
+    }
+    let s = screen_2_1_358(&TOOL, &["Run", "Check the docs"], &hint);
+    assert!(!take_back::shows_queue(&s, &log, &texts(&["Run", "Go on"])));
+}
+
+#[test]
+fn each_text_pulled_into_the_desk_box_is_told_once() {
+    let mut p = Parser::new(Agent::Claude);
+    let mut fed = |op, t| {
+        p.feed(&format!("{}\n", record(op, Some(t))));
+        (p.queued(), p.pulled().to_vec())
+    };
+    for t in ["yes", "yes", "other", "more"] {
+        assert!(fed("enqueue", t).1.is_empty());
+    }
+    fed("popAll", "yes");
+    assert_eq!(
+        fed("popAll", "yes"),
+        (texts(&["other", "more"]), texts(&["yes", "yes"]))
+    );
+    // One record joining several names each.
+    let all = texts(&["yes", "yes", "other", "more"]);
+    assert_eq!(fed("popAll", "other\nmore"), (vec![], all.clone()));
+    // Queued again and taken in: no pull.
+    assert_eq!(fed("enqueue", "yes").1, all);
+    assert_eq!(fed("remove", "yes").1, all);
+}
+
+#[test]
+fn a_pull_is_told_when_its_enqueue_was_cut_off_the_log() {
+    let mut p = Parser::new(Agent::Claude);
+    p.feed(&format!("{}\n", record("popAll", Some("first"))));
+    assert!(p.queued().is_empty());
+    assert_eq!(p.pulled(), ["first"]);
 }

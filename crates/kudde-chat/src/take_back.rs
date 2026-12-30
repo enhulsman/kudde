@@ -86,18 +86,53 @@ fn box_rules(lines: &[&str]) -> Option<(usize, usize)> {
 /// The line under the queued messages that says how to send them now.
 const QUEUE_LINE: &str = "ctrl+enter to send now";
 
-/// The queued messages the screen shows right above the input box, oldest
-/// first: each after a prompt sign of its own, a wrapped one with its
-/// indented further lines joined by a space. The conversation above them (an
-/// answer, a tool line, the working line) ends the block. Empty when none.
+/// The queue's own line: "Queued · ctrl+enter to send now", from 2.1.358 on
+/// after a "⎿".
+fn is_queue_line(line: &str) -> bool {
+    let t = line.trim();
+    let t = t.strip_prefix('⎿').map_or(t, str::trim_start);
+    t.starts_with("Queued") && t.ends_with(QUEUE_LINE)
+}
+
+/// The queued messages the screen shows above the input box, oldest first:
+/// each after a prompt sign of its own, a wrapped one with its indented
+/// further lines joined by a space. They end at the queue's own line, which
+/// Claude Code 2.1.358 draws above the working line; without that line, at
+/// the box. The conversation above them (an answer, a tool line) ends the
+/// block; a prompt just taken in may stand right above them and is read
+/// along ([`shows_queue`] tells it apart). Empty when none.
 pub fn queue_shown(screen: &str) -> Vec<String> {
+    entries(screen).into_iter().map(|e| e.whole).collect()
+}
+
+/// A prompt-signed entry above the box.
+struct Entry {
+    /// Its lines up to the first blank one.
+    head: String,
+    /// All its lines, up to the next prompt sign.
+    whole: String,
+}
+
+fn entries(screen: &str) -> Vec<Entry> {
     let lines: Vec<&str> = screen.lines().collect();
     let Some((top, _)) = box_rules(&lines) else {
         return Vec::new();
     };
     // Up from the box: prompt lines, their indented further lines, blank
     // lines and the queue's own line.
-    let mut from = top;
+    let end = match (0..top).rev().find(|&i| is_queue_line(lines[i])) {
+        // A prompt sign under it: not a queue this shape knows.
+        Some(i)
+            if lines[i..top]
+                .iter()
+                .any(|l| l.trim_start().starts_with('❯')) =>
+        {
+            return Vec::new();
+        }
+        Some(i) => i + 1,
+        None => top,
+    };
+    let mut from = end;
     while from > 0 {
         let l = lines[from - 1];
         let t = l.trim_start();
@@ -110,17 +145,28 @@ pub fn queue_shown(screen: &str) -> Vec<String> {
         }
         from -= 1;
     }
-    let mut shown: Vec<String> = Vec::new();
-    for l in &lines[from..top] {
+    let mut shown: Vec<Entry> = Vec::new();
+    let mut blank = false;
+    for l in &lines[from..end] {
         let t = l.trim();
         if t.is_empty() || t.contains(QUEUE_LINE) {
+            blank = true;
             continue;
         }
         if let Some(rest) = t.strip_prefix('❯') {
-            shown.push(rest.trim().to_owned());
+            let t = rest.trim().to_owned();
+            blank = false;
+            shown.push(Entry {
+                head: t.clone(),
+                whole: t,
+            });
         } else if let Some(last) = shown.last_mut() {
-            last.push(' ');
-            last.push_str(t);
+            last.whole.push(' ');
+            last.whole.push_str(t);
+            if !blank {
+                last.head.push(' ');
+                last.head.push_str(t);
+            }
         }
     }
     shown
@@ -209,13 +255,28 @@ fn shown_text(s: &str) -> String {
 /// The screen shows `queued` (the log's texts, oldest first) and nothing
 /// else queued: one entry per message, in order, each exactly its text, its
 /// start where the screen visibly cut it ("…"), or a paste placeholder of
-/// its size.
-pub fn shows_queue(screen: &str, queued: &[String]) -> bool {
-    let shown = queue_shown(screen);
-    shown.len() == queued.len()
-        && shown.iter().zip(queued).all(|(s, q)| {
+/// its size. Entries above them count as conversation only when they are
+/// exactly the last of `prompts`, in order: the person's messages the log
+/// holds as taken in.
+pub fn shows_queue(screen: &str, queued: &[String], prompts: &[String]) -> bool {
+    let shown = entries(screen);
+    let Some(above) = shown.len().checked_sub(queued.len()) else {
+        return false;
+    };
+    let Some(first) = prompts.len().checked_sub(above) else {
+        return false;
+    };
+    // After a blank line, a tool line whose bullet blinks off may trail a
+    // prompt taken in: its head is the prompt then.
+    let taken_in = |(e, p): (&Entry, &String)| {
+        let p = words(&unwrap_sent(p));
+        let is = |s: &str| !p.is_empty() && words(&shown_text(s)) == p;
+        is(&e.head) || is(&e.whole)
+    };
+    shown[..above].iter().zip(&prompts[first..]).all(taken_in)
+        && shown[above..].iter().zip(queued).all(|(e, q)| {
             let q = unwrap_sent(q);
-            let (s, m) = (words(&shown_text(s)), words(&q));
+            let (s, m) = (words(&shown_text(&e.whole)), words(&q));
             // Exactly the text, or its start where the screen cut it with
             // an ellipsis, or a paste placeholder of its size.
             let cut = s.strip_suffix('…').map(str::trim_end);
@@ -412,7 +473,8 @@ impl TakeBack {
     }
 
     /// The person's prompts the log holds: an older prompt Up recalls is
-    /// cleared only when the box shows exactly one of them.
+    /// cleared only when the box shows exactly one of them, and one shown
+    /// right above the queue is not taken for a queued message.
     pub fn recalls(&mut self, prompts: Vec<String>) {
         self.prompts = prompts;
     }
@@ -432,7 +494,7 @@ impl TakeBack {
                 Ok(s) => match input_box(s) {
                     // The message itself, not a count: the queue the log
                     // holds, under exactly the hint.
-                    Some(InputBox::Queued) if shows_queue(s, &self.queued) => {
+                    Some(InputBox::Queued) if shows_queue(s, &self.queued, &self.prompts) => {
                         self.stage = Stage::Up;
                         Do::Keys(vec!["up".into()])
                     }

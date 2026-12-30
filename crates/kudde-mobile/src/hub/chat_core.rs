@@ -87,12 +87,25 @@ pub(crate) struct View {
     pub limits: Option<Limits>,
     /// Claude Code: texts typed while the agent works, not taken in yet.
     pub queued: Vec<String>,
+    /// Claude Code: queued texts an Up moved into the agent's input box.
+    pub pulled: Vec<Pull>,
     pub title: Option<String>,
     pub version: Option<String>,
 }
 
 // Chats can be dropped from the hub while Android still holds their row keys.
 static LOG_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Serials of [`Pull`]s, growing across logs as well.
+static PULLS: AtomicU64 = AtomicU64::new(1);
+
+/// A queued text an Up at the desk moved into the agent's input box while
+/// the log was followed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pull {
+    pub serial: u64,
+    pub text: String,
+}
 
 /// The log held for one session.
 struct Log {
@@ -107,6 +120,9 @@ struct Log {
     from: u64,
     next: Option<u64>,
     parser: Parser,
+    /// Pulls from what the log gained since its first read: never history,
+    /// whatever is read back or parsed again.
+    pulls: Vec<Pull>,
     keys: Vec<Key>,
     /// Records over the read limit, by offset: each shows as a note.
     skipped: Vec<u64>,
@@ -156,6 +172,7 @@ impl Log {
             from: 0,
             next: None,
             parser: Parser::new(agent),
+            pulls: Vec::new(),
             keys: Vec::new(),
             skipped: Vec::new(),
             older_budget: OLDER_BUDGET,
@@ -186,10 +203,19 @@ impl Log {
     fn take(&mut self, c: &Chunk) {
         self.initialized = true;
         self.file = c.file.or(self.file);
-        if self.next.is_none() {
+        let first = self.next.is_none();
+        if first {
             self.from = c.from;
         }
+        let known = self.parser.pulled().len();
         self.parser.feed_lines(&c.text, &c.offsets);
+        if !first {
+            let new = self.parser.pulled()[known..].iter();
+            self.pulls.extend(new.map(|text| Pull {
+                serial: PULLS.fetch_add(1, Ordering::Relaxed),
+                text: text.clone(),
+            }));
+        }
         let mut rest = c.text.as_str();
         for at in &c.offsets {
             let n = rest.find('\n').map_or(rest.len(), |i| i + 1);
@@ -230,7 +256,7 @@ impl ChatCore {
     /// The lookup's result; `None` when the desk did not answer.
     pub fn take_lookup(&mut self, t: &Term, l: Option<Lookup>, now: Instant) {
         self.located = Some((t.pid, now));
-        self.located_agent = t.agent;
+        let was = std::mem::replace(&mut self.located_agent, t.agent);
         self.returned = false;
         let l = match l {
             Some(Lookup::Missed(why)) if why == NO_ANSWER => None,
@@ -238,6 +264,8 @@ impl ChatCore {
         };
         let Some(l) = l else {
             if self.log.is_some() {
+                // The lookup held is not this agent's: look again.
+                self.located_agent = was;
                 self.problem = Some(FAILED_READ.into());
             } else {
                 self.lookup = Some(Lookup::Missed(NO_ANSWER));
@@ -531,6 +559,13 @@ impl ChatCore {
             .unwrap_or_default()
     }
 
+    /// The pulls read so far were a take-back's own: not the desk's.
+    pub fn settle_pulls(&mut self) {
+        if let Some(o) = self.log.as_mut() {
+            o.pulls.clear();
+        }
+    }
+
     /// The person's prompts the log shown holds, oldest first: what an Up
     /// on an empty box may recall (take-back-queued, check 251).
     pub fn prompts(&self) -> Vec<String> {
@@ -631,6 +666,7 @@ impl ChatCore {
                 gauge: None,
                 limits: None,
                 queued: vec![],
+                pulled: vec![],
                 title: None,
                 version: None,
             };
@@ -684,6 +720,7 @@ impl ChatCore {
             gauge: o.parser.gauge(),
             limits: o.parser.limits(),
             queued: o.parser.queued(),
+            pulled: o.pulls.clone(),
             title: o.parser.title().map(str::to_owned),
             version: o.parser.version().map(str::to_owned),
         }
