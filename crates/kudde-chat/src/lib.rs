@@ -9,6 +9,7 @@ pub mod image;
 pub mod locate;
 pub mod question;
 pub mod send;
+pub mod sent;
 pub mod tail;
 
 use serde_json::Value;
@@ -52,6 +53,23 @@ pub enum Item {
         from: String,
         text: String,
     },
+    /// Files the agent sent with Claude Code's SendUserFile: one item per
+    /// call, at the call's place (sent-files). `done` is false until the
+    /// call's result is read; the view shows nothing for it until then.
+    SentFiles {
+        caption: String,
+        display: sent::Display,
+        files: Vec<sent::SentFile>,
+        done: bool,
+    },
+}
+
+impl Item {
+    /// The view shows this item: false for a sent-files call whose result
+    /// is not in the log yet.
+    pub fn is_shown(&self) -> bool {
+        !matches!(self, Item::SentFiles { done: false, .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +169,8 @@ pub struct Parser {
     completed: HashSet<String>,
     last_text_id: Option<String>,
     cwd: String,
+    /// The `cwd` of the record being read; empty when it has none.
+    record_cwd: String,
     lines: u32,
     recognised: u32,
     unknown: u32,
@@ -252,6 +272,7 @@ impl Parser {
             completed: HashSet::new(),
             last_text_id: None,
             cwd: String::new(),
+            record_cwd: String::new(),
             lines: 0,
             recognised: 0,
             unknown: 0,
@@ -362,7 +383,7 @@ impl Parser {
         let (row, _) = *self.calls.get(&a.id)?;
         self.items[row + 1..]
             .iter()
-            .all(|i| matches!(i, Item::Tools { .. }))
+            .all(|i| matches!(i, Item::Tools { .. }) || !i.is_shown())
             .then_some(a)
     }
 
@@ -575,6 +596,10 @@ impl Parser {
         {
             self.recognised += 1;
         }
+        v["cwd"]
+            .as_str()
+            .unwrap_or("")
+            .clone_into(&mut self.record_cwd);
         if let Some(cwd) = v["cwd"].as_str() {
             self.cwd = cwd.to_owned();
         }
@@ -676,7 +701,7 @@ impl Parser {
         if kind == "assistant" {
             self.claude_assistant(msg, v["thinkingDisplay"] == "updates");
         } else {
-            self.claude_user_with(content, &v["toolUseResult"]["answers"]);
+            self.claude_user_with(content, &v["toolUseResult"]);
             // A subagent's id, to name its report when it comes back.
             if let Some(agent) = v["toolUseResult"]["agentId"].as_str() {
                 for b in content.as_array().into_iter().flatten() {
@@ -722,6 +747,7 @@ impl Parser {
                         }
                     }
                 }
+                "tool_use" if b["name"] == sent::TOOL => self.claude_send(b),
                 "tool_use" => {
                     let name = b["name"].as_str().unwrap_or("tool").to_owned();
                     let input = &b["input"];
@@ -749,6 +775,98 @@ impl Parser {
                 }
                 _ => self.unknown += 1,
             }
+        }
+    }
+
+    /// A SendUserFile call: its item, hidden until the result fills it,
+    /// holding the call's paths for a result without a list (design 1).
+    fn claude_send(&mut self, b: &Value) {
+        let input = &b["input"];
+        let files = input["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .map(|p| match sent::resolve(&self.record_cwd, p) {
+                Some(path) => sent::SentFile::from_path(&path, true),
+                // Which file is meant cannot be told: never fetched.
+                None => sent::SentFile::from_path(p, false),
+            })
+            .collect();
+        self.last_text_id = None;
+        self.agent_wrote();
+        self.new_row(Item::SentFiles {
+            caption: input["caption"].as_str().unwrap_or("").trim().to_owned(),
+            display: sent::Display::read(&input["display"]).unwrap_or(sent::Display::Missing),
+            files,
+            done: false,
+        });
+        if let Some(id) = b["id"].as_str() {
+            self.calls.insert(id.to_owned(), (self.items.len() - 1, 0));
+        }
+    }
+
+    /// The result of the SendUserFile call at row `i`: the item takes the
+    /// result's list of files (`result` is the record's `toolUseResult`, or
+    /// Null when the record holds more than one result); without a readable
+    /// list it keeps the call's paths. A failed call delivered nothing, and
+    /// a listed path the call did not name was not delivered: the result
+    /// never makes the phone read a file the agent did not send.
+    fn claude_sent(&mut self, i: usize, result: &Value, failed: bool) {
+        // The first result is final: a second one for the call changes nothing.
+        if matches!(self.items.get(i), Some(Item::SentFiles { done: true, .. })) {
+            return;
+        }
+        self.touch(i);
+        self.agent_wrote();
+        let Some(Item::SentFiles {
+            caption,
+            display,
+            files,
+            done,
+        }) = self.items.get_mut(i)
+        else {
+            return;
+        };
+        *done = true;
+        if failed {
+            files.iter_mut().for_each(|f| f.delivered = false);
+            return;
+        }
+        let list = result["attachments"].as_array();
+        let listed: Option<Option<Vec<_>>> =
+            list.map(|a| a.iter().map(sent::SentFile::from_attachment).collect());
+        if let Some(mut listed) = listed.flatten().filter(|l| !l.is_empty()) {
+            let mut asked: Vec<String> = files
+                .iter()
+                .filter(|f| f.delivered)
+                .filter_map(|f| sent::normal(&f.path))
+                .collect();
+            for f in &mut listed {
+                let at = sent::normal(&f.path).and_then(|p| asked.iter().position(|a| *a == p));
+                match at {
+                    Some(at) => {
+                        asked.swap_remove(at);
+                    }
+                    None => f.delivered = false,
+                }
+            }
+            *files = listed;
+            if caption.is_empty()
+                && let Some(c) = result["caption"].as_str()
+            {
+                *caption = c.trim().to_owned();
+            }
+            if *display == sent::Display::Missing
+                && let Some(d) = sent::Display::read(&result["display"])
+            {
+                *display = d;
+            }
+        } else if list.into_iter().flatten().any(sent::refused) {
+            // A list that cannot be read whole still says a file was
+            // refused, and not always which: none of the call's is delivered.
+            files.iter_mut().for_each(|f| f.delivered = false);
         }
     }
 
@@ -831,10 +949,12 @@ impl Parser {
         self.claude_user_with(content, &Value::Null);
     }
 
-    /// [answers]: the line's structured answers (`toolUseResult.answers`,
-    /// keyed by question text), naming which questions a question call's
-    /// result answered; Null when the line has none.
-    fn claude_user_with(&mut self, content: &Value, answers: &Value) {
+    /// [result]: the line's `toolUseResult`, Null when it has none. Its
+    /// `answers` (keyed by question text) name which questions a question
+    /// call's result answered; its `attachments` list a SendUserFile call's
+    /// files.
+    fn claude_user_with(&mut self, content: &Value, result: &Value) {
+        let answers = &result["answers"];
         if let Some(s) = content.as_str() {
             let t = s.trim_start();
             if t.starts_with("[Request interrupted by user") {
@@ -955,6 +1075,21 @@ impl Parser {
                         .collect();
                     let failed = b["is_error"] == true;
                     let id = b["tool_use_id"].as_str().unwrap_or("");
+                    if let Some(&(i, _)) = self.calls.get(id)
+                        && matches!(self.items.get(i), Some(Item::SentFiles { .. }))
+                    {
+                        // One result per record is the only shape seen; with
+                        // more, the record's list cannot be told apart.
+                        let results = content
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|x| x["type"] == "tool_result")
+                            .count();
+                        let own = if results == 1 { result } else { &Value::Null };
+                        self.claude_sent(i, own, failed);
+                        continue;
+                    }
                     // The result's text is never read for the answer (design A).
                     let asked = self.asks.iter_mut().find(|a| a.id == id).map(|a| {
                         a.state = if failed {
