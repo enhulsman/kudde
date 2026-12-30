@@ -177,7 +177,7 @@ class KuddeApp : Application() {
         val sink = AndroidAlertSink(this).apply { createChannels() }
         alerts = Alerts(pushStore, sink, resources) { ms -> timeOfDay(this)(ms) }
         if (pushStore.registration != null) SilenceCheckService.schedule(this)
-        keyManager = KeyManager(AndroidKeystoreBackend())
+        keyManager = KeyManager(AndroidKeystoreBackend(), getString(R.string.phone_key_invalidated))
         hubHost = HubHost(
             createHub = { listener ->
                 // The registration goes in before the hub connects: a hub
