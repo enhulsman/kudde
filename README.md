@@ -112,6 +112,19 @@ author, tested on a few phones, built on herdr-core 0.1.x.
    where you are:
    1. *Where is it?* The machine's address, user and port, and an optional
       name. The app says in plain words when it cannot reach the machine.
+      Or let the machine fill them in: run this line on the machine, as the
+      user the app signs in as, then tap "Scan the code from the machine":
+
+      ```
+      curl -fsSLO https://raw.githubusercontent.com/enhulsman/kudde/v1.3.0/scripts/kudde-pair.sh && sh kudde-pair.sh
+      ```
+
+      The code holds the machine's host key fingerprints, user, SSH port and
+      addresses, and nothing secret. Scan only a code your own machine's
+      terminal shows. To check the script before it runs, see
+      [docs/pairing.md](docs/pairing.md); its SHA-256:
+      `echo '49ba9f19b4e6afe6b9f25710b2aa0305bb2e073937da05b6816c2e7979ef66fe  kudde-pair.sh' | sha256sum -c`
+      (on macOS `shasum -a 256 -c`).
    2. *This phone's key.* Two ways to add the phone's public key to that
       machine. "kudde adds it for you" signs in once with the account's
       password, adds the key and signs out; the password is used for that one

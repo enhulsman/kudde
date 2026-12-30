@@ -6,10 +6,13 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -22,11 +25,14 @@ import dev.kudde.android.ui.agents.AgentsHome
 import dev.kudde.android.ui.agents.AgentsRoute
 import dev.kudde.android.ui.flows.MachineFlows
 import dev.kudde.android.ui.flows.Screen
+import dev.kudde.android.ui.flows.rememberMachineFlows
 import dev.kudde.android.ui.hostkey.HostKeyChangedActions
 import dev.kudde.android.ui.hostkey.HostKeyChangedScreen
 import dev.kudde.android.ui.hostkey.TrustDialog
 import dev.kudde.android.ui.hostkey.hostKeyChange
 import dev.kudde.android.ui.machines.MachinesRoute
+import dev.kudde.android.ui.pairing.AndroidCameraAccess
+import dev.kudde.android.ui.pairing.UniffiPairingSearch
 import dev.kudde.android.ui.phonekey.PhoneKeyRoute
 import dev.kudde.android.ui.setup.LockNoticeRoute
 import dev.kudde.android.ui.setup.PrefsSetupProgress
@@ -68,8 +74,16 @@ private fun Root(app: KuddeApp) {
     val ports = remember { UniffiPasswordPorts(app.keyManager, ContextCompat.getMainExecutor(context)) }
     val field = remember { TextFieldStateSecret() }
     val secure = { context.getSystemService(KeyguardManager::class.java).isDeviceSecure }
-    val flows = rememberSaveable(saver = MachineFlows.saver(app.hubHost, progress, ports, field, secure)) {
-        MachineFlows(app.hubHost, progress, ports, field, secure)
+    // Scanning the machine's code: the camera permission is asked only from step 1's button.
+    val camera = remember(context) {
+        AndroidCameraAccess(context as ComponentActivity, context.getSharedPreferences(AndroidCameraAccess.FILE, Context.MODE_PRIVATE))
+    }
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { camera.answered(it) }
+    SideEffect { camera.launch = { askCamera.launch(it) } }
+    val search = remember { UniffiPairingSearch(ContextCompat.getMainExecutor(context)) }
+    // A recreated activity (a rotation) gets restored flows; the discarded ones stop their search.
+    val flows = rememberMachineFlows(MachineFlows.saver(app.hubHost, progress, ports, field, camera, search, isDeviceSecure = secure)) {
+        MachineFlows(app.hubHost, progress, ports, field, secure, camera, search)
     }
     val isForeground = { app.foreground.isForeground }
     val home = rememberSaveable(saver = AgentsHome.saver(app.hubHost, isForeground = isForeground)) { AgentsHome(app.hubHost, isForeground = isForeground) }

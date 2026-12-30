@@ -156,6 +156,12 @@ dependencies {
     // Taken transitively it would add atomicfu, kotlin-stdlib-jdk7/jdk8 1.9.0 and lift
     // androidx.savedstate through Compose Multiplatform's redirect modules.
     implementation(libs.reorderable) { isTransitive = false }
+    // Scanning the machine's code (qr-pairing design D5): the camera's picture and frames, and the QR reader.
+    implementation(libs.camera.core)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.zxing.core)
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)

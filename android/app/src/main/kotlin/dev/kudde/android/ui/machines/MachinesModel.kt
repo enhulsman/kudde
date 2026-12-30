@@ -182,7 +182,12 @@ private fun machineCard(m: MachineView, nowMs: Long, res: Resources): MachineCar
         link = CardLinkUi(kind, res.getString(label), res.getString(detail))
     }
 
-    val status: List<Segment> = when (val st = m.state) {
+    // Listed from a scanned code and not released: the hub makes no connection to it, so it
+    // reads as an unfinished setup, never "Paused" (qr-pairing design D3).
+    val status: List<Segment> = if (m.held) {
+        link = CardLinkUi(CardLink.ContinueSetup, res.getString(R.string.setup_continue), null)
+        listOf(s(R.string.setup_unfinished_detail))
+    } else when (val st = m.state) {
         MachineState.Paused -> listOf(s(R.string.status_paused))
         MachineState.Connecting -> listOf(s(R.string.status_connecting))
         is MachineState.Connected -> buildList {

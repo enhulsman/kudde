@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kudde renders: scan the code from the machine (#118)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<!--
+  Draft renders for owner sign-off: openspec/changes/qr-pairing (#118).
+  Copied from design/renders/screens.html (the signed-off contract): theme variables, phone frame,
+  first-run step layout, fields, buttons, notices, dialog, machine card. No new colours, sizes or fonts.
+  New on-screen text comes only from proposal.md "Texts, word for word"; each use is marked L<n>.
+  Every other string is today's, from screens.html or android/app/src/main/res/values/strings*.xml.
+  Example data only: workstation, dev, 192.0.2.10, port 22 / 8022.
+-->
+<style>
+/* Colours: herdr-app settings.rs presets run through resolve(). Copied from screens.html. */
+.graphite{
+  --bg:#17191d; --chrome:#101114; --canvas:#131518; --popover:#25272b; --raised:#2c2e31;
+  --hover:#ffffff0e; --selected:#ffffff17; --border:#ffffff18; --input:#ffffff24;
+  --fg:#eeeeef; --term-fg:#d2d4d9; --muted:#98999b; --dim:#696a6d; --idle:#696a6d; --ring:#aeaeb0;
+  --accent:#96b2d7; --solid:#eeeeef; --solid-fg:#111215; --halo:#a6bd912e; --selection:#394454;
+  --working:#e5c07b; --blocked:#f0705f; --done:#76a8ff;
+  --a2:#a6bd91; color-scheme:dark;
+}
+.paper{
+  --bg:#ffffff; --chrome:#f1f1ee; --canvas:#fafaf9; --popover:#ffffff; --raised:#f6f6f6;
+  --hover:#0000000c; --selected:#00000012; --border:#00000017; --input:#00000026;
+  --fg:#1b1b1e; --term-fg:#25272c; --muted:#69696a; --dim:#969698; --idle:#a8a8aa; --ring:#5f5f62;
+  --accent:#1f62d0; --solid:#1b1b1e; --solid-fg:#ffffff; --halo:#1a7f372e; --selection:#cfdcf5;
+  --working:#9a6700; --blocked:#c93c2c; --done:#2f6fe4;
+  --a2:#1a7f37; color-scheme:light;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#0b0c0e}
+body{font-family:Geist,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+body.gallery{display:flex;flex-wrap:wrap;gap:40px;padding:40px}
+.frame{display:flex;flex-direction:column;gap:12px}
+.frame>h2{margin:0;font:500 13px Geist,sans-serif;color:#98999b}
+body.single{padding:0}
+body.single .frame>h2{display:none}
+.phone{width:412px;height:915px;position:relative;overflow:hidden;background:var(--chrome);color:var(--fg);display:flex;flex-direction:column;font-size:16px}
+button{font-family:inherit;color:inherit}
+
+/* Android system bars (drawn by the system, shown for context) */
+.sysbar{height:36px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 22px 0 26px;font-size:14px;font-weight:500;color:var(--fg)}
+.sysicons{display:flex;gap:6px;align-items:center}
+.sysicons i{display:block;background:currentColor;border-radius:2px}
+.navbar{height:28px;flex:none;display:flex;align-items:center;justify-content:center}
+.navbar span{width:108px;height:4px;border-radius:2px;background:var(--fg);opacity:.55}
+
+/* Top bar */
+.top{height:60px;flex:none;display:flex;align-items:center;padding:0 8px 0 20px;gap:4px}
+.top h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em;flex:1}
+.iconbtn{width:48px;height:48px;border:0;background:transparent;border-radius:12px;display:flex;align-items:center;justify-content:center;color:var(--muted);position:relative}
+.iconbtn svg{width:22px;height:22px}
+.iconbtn .badge{position:absolute;top:11px;right:11px;width:8px;height:8px;border-radius:50%;border:1.5px solid var(--idle);background:var(--chrome)}
+.iconbtn.off{opacity:.38}
+
+/* Machine notice line */
+.notice{margin:0 16px 4px;height:36px;border-radius:10px;display:flex;align-items:center;gap:10px;padding:0 12px;font-size:13px;color:var(--muted);background:var(--hover)}
+.ring{width:9px;height:9px;border-radius:50%;border:1.5px solid var(--idle);flex:none}
+
+/* Buttons, fields, dialog */
+.scrim{position:absolute;inset:0;background:#00000080}
+.btn{height:44px;border-radius:12px;border:1px solid var(--input);background:transparent;font-size:15px;padding:0 18px;display:flex;align-items:center;justify-content:center;gap:8px}
+.btn.solid{background:var(--solid);color:var(--solid-fg);border-color:var(--solid);font-weight:500}
+.field{border-radius:12px;background:var(--canvas);border:1px solid var(--input);padding:12px 14px;font-size:16px;line-height:1.45;min-height:120px}
+.dialog{position:absolute;left:20px;right:20px;top:200px;background:var(--popover);border-radius:24px;padding:24px 22px 18px;display:flex;flex-direction:column;gap:14px;border:1px solid var(--border)}
+.dialog p{margin:0;font-size:15px;line-height:1.5;color:var(--muted)}
+.fp{font-family:"JetBrains Mono",monospace;font-size:13.5px;line-height:1.6;background:var(--canvas);border:1px solid var(--border);border-radius:12px;padding:12px 14px;color:var(--fg);word-break:break-all}
+
+/* Machine card */
+.mcard{margin:0 16px 14px;border-radius:16px;background:var(--popover);border:1px solid var(--border);overflow:hidden}
+.mhead{display:flex;align-items:center;gap:12px;padding:14px 16px 12px}
+.mhead .txt{flex:1;display:flex;flex-direction:column;gap:3px}
+.mhead .name{font-size:17px;font-weight:500}
+.mhead .sub{font-size:13px;color:var(--muted)}
+.mrow{display:flex;align-items:center;gap:12px;padding:12px 16px;border-top:1px solid var(--border);font-size:14.5px}
+.mrow .lab{flex:1;display:flex;flex-direction:column;gap:2px}
+.mrow .lab small{font-size:12.5px;color:var(--dim)}
+.caption{margin:6px 32px 8px;font-size:12.5px;font-weight:500;color:var(--dim)}
+
+/* First run (final look): copied from screens.html */
+.fd-bar{display:flex;gap:6px;align-self:stretch}
+.fd-bar i{flex:1;height:3px;border-radius:2px;background:var(--border)}
+.fd-bar i.on{background:var(--fg)}
+.fd-bar.b{gap:5px}
+.fd-bar.b i{height:6px;border-radius:3px}
+.fd-bar.b i.cur{flex:2.2}
+.fd-b h2{font-size:27px;letter-spacing:-.015em}
+.fd-b{gap:20px}
+.fin .fd-bar.b i{height:3px;border-radius:2px}
+.fr-body.fin h2{font-size:27px;letter-spacing:-.015em;line-height:1.2}
+.fr-body.fin{gap:20px}
+.fd-choices{display:flex;flex-direction:column;gap:12px}
+.fd-card{position:relative;display:flex;flex-direction:column;gap:6px;padding:16px;border-radius:14px;border:1px solid var(--input)}
+.fd-card b{font-weight:500;font-size:16px;line-height:1.3}
+.fd-card span{font-size:14px;line-height:1.45;color:var(--muted)}
+.fd-card.fill{background:var(--solid);border-color:var(--solid);color:var(--solid-fg)}
+.fd-card.fill span{color:var(--solid-fg);opacity:.74}
+.fd-card.b{padding:18px 44px 18px 18px;border-radius:20px}
+.fd-card em{position:absolute;right:14px;top:50%;transform:translateY(-50%);display:flex;opacity:.7}
+.fd-card.fill em{color:var(--solid-fg)}
+.fr-set{display:flex;align-items:flex-start;gap:24px;flex-wrap:wrap}
+.fr-variant{display:flex;flex-direction:column;gap:10px}
+.fr-label{font-size:13px;font-weight:500;color:#98999b}
+.fr-body{flex:1;min-height:0;overflow:auto;padding:16px 20px 20px;display:flex;flex-direction:column;gap:16px}
+.fr-body h2{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
+.fr-body p{margin:0;font-size:14px;line-height:1.5;color:var(--muted)}
+.fr-footer{padding:12px 20px 8px;display:flex;flex-direction:column;gap:8px;flex:none}
+.fr-link{color:var(--muted);text-decoration:underline;text-underline-offset:3px;font-size:14px;min-height:44px;display:flex;align-items:center;justify-content:center}
+.fr-field{display:flex;flex-direction:column;gap:6px;font-size:14px;color:var(--muted)}
+.fr-field .field{min-height:0;color:var(--fg)}
+.fr-field small{font-size:13px;line-height:1.45}
+.fr-fields{display:flex;flex-direction:column;gap:14px}
+.fr-notice{padding:14px;border:1px solid var(--border);background:var(--canvas);border-radius:12px;display:flex;flex-direction:column;gap:8px;font-size:14px;line-height:1.5}
+.fr-notice p{font-size:14px}
+.fr-actions{display:flex;gap:10px}
+.fr-actions>.btn{flex:1;padding:0 10px}
+.fr-command{white-space:pre;word-break:normal;overflow-wrap:normal;margin:0;max-height:260px;overflow:auto;flex:none}
+.fr-home-empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px 32px;text-align:center}
+.fr-home-empty h2{font-size:20px;font-weight:600;margin:0}
+
+/* This change: compositions of the classes above only. */
+.qr-hint{color:var(--dim)}                       /* empty field showing its hint, as "optional" in screens.html */
+.qr-inline{color:inherit;text-decoration:underline;text-underline-offset:3px} /* "Setup guide" inside line 35, fr-link's underline */
+.qr-scan{display:flex;flex-direction:column;gap:8px}
+.qr-scan>.btn,.qr-start{align-self:flex-start}
+.qr-off{opacity:.38}                             /* disabled, as screens.html's waiting Continue */
+/* Scan screen: the camera image is drawn as graphite canvas in both themes (no photo), the frame in graphite fg. */
+.qr-camera{flex:none;height:620px;background:#131518;display:flex;align-items:center;justify-content:center}
+.qr-finder{width:248px;height:248px;border:2px solid #eeeeef;border-radius:16px}
+.qr-below{flex:1;min-height:0;padding:16px 20px 4px;display:flex;flex-direction:column;gap:12px}
+.qr-below p{margin:0;font-size:14px;line-height:1.5;color:var(--muted);text-align:center}
+</style>
+</head>
+<body>
+<script>
+// ---------- copied from screens.html ----------
+const ico = {
+  server: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/></svg>',
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  right: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+};
+const sysbar = (t='14:07') => `<div class="sysbar"><span>${t}</span><span class="sysicons"><i style="width:15px;height:11px;clip-path:polygon(0 100%,100% 0,100% 100%)"></i><i style="width:15px;height:11px;border-radius:50% 50% 0 0/100% 100% 0 0;clip-path:polygon(50% 100%,0 0,100% 0)"></i><i style="width:22px;height:11px;border-radius:3px"></i></span></div>`;
+const navbar = () => `<div class="navbar"><span></span></div>`;
+const agentsTop = (off=false) => `<div class="top"><h1>Agents</h1>
+      <button class="iconbtn${off?' off':''}" aria-label="New terminal">${ico.plus}</button>
+      <button class="iconbtn" aria-label="Machines">${ico.server}<span class="badge"></span></button>
+    </div>`;
+const frEscape = text => text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const frTop = () => `<div class="top" style="padding-left:4px"><button class="iconbtn" style="color:var(--fg)" aria-label="Back">${ico.back}</button><h1 style="font-size:20px">Set up a machine</h1></div>`;
+const frButton = (text, solid=true, cls='') => `<button class="btn${solid?' solid':''}${cls?' '+cls:''}">${text}</button>`;
+const frPhone = (theme,body,footer='',top=frTop()) => `<div class="phone ${theme}">${sysbar()}${top}${body}${footer?`<div class="fr-footer">${footer}</div>`:''}${navbar()}</div>`;
+const fdBar = (d, n) => `<div class="fd-bar ${d}" role="img" aria-label="Step ${n} of 4">${[1,2,3,4].map(i=>`<i class="${i<=n?'on':''}${d==='b'&&i===n?' cur':''}"></i>`).join('')}</div>`;
+const frBody = (n,title,body) => `<div class="fr-body fin fd-b">${n?fdBar('b',n):''}<h2>${title}</h2>${body}</div>`;
+const fdCard = (d, title, text, fill) => `<div class="fd-card ${d}${fill?' fill':''}"><b>${title}</b><span>${text}</span>${d==='b'?`<em>${ico.right}</em>`:''}</div>`;
+const frChoices = () => `<div class="fd-choices">${fdCard('b','kudde adds it for you',"kudde signs in once as dev with that account's password, adds the same key and signs out. The password is not stored.",true)}${fdCard('b','Add it yourself','Run one command at the machine. kudde never sees a password.',false)}</div>`;
+const frField = (label,value,help='') => `<div class="fr-field"><span>${label}</span><div class="field">${value}</div>${help?`<small>${help}</small>`:''}</div>`;
+const frBoth = variants => `<div class="fr-set">${variants.flatMap(([label,fn])=>['graphite','paper'].map(theme=>`<div class="fr-variant"><div class="fr-label">${label} · ${theme}</div>${fn(theme)}</div>`)).join('')}</div>`;
+
+// ---------- qr-pairing (#118) ----------
+// Lx = line x of proposal.md "Texts, word for word". Every other string is today's (source in the comment).
+const hint = t => `<span class="qr-hint">${t}</span>`;
+// Today's step 1 hints: strings_setup.xml a_address_hint, a_user_hint, a_name_hint ("optional" also in screens.html).
+const H_ADDR = hint('workstation or 192.0.2.10'), H_USER = hint('your login name there'), H_NAME = hint('optional');
+const ADDR_HELP = "The machine's name on your network or VPN, or its IP address.";       // screens.html frAddress
+const NAME_HELP = 'How kudde lists this machine. Leave it empty to use the address.';    // screens.html frAddress
+const TAILSCALE = 'Tailscale SSH does not work with the phone key: use an address and port where OpenSSH answers.'; // screens.html
+
+// The scan button and what is under it: the pairing line with Copy and Share (L34 to L37; L2 is retired), or (L8 with Open settings, or L26).
+// The guides' line and the app's constant (scripts/test-kudde-pair.sh keeps them equal).
+const pairingLine = 'curl -fsSLO https://raw.githubusercontent.com/enhulsman/kudde/v1.3.0/scripts/kudde-pair.sh && sh kudde-pair.sh';
+function scanBlock(line='guide', off=false){
+  const under = {
+    guide: `<p><!-- L34 (draft) -->On the machine, as the user kudde signs in as, run this line, then scan the code it draws:</p>
+      <pre class="fp fr-command" tabindex="0" aria-label="Pairing line"><!-- L36 (draft): the box's TalkBack name -->${frEscape(pairingLine)}</pre>
+      <div class="fr-actions">${frButton('Copy',false)}${frButton('Share',false)}</div><!-- today's m_copy, m_share; L37 (draft) is the share sheet title -->
+      <p><!-- L35 (draft) -->To read the script before it runs, see the <a class="qr-inline" href="../../README.md#setting-up">Setup guide</a>.</p>`,
+    refused: `<p><!-- L8 -->kudde may not use the camera. Type the address below, or allow the camera in Settings.</p>${frButton('Open settings',false,'qr-start')}<!-- L9, today's action_open_settings -->`,
+    broken: `<p><!-- L26 -->The camera cannot be opened. Type the address below.</p>`,
+  }[line];
+  return `<div class="qr-scan">${frButton('Scan the code from the machine',false,off?'qr-off':'')}<!-- L1 -->${under}</div>`;
+}
+function fields(addr=H_ADDR, user=H_USER, port='22', name=H_NAME){
+  return `<div class="fr-fields">
+    ${frField('Address',addr,ADDR_HELP)}
+    ${frField('User',user)}
+    ${frField('Port',port)}
+    ${frField('Name',name,NAME_HELP)}
+  </div>`;
+}
+
+// The same phone with its step scrolled to the end, for content below the fold.
+const atEnd = fn => t => fn(t).replace('class="fr-body ', 'data-render-end class="fr-body ');
+
+// 1 and 3: step 1 with the scan button.
+function step1(theme, line='guide'){
+  return frPhone(theme, frBody(1,'Where is it?',`${scanBlock(line)}${fields()}<p>${TAILSCALE}</p>`), frButton('Continue'));
+}
+
+// 2: kudde's reason before Android's permission dialog, over step 1. No title in the table, so none is drawn.
+function reason(theme){
+  return step1(theme).replace(/(<div class="phone [^"]+">)/, `$1<div class="scrim" style="z-index:1"></div><div class="dialog" style="z-index:2">
+    <p style="color:var(--fg)"><!-- L6 -->kudde uses the camera only to read the code.</p>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:4px">${frButton('Not now',false)}${frButton('Continue')}<!-- L7 --></div>
+  </div>`);
+}
+
+// 4: the scan screen. The camera image is a flat dark area with the square frame.
+function scan(theme, msg=''){
+  const said = {
+    '': '',
+    other: `<div class="fr-notice"><span><!-- L10 -->This is not a code from the kudde setup line.</span></div>`,
+    newer: `<div class="fr-notice"><span><!-- L11 -->This code is from a newer kudde. Update kudde on this phone.</span></div>`,
+  }[msg];
+  const top = `<div class="top"><h1 style="font-size:20px">Scan the code</h1><!-- L3 --></div>`;
+  return `<div class="phone ${theme}">${sysbar()}${top}
+    <div class="qr-camera" role="img" aria-label="Camera"><div class="qr-finder"></div></div>
+    <div class="qr-below"><p><!-- L4 -->Point the camera at the code in the terminal.</p>${said}</div>
+    <div class="fr-footer">${frButton('Cancel',false)}<!-- L5 --></div>${navbar()}</div>`;
+}
+
+// 5: searching after a scan, fields locked (as screens.html's waiting step 1: Continue disabled).
+function searching(theme, slow=false){
+  return frPhone(theme, frBody(1,'Where is it?',`${scanBlock('guide',true)}${fields()}<p>${TAILSCALE}</p>
+    <div class="fr-notice" role="status"><span><!-- L12 -->Code read. Looking for the machine…</span>${slow?`<p><!-- L13, today's a_slow -->Still no answer. This can take 20 seconds.</p>`:''}</div>`),
+    frButton('Continue',true,'qr-off'));
+}
+
+// 6: no match, the scanned keys held. The line above the fields says what happened (L14 or L15).
+function held(theme, kind='mismatch'){
+  const above = kind==='mismatch'
+    ? `<div class="fr-notice"><b style="font-weight:500"><!-- L14 -->192.0.2.10 answered with a different key than the code: it is another machine, or something is in between.</b><p>Check the port, or type the address you use for this machine.</p></div>`
+    : `<div class="fr-notice"><b style="font-weight:500"><!-- L15 -->The code was read, but the machine did not answer at any of its addresses.</b><p>Type the address you use to reach it.</p></div>`;
+  const port = kind==='mismatch' ? '22' : '8022';
+  return frPhone(theme, frBody(1,'Where is it?',`${scanBlock()}${above}${fields(H_ADDR,'dev',port)}
+    <div class="qr-scan"><p><!-- L16 -->The machine's keys from the scanned code are kept: once it answers at the address you type, there is nothing to compare.</p>${frButton('Forget the scanned code',false,'qr-start')}<!-- L17 --></div>
+    <p>${TAILSCALE}</p>`), frButton('Continue'));
+}
+
+// 7: step 2 for a held machine. L24 sits in step 2's notice slot (top), see the report.
+const SCANNED = `<div class="fr-notice"><span><!-- L24 -->The host key came from the scanned code.</span></div>`;
+// The Phone key variant: the same command without the host key line (crates/kudde-mobile/src/ssh.rs setup_command with no algorithm).
+const phoneKeyCommand = "(\n  umask 077\n  mkdir -p ~/.ssh && chmod 700 ~/.ssh &&\n  touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys &&\n  cat >> ~/.ssh/authorized_keys <<'KUDDE_KEY'\n\nrestrict,command=\"sh -c '…'\" ecdsa-sha2-nistp256 AAAA… kudde\nKUDDE_KEY\n)";
+function heldChoices(theme){
+  return frPhone(theme, frBody(2,"This phone's key",`${SCANNED}<p>Choose how to add it to workstation, signed in as dev.</p>${frChoices()}<p>Both ways add only this phone's public key, limited to herdr-core. Existing keys stay in place.</p>`), '');
+}
+function heldManual(theme){
+  return frPhone(theme, frBody(2,"This phone's key",`${SCANNED}<p>On workstation, signed in as dev, paste this into a terminal and press Enter:</p>
+    <pre class="fp fr-command" tabindex="0" aria-label="Setup command">${frEscape(phoneKeyCommand)}</pre>
+    <div class="fr-actions">${frButton('Copy',false)}${frButton('Share',false)}</div>
+    <p>Sending it to yourself in a note or a message is fine: nothing in it is secret.</p>
+    <p><!-- L30 -->It adds this phone's key. <!-- rest: today's m_note_what -->With this key, SSH runs only herdr-core: no terminal session, no forwarding. herdr-core can still run commands as that user, so treat the key like a shell login.</p>
+    <p>For sh, bash and zsh.</p>
+    ${frChoices()}`), `${frButton('Connect')}<!-- L25 -->`);
+}
+
+// 8: a held machine's card: home (screens.html frHome, today's texts) and the Machines screen.
+function heldHome(theme){
+  return frPhone(theme,`<div class="notice"><span class="ring"></span><span style="flex:1;color:var(--fg)">workstation · finish setup</span>${ico.right}</div>
+    <div class="fr-notice" style="margin:12px 16px"><span>workstation is not connected yet</span><p style="margin:0;color:var(--muted)">Its setup is not finished.</p>${frButton('Continue setup',false)}</div>
+    <div class="fr-home-empty"><h2>No agents yet</h2>${frButton('New terminal',false)}</div>`,'',agentsTop(true));
+}
+function heldMachines(theme){
+  return frPhone(theme, `<div class="mcard">
+      <div class="mhead"><span class="ring" style="align-self:flex-start;margin-top:9px"></span>
+        <div class="txt"><span class="name">workstation</span><span class="sub">Its setup is not finished.</span></div></div>
+      <div class="mrow"><div class="lab">Continue setup</div>${ico.right}</div>
+    </div>
+    <div style="padding:2px 16px 0"><button class="btn" style="width:100%">Add machine</button></div>
+    <div style="flex:1"></div>`, '', `<div class="top" style="padding-left:4px"><button class="iconbtn" style="color:var(--fg)" aria-label="Back">${ico.back}</button><h1 style="font-size:20px">Machines</h1></div>`);
+}
+
+const SCREENS = [
+  ['qr-step1','1 · Step 1 with the scan button (lines 1, 2)',()=>frBoth([['Step 1',t=>step1(t)]])],
+  ['qr-reason','2 · Before the camera permission (lines 6, 7), over step 1',()=>frBoth([['Reason',reason]])],
+  ['qr-camera-lines','3 · Step 1 when the camera cannot be used (lines 8, 9; line 26)',()=>frBoth([['Refused (L8, L9)',t=>step1(t,'refused')],['Cannot be opened (L26)',t=>step1(t,'broken')]])],
+  ['qr-scan','4 · The scan screen (lines 3, 4, 5; 10; 11)',()=>frBoth([['Scanning (L3 to L5)',t=>scan(t)],['Not a kudde code (L10)',t=>scan(t,'other')],['From a newer kudde (L11)',t=>scan(t,'newer')]])],
+  ['qr-searching','5 · Step 1 while searching (line 12; line 13 is today\'s)',()=>frBoth([['Code read (L12)',t=>searching(t)],['After 5 seconds (L12, L13)',t=>searching(t,true)]])],
+  ['qr-held','6 · Step 1, no match, the scanned keys kept (lines 14 or 15, 16, 17)',()=>frBoth([['Another key answered (L14, L16, L17)',t=>held(t,'mismatch')],['Another key answered, scrolled to the end',atEnd(t=>held(t,'mismatch'))],['Nothing answered (L15, L16, L17)',t=>held(t,'none')],['Nothing answered, scrolled to the end',atEnd(t=>held(t,'none'))]])],
+  ['qr-step2','7 · Step 2 for a scanned machine while held (lines 24, 25, 30)',()=>frBoth([['Key choices (L24)',heldChoices],['Add it yourself (L24, L30, L25)',heldManual],['Add it yourself, scrolled to the end',atEnd(heldManual)]])],
+  ['qr-card','8 · A held machine\'s card (today\'s texts; never "Paused")',()=>frBoth([['Home',heldHome],['Machines',heldMachines]])],
+];
+const params = new URLSearchParams(location.search);
+const want = params.get('only') || params.get('s');
+document.body.className = want ? 'single' : 'gallery';
+document.body.insertAdjacentHTML('beforeend', SCREENS.filter(([id])=>!want||id===want).map(([id,label,fn])=>`<section class="frame" id="${id}"><h2>${label}</h2>${fn()}</section>`).join(''));
+// Start the scrolled variants at the end of their step.
+const toEnd = () => document.querySelectorAll('[data-render-end]').forEach(b=>{ b.scrollTop = b.scrollHeight; });
+toEnd(); document.fonts.ready.then(toEnd);
+</script>
+</body>
+</html>

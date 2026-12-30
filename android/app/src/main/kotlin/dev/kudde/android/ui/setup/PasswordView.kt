@@ -100,5 +100,6 @@ private fun reachOutcome(kind: ReachKind, host: String, port: Int, res: Resource
     ReachKind.REFUSED -> Outcome(res.getString(R.string.setup_reach_refused, host, port), res.getString(R.string.setup_reach_refused_help))
     ReachKind.NAME_NOT_FOUND -> Outcome(res.getString(R.string.setup_reach_name_not_found, host, port), res.getString(R.string.setup_reach_name_not_found_help))
     ReachKind.NO_ROUTE -> Outcome(res.getString(R.string.setup_reach_no_route, host, port), res.getString(R.string.setup_reach_no_route_help))
-    ReachKind.OTHER, ReachKind.CORE_STARTUP_CLOSED -> Outcome(res.getString(R.string.setup_reach_other, host, ""), null)
+    // No reason comes with these: line 33, not today's sentence with an empty reason.
+    ReachKind.OTHER, ReachKind.CORE_STARTUP_CLOSED -> Outcome(res.getString(R.string.setup_reach_other_bare, host), null)
 }

@@ -34,6 +34,10 @@ pub struct Machine {
     /// `kudde-push` (hub/push.rs); not exported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_endpoint: Option<String>,
+    /// Listed from a scanned code and never connected: no connection until
+    /// step 2 releases it (qr-pairing D3). Not exported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -107,26 +111,34 @@ pub fn validate(name: &str, host: &str, port: u16, user: &str) -> Result<(), Lis
     if name != name.trim() {
         return invalid("the name must not start or end with a space");
     }
-    if host.is_empty()
-        || host.len() > HOST_MAX
-        || host.chars().any(|c| c.is_whitespace() || c.is_control())
-        || host.starts_with('-')
-    {
+    if !host_ok(host) {
         return invalid("the host must be a name or address without spaces");
     }
     if port == 0 {
         return invalid("the port must be 1 to 65535");
     }
-    if user.is_empty()
+    if !user_ok(user) {
+        return invalid("the user must be a login name without spaces or @");
+    }
+    Ok(())
+}
+
+/// The host part of [`validate`]; also checks a pairing code's addresses.
+pub(crate) fn host_ok(host: &str) -> bool {
+    !(host.is_empty()
+        || host.len() > HOST_MAX
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || host.starts_with('-'))
+}
+
+/// The user part of [`validate`]; also checks a pairing code's user.
+pub(crate) fn user_ok(user: &str) -> bool {
+    !(user.is_empty()
         || user.len() > USER_MAX
         || user
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '@')
-        || user.starts_with('-')
-    {
-        return invalid("the user must be a login name without spaces or @");
-    }
-    Ok(())
+        || user.starts_with('-'))
 }
 
 impl MachineList {
@@ -207,12 +219,13 @@ impl MachineList {
             host_key: None,
             last_connected_ms: None,
             push_endpoint: None,
+            held: false,
         });
         Ok(())
     }
 
     /// Changes where a machine is. A new host or port drops the confirmed
-    /// host key: it belonged to the old address.
+    /// host key, and with it any hold: it belonged to the old address.
     pub fn update(
         &mut self,
         name: &str,
@@ -228,6 +241,8 @@ impl MachineList {
             m.host_key = None;
             // The registration went to the old address's core.
             m.push_endpoint = None;
+            // Held for a scanned key; a typed address is today's flow.
+            m.held = false;
         }
         m.host = host.to_owned();
         m.port = port;

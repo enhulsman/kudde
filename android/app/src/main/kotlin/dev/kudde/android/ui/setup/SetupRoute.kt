@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -35,6 +36,15 @@ import dev.kudde.android.ui.machines.PhoneAlerts
 import dev.kudde.android.ui.machines.appSettingsIntent
 import dev.kudde.android.ui.machines.notificationSettingsIntent
 import dev.kudde.android.ui.machines.reachText
+import dev.kudde.android.ui.pairing.CameraReason
+import dev.kudde.android.ui.pairing.PAIRING_LINE
+import dev.kudde.android.ui.pairing.ScanPanel
+import dev.kudde.android.ui.pairing.ScanScreen
+import dev.kudde.android.ui.pairing.commandHostKeyAlgorithm
+import dev.kudde.android.ui.pairing.keyFromScan
+import dev.kudde.android.ui.pairing.pairingNoticeOpensSettings
+import dev.kudde.android.ui.pairing.pairingNoticeText
+import dev.kudde.android.ui.pairing.rememberCodeDecoder
 import uniffi.kudde_mobile.HubException
 import uniffi.kudde_mobile.MachineState
 import uniffi.kudde_mobile.setupCommand
@@ -78,7 +88,20 @@ fun SetupRoute(app: KuddeApp, flows: MachineFlows) {
     val res = context.resources
     val machine = snapshot.machines.find { it.name == flows.machine }
     when (flows.setupStep) {
-        1 -> AddressRoute(flows, snapshot, machine)
+        1 -> when (flows.scanPanel) {
+            // The scan screen covers step 1 whole; kudde's reason is a dialog over it.
+            ScanPanel.SCANNING -> ScanScreen(
+                flows.scanMessage,
+                rememberCodeDecoder(),
+                onText = flows::onScanned,
+                onCameraFailed = flows::onCameraFailed,
+                onCancel = flows::cancelScan,
+            )
+            else -> Box {
+                AddressRoute(flows, snapshot, machine)
+                if (flows.scanPanel == ScanPanel.REASON) CameraReason(flows::cameraReasonNotNow, flows::cameraReasonContinue)
+            }
+        }
         2 -> KeyRoute(app, flows, snapshot, machine)
         3 -> ConnectedStep(
             ConnectedUi(flows.machine.orEmpty(), (machine?.state as? MachineState.Connected)?.version, snapshot.agents.count { it.machine == flows.machine },
@@ -93,24 +116,51 @@ fun SetupRoute(app: KuddeApp, flows: MachineFlows) {
 
 @Composable
 private fun AddressRoute(flows: MachineFlows, snapshot: uniffi.kudde_mobile.HubSnapshot, machine: uniffi.kudde_mobile.MachineView?) {
-    val res = LocalContext.current.resources
+    val context = LocalContext.current
+    val res = context.resources
     var errors by remember { mutableStateOf<FormErrors?>(null) }
     val clock = rememberWallClock()
     // When the first result started to be awaited: A9 follows after five seconds.
     var waitingSince by remember { mutableStateOf<Long?>(null) }
     val waiting = flows.waitingFor
     LaunchedEffect(waiting) { waitingSince = if (waiting != null) clock.value else null }
+    // The same for a search: line 13 (or A9 for a typed address) after five seconds.
+    var searchingSince by remember { mutableStateOf<Long?>(null) }
+    val searching = flows.searching
+    LaunchedEffect(searching) { searchingSince = if (searching) clock.value else null }
+    // Back from Settings with the camera allowed: the refused line goes.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { flows.onCameraReturn() }
+    val openSettings = {
+        try {
+            context.startActivity(appSettingsIntent(context.packageName))
+        } catch (_: ActivityNotFoundException) {
+            // No settings screen to open: the line still says what to do.
+        }
+    }
+    // Step 2's own `copied`, for step 1's pairing line: kept while this step shows.
+    var lineCopied by remember { mutableStateOf(false) }
     val input = flows.input
     val taken = snapshot.machines.map { it.name }.filter { it != flows.machine }
+    // While scanned keys are held, the line above the fields says what the search found.
     val reach = (flows.failure(snapshot) as? MachineState.Unreachable)?.let { machine?.let { m -> reachText(m, res) } }
+        ?.takeIf { flows.heldKeys.isEmpty() && !searching }
+    val notice = flows.pairingNotice
     val address = "${input.host.trim()}:${input.port.trim()}"
     val ui = AddressUi(
         input = input,
-        errors = errors,
-        status = addressStatus(waiting, address, waiting != null && waitingSince?.let { isSlow(it, clock.value) } == true, reach),
+        errors = step1Errors(errors, flows.pairingErrors),
+        status = addressStatus(
+            waiting, address,
+            slow = if (searching) searchingSince?.let { isSlow(it, clock.value) } == true
+            else waiting != null && waitingSince?.let { isSlow(it, clock.value) } == true,
+            reach = reach, searching = searching, typedSearch = flows.searchingTyped,
+        ),
         error = flows.error,
         nameLocked = flows.nameLocked,
         derivedName = derivedMachineName(input.host.trim()).takeIf { input.name.isBlank() && it.isNotEmpty() },
+        scan = if (flows.scanOffered) ScanUi(flows.cameraLine, enabled = !searching, copied = lineCopied) else null,
+        pairingNotice = notice?.let { PairingNoticeUi(pairingNoticeText(it, res), pairingNoticeOpensSettings(it)) },
+        heldKeys = flows.heldKeys.isNotEmpty(),
     )
     val unchanged = machine != null && machine.host == input.host.trim() && machine.port.toString() == input.port.trim() && machine.user == input.user.trim()
     AddressStep(
@@ -123,6 +173,16 @@ private fun AddressRoute(flows: MachineFlows, snapshot: uniffi.kudde_mobile.HubS
             },
             onContinue = { errors = flows.submit() },
             onTryAgain = { if (unchanged) flows.retry() else errors = flows.submit() },
+            onScan = flows::tapScan,
+            onOpenSettings = openSettings,
+            onGuide = { openGuide(context) },
+            onCopyLine = {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(pairingLineClip(PAIRING_LINE, res))
+                lineCopied = true
+            },
+            onShareLine = { sharePairingLine(PAIRING_LINE, res) { intent -> context.startActivity(intent) } },
+            onForget = flows::forgetScannedCode,
         ),
     )
 }
@@ -138,8 +198,9 @@ private fun KeyRoute(app: KuddeApp, flows: MachineFlows, snapshot: uniffi.kudde_
     (machine?.state as? MachineState.HostKeyUnconfirmed)?.let { algorithm = it.algorithm }
     val manual = flows.keyDetail == KeyChoice.MANUAL
     val command = if (manual) {
-        remember(name, algorithm) {
-            runCatching { setupCommand(app.keyManager.publicKey(), KeyManager.COMMENT, algorithm) }.getOrNull()
+        remember(name, algorithm, machine?.hostKey) {
+            // A confirmed key (compared, or from a scanned code) gets the Phone key variant: nothing left to compare.
+            runCatching { setupCommand(app.keyManager.publicKey(), KeyManager.COMMENT, commandHostKeyAlgorithm(machine, algorithm)) }.getOrNull()
         }
     } else null
     val state = machine?.state
@@ -161,6 +222,8 @@ private fun KeyRoute(app: KuddeApp, flows: MachineFlows, snapshot: uniffi.kudde_
         canTryAgain = state == MachineState.KeyRejected || state == MachineState.NotInstalled || state is MachineState.Unreachable,
         connecting = state == MachineState.Connecting && hostKeyPrompt(snapshot, name) == null,
         password = passwordUi,
+        scanned = keyFromScan(machine),
+        keyConfirmed = machine?.hostKey != null,
     )
     KeyStep(
         ui,
@@ -181,6 +244,7 @@ private fun KeyRoute(app: KuddeApp, flows: MachineFlows, snapshot: uniffi.kudde_
             onAddKey = flows::addKey,
             onClosePassword = { flows.back() },
             onPasswordTryAgain = { if (panel == PasswordPanel.StillRefused) flows.retry() else flows.chooseKey(KeyChoice.PASSWORD) },
+            onConnect = flows::connect,
         ),
     )
 }
