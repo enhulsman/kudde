@@ -41,6 +41,7 @@ pub mod changes;
 pub mod chat;
 pub(crate) mod chat_core;
 pub mod push;
+pub mod rename;
 pub mod sent;
 pub mod start;
 
@@ -1090,6 +1091,10 @@ impl HubCore {
             live.terminals = lines.terminals().to_vec();
             if let Some(held) = st.desks.get_mut(name) {
                 held.reseat(lines.terminals());
+                // A new connection: the held layout is from an earlier one.
+                if connected.is_some() {
+                    held.fresh = false;
+                }
             }
             if let Some(state) = connected {
                 live.startup_allowance = false;
@@ -1130,7 +1135,7 @@ fn build_snapshot(st: &State) -> HubSnapshot {
                 let live = st.live.get(&m.name);
                 let state = live.map_or(MachineState::Paused, |l| l.state.clone());
                 MachineView {
-                    desk: st.desks.get(&m.name).map(|held| held.seated.clone()),
+                    desk: st.desks.get(&m.name).map(desk::HeldDesk::view),
                     name: m.name.clone(),
                     host: m.host.clone(),
                     port: m.port,

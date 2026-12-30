@@ -180,8 +180,9 @@ fun DialogButtons(content: @Composable () -> Unit) {
 
 /**
  * A `.btn` sized to its label: outlined, or [solid] (solid background,
- * solidFg, 500), 44 dp high, radius 12. One not [enabled] is drawn at half
- * strength, takes no tap, and screen readers hear it as unavailable.
+ * solidFg, 500), 44 dp high, radius 12. One not [enabled] takes no tap, is drawn as
+ * the chat's disabled buttons are (selected background, dim label), and screen
+ * readers hear it as unavailable.
  */
 @Composable
 fun DialogButton(
@@ -196,9 +197,14 @@ fun DialogButton(
     Box(
         modifier
             .heightIn(min = 44.dp)
-            .then(if (enabled) Modifier else Modifier.alpha(0.5f))
             .clip(shape)
-            .then(if (solid) Modifier.background(c.solid) else Modifier.border(KuddeBorder.thin, c.input, shape))
+            .then(
+                when {
+                    solid && enabled -> Modifier.background(c.solid)
+                    solid -> Modifier.background(c.selected)
+                    else -> Modifier.border(KuddeBorder.thin, c.input, shape)
+                },
+            )
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 18.dp),
         contentAlignment = androidx.compose.ui.Alignment.Center,
@@ -206,7 +212,11 @@ fun DialogButton(
         BasicText(
             label,
             style = KuddeType.body.copy(
-                color = if (solid) c.solidFg else c.fg,
+                color = when {
+                    !enabled -> c.dim
+                    solid -> c.solidFg
+                    else -> c.fg
+                },
                 fontSize = 15.sp,
                 fontWeight = if (solid) FontWeight.W500 else FontWeight.W400,
                 lineHeight = KuddeType.settingRow.lineHeight,

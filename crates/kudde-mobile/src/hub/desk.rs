@@ -11,12 +11,26 @@ pub struct DeskSpaceView {
     pub name: String,
     pub unreadable_tabs: u32,
     pub tabs: Vec<DeskTabView>,
+    /// The name the space was given; "" when it is called after its folder.
+    #[uniffi(default = "")]
+    pub own_name: String,
+    /// A rename can find this space: offer Rename only when true (false for a
+    /// layout not read on this connection).
+    #[uniffi(default = false)]
+    pub renamable: bool,
 }
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DeskTabView {
     pub id: String,
     pub name: String,
     pub cells: Vec<DeskCellView>,
+    /// The name the tab was given; "" when it is called by its number.
+    #[uniffi(default = "")]
+    pub own_name: String,
+    /// A rename can find this tab: offer Rename only when true (false for a
+    /// layout not read on this connection).
+    #[uniffi(default = false)]
+    pub renamable: bool,
 }
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DeskCellView {
@@ -25,6 +39,15 @@ pub struct DeskCellView {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// The pane's id, for a rename; None: it cannot be renamed (no id, one
+    /// another pane holds too, or a layout not read on this connection).
+    #[uniffi(default = None)]
+    pub pane_id: Option<String>,
+    /// The pane's name as the desk holds it, neither cleaned nor cut (the
+    /// rename dialog starts from it; names shown are cleaned elsewhere); None
+    /// when it has none of its own.
+    #[uniffi(default = None)]
+    pub title: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum DeskPaneView {
@@ -46,18 +69,44 @@ pub(super) struct HeldDesk {
     pub version: u64,
     pub read: Result<Desk, DeskNote>,
     pub seated: DeskView,
+    /// Read on the connection there is now, and no read failed since: only
+    /// then is Rename offered (rename-from-phone D4).
+    pub fresh: bool,
 }
 impl HeldDesk {
-    pub fn new(version: u64, read: Result<Desk, DeskNote>, terminals: &[Value]) -> Self {
+    pub fn new(
+        version: u64,
+        read: Result<Desk, DeskNote>,
+        terminals: &[Value],
+        fresh: bool,
+    ) -> Self {
         let seated = seated(&read, terminals);
         Self {
             version,
             read,
             seated,
+            fresh,
         }
     }
     pub fn reseat(&mut self, terminals: &[Value]) {
         self.seated = seated(&self.read, terminals);
+    }
+    /// The seated layout as the phone shows it: offering Rename only while
+    /// it is fresh.
+    pub fn view(&self) -> DeskView {
+        let mut view = self.seated.clone();
+        if !self.fresh {
+            for space in &mut view.spaces {
+                space.renamable = false;
+                for tab in &mut space.tabs {
+                    tab.renamable = false;
+                    for cell in &mut tab.cells {
+                        cell.pane_id = None;
+                    }
+                }
+            }
+        }
+        view
     }
 }
 fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
@@ -74,6 +123,8 @@ fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
             .map(|s| DeskSpaceView {
                 id: s.id,
                 name: s.name,
+                own_name: s.own_name,
+                renamable: s.renamable,
                 unreadable_tabs: s.unreadable_tabs,
                 tabs: s
                     .tabs
@@ -81,6 +132,8 @@ fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
                     .map(|t| DeskTabView {
                         id: t.id,
                         name: t.name,
+                        own_name: t.own_name,
+                        renamable: t.renamable,
                         cells: t
                             .cells
                             .into_iter()
@@ -98,6 +151,8 @@ fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {
                                 y: c.y,
                                 w: c.w,
                                 h: c.h,
+                                pane_id: c.id,
+                                title: c.title,
                             })
                             .collect(),
                     })

@@ -117,6 +117,12 @@ impl Rules {
         self.layout = layout;
     }
 
+    /// The layout's pane names by terminal address: an alert names an agent
+    /// by its pane after its own name (agent-names spec).
+    pub fn set_pane_titles(&mut self, titles: std::collections::HashMap<String, String>) {
+        self.tracker.set_pane_titles(HERE, titles);
+    }
+
     /// The core's full terminal list (from `EventLines`), after a snapshot,
     /// an event or a `missed`. Clears go out at once; alerts wait for [`Rules::due`].
     pub fn observe(&mut self, terminals: &[Value], now_ms: u64) -> Vec<Action> {
@@ -377,6 +383,22 @@ mod tests {
         assert_eq!(r.due(1_000 + GRACE), vec![want.clone()]);
         assert_eq!(r.due(3 * GRACE), vec![]);
         assert_eq!(r.open_alerts(), vec![want]);
+    }
+
+    // rename-from-phone D3: an alert names the agent by its pane, after its
+    // own name and before its title.
+    #[test]
+    fn an_alert_names_the_agent_by_its_pane() {
+        let mut titled = agent("t1", "blocked", 0);
+        titled["title"] = "Pricing page copy".into();
+        let mut r = rules();
+        r.set_pane_titles([("t1".to_owned(), "server".to_owned())].into());
+        r.observe(&[titled], 0);
+        let mut want = alert("t1", Word::Blocked);
+        if let Action::Alert { name, .. } = &mut want {
+            *name = "server".into();
+        }
+        assert_eq!(r.due(GRACE), vec![want]);
     }
 
     // notification-place: the alert says where the session sits at the desk,

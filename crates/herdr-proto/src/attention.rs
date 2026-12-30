@@ -111,6 +111,9 @@ struct Machine {
 #[derive(Default)]
 pub struct Tracker {
     machines: BTreeMap<String, Machine>,
+    /// Each machine's pane names by terminal address, from its layout
+    /// (kept apart from `machines`: setting them is not a first contact).
+    pane_titles: BTreeMap<String, HashMap<String, String>>,
     /// Restored from storage, for machines not observed yet.
     remembered: BTreeMap<String, BTreeMap<String, Remembered>>,
     looking: Option<(String, String)>,
@@ -282,9 +285,23 @@ impl Tracker {
         m.terminals = terminals.to_vec();
     }
 
+    /// The machine's pane names, by terminal address (`layout::pane_titles`),
+    /// replacing the ones set before.
+    pub fn set_pane_titles(&mut self, machine: &str, titles: HashMap<String, String>) {
+        self.pane_titles.insert(machine.to_owned(), titles);
+    }
+
+    fn pane_title(&self, machine: &str, address: &str) -> Option<&str> {
+        self.pane_titles
+            .get(machine)
+            .and_then(|p| p.get(address))
+            .map(String::as_str)
+    }
+
     /// The machine left the list: its rows and memory go.
     pub fn forget_machine(&mut self, machine: &str) {
         self.machines.remove(machine);
+        self.pane_titles.remove(machine);
         self.remembered.remove(machine);
     }
 
@@ -322,7 +339,7 @@ impl Tracker {
                     .filter_map(move |t| {
                         let address = t["address"].as_str()?;
                         let a = m.agents.get(address)?;
-                        Some(row(name, address, t, a))
+                        Some(row(name, address, t, a, self.pane_title(name, address)))
                     })
             })
             .collect();
@@ -343,7 +360,7 @@ impl Tracker {
                         Some(Other {
                             machine: name.clone(),
                             address: address.to_owned(),
-                            name: name_of(t, address),
+                            name: name_of(t, address, self.pane_title(name, address)),
                             folder: folder_of(t),
                             place: place_of(t),
                             program: program_of(t),
@@ -354,7 +371,7 @@ impl Tracker {
     }
 }
 
-fn row(machine: &str, address: &str, t: &Value, a: &Agent) -> Row {
+fn row(machine: &str, address: &str, t: &Value, a: &Agent, pane: Option<&str>) -> Row {
     let attention = match a.word.as_deref() {
         Some("working") => Attention::Working,
         Some("blocked") => Attention::NeedsYou,
@@ -390,7 +407,7 @@ fn row(machine: &str, address: &str, t: &Value, a: &Agent) -> Row {
     Row {
         machine: machine.to_owned(),
         address: address.to_owned(),
-        name: agent_name_of(t, address),
+        name: agent_name_of(t, address, pane),
         attention,
         label,
         progress: t
@@ -446,20 +463,26 @@ fn capitalized(s: &str) -> String {
         .unwrap_or_default()
 }
 
-/// An agent's name: the terminal's name, else the session title the program
-/// set, else as [`name_of`] (session-names D1).
-fn agent_name_of(t: &Value, address: &str) -> String {
+/// An agent's name: the terminal's name, else its pane's name at the desk,
+/// else the session title the program set, else as [`name_of`]
+/// (session-names D1, rename-from-phone D3).
+fn agent_name_of(t: &Value, address: &str, pane: Option<&str>) -> String {
     t["name"]
         .as_str()
         .and_then(clean)
+        .or_else(|| pane.and_then(clean))
         .or_else(|| t["title"].as_str().and_then(clean))
-        .unwrap_or_else(|| name_of(t, address))
+        .unwrap_or_else(|| name_of(t, address, None))
 }
 
-/// The terminal's name, else the program's display name, else its id. Never
-/// its title: a shell's prompt sets titles like "user@host: ~/src".
-fn name_of(t: &Value, address: &str) -> String {
+/// The terminal's name, else its pane's name, else the program's display
+/// name, else its id. Never its title: a shell's prompt sets titles like
+/// "user@host: ~/src".
+fn name_of(t: &Value, address: &str, pane: Option<&str>) -> String {
     if let Some(name) = t["name"].as_str().and_then(clean) {
+        return name;
+    }
+    if let Some(name) = pane.and_then(clean) {
         return name;
     }
     let nonempty = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
@@ -491,7 +514,7 @@ const MAX_CHARS: usize = 80;
 /// Text a program or the desk set, made fit to show: control characters
 /// dropped, whitespace runs one space, trimmed, cut to [`MAX_CHARS`] on a
 /// char boundary. None when nothing is left.
-fn clean(text: &str) -> Option<String> {
+pub fn clean(text: &str) -> Option<String> {
     let spaced: String = text
         .chars()
         .filter_map(|c| match c {

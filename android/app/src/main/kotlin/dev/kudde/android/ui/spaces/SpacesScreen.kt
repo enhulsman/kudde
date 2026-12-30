@@ -37,7 +37,20 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.remember
 import dev.kudde.android.R
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
+import dev.kudde.android.ui.rename.RenameAsk
+import dev.kudde.android.ui.rename.RenameDialog
+import dev.kudde.android.ui.rename.RenameDialogState
+import dev.kudde.android.ui.rename.RenameKind
+import dev.kudde.android.ui.rename.RenameMenu
 import dev.kudde.android.ui.agents.AgentRow
 import dev.kudde.android.ui.agents.AgentsActions
 import dev.kudde.android.ui.agents.AgentsEmpty
@@ -110,6 +123,8 @@ fun SpacesScreen(
     onHomeView: (spaces: Boolean) -> Unit = {},
     new: NewEntryUi = NewEntryUi(enabled = true),
     newActions: NewSheetActions = NewSheetActions.Preview,
+    /** The rename dialog a long press on a tab line or space header opens (rename-from-phone). */
+    rename: RenameDialogState = remember { RenameDialogState() },
 ) {
     val c = KuddeTheme.colors
     Box(modifier.fillMaxSize().background(c.chrome)) {
@@ -146,8 +161,8 @@ fun SpacesScreen(
                         val moves = slide(spin)
                         when (entry) {
                             is SpacesItem.MachineHeader -> Section(entry.name, c.muted, null, moves)
-                            is SpacesItem.SpaceHeader -> SpaceHeaderRow(entry, spin, moves)
-                            is SpacesItem.TabLine -> TabLineRow(entry, moves) { onTab(entry.machine, entry.spaceId, entry.tab.id) }
+                            is SpacesItem.SpaceHeader -> SpaceHeaderRow(entry, spin, moves, rename::open)
+                            is SpacesItem.TabLine -> TabLineRow(entry, moves, rename::open) { onTab(entry.machine, entry.spaceId, entry.tab.id) }
                             is SpacesItem.Agent -> {
                                 val open = { actions.onOpen(entry.row.key) }
                                 if (entry.row.attention == AgentAttention.NEEDS_YOU || entry.row.attention == AgentAttention.ERROR) {
@@ -167,6 +182,7 @@ fun SpacesScreen(
         }
         if (new.noMachine) NoMachineSnack(newActions.onNoMachineGone)
         new.sheet?.let { NewTerminalSheet(it, newActions) }
+        RenameDialog(rename)
     }
 }
 
@@ -174,18 +190,32 @@ fun SpacesScreen(
  * `.shdr` (components.spaceHeader): the space's name in 16/500, its most
  * urgent state's mark at the right in the row's 18 dp slot; spoken as its
  * name and each state's count. A count of unreadable tabs follows under it.
+ * A long press offers Rename where the space can be renamed ([onRename]).
  */
 @Composable
-private fun SpaceHeaderRow(item: SpacesItem.SpaceHeader, spin: Boolean, modifier: Modifier) {
+private fun SpaceHeaderRow(item: SpacesItem.SpaceHeader, spin: Boolean, modifier: Modifier, onRename: (RenameAsk) -> Unit) {
     val c = KuddeTheme.colors
+    val menu = remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val ask = item.rename
     Column(modifier.padding(horizontal = KuddeLayout.listPaddingX).fillMaxWidth()) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
+                .then(
+                    if (ask == null) Modifier
+                    else Modifier.pointerInput(ask) {
+                        detectTapGestures(onLongPress = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menu.value = true
+                        })
+                    },
+                )
                 .clearAndSetSemantics {
                     contentDescription = item.spokenText
                     heading()
+                    if (ask != null) onLongClick { menu.value = true; true }
                 }
                 .padding(start = KuddeLayout.rowPaddingX, end = KuddeLayout.rowPaddingX, top = KuddeSpacing.s6),
             verticalAlignment = Alignment.CenterVertically,
@@ -208,6 +238,8 @@ private fun SpaceHeaderRow(item: SpacesItem.SpaceHeader, spin: Boolean, modifier
                 }
             }
         }
+        // In the column, not the row: a child of the row would take its 12 dp gap while the menu shows.
+        if (ask != null) RenameMenu(menu, RenameKind.Space) { onRename(ask) }
         item.unreadableText?.let {
             BasicText(
                 it,
@@ -221,29 +253,37 @@ private fun SpaceHeaderRow(item: SpacesItem.SpaceHeader, spin: Boolean, modifier
 /**
  * `.tline` (components.tabLine): the tab's map at the rows' mark position,
  * then its name in the secondary type, muted; a tap opens the tab overview.
- * Spoken as the map's name ("Tab main, 3 terminals, 1 needs you").
+ * Spoken as the map's name ("Tab main, 3 terminals, 1 needs you"). A long
+ * press offers Rename where the tab can be renamed ([onRename]).
  */
 @Composable
-private fun TabLineRow(item: SpacesItem.TabLine, modifier: Modifier, onClick: () -> Unit) {
+private fun TabLineRow(item: SpacesItem.TabLine, modifier: Modifier, onRename: (RenameAsk) -> Unit, onClick: () -> Unit) {
     val c = KuddeTheme.colors
-    Row(
-        modifier
-            .padding(horizontal = KuddeLayout.listPaddingX)
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(KuddeRadius.row))
-            .clickable(role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics {
-                contentDescription = item.spokenText
-                role = Role.Button
-                onClick { onClick(); true }
-            }
-            .padding(horizontal = KuddeLayout.rowPaddingX),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s12),
-    ) {
-        TabMap(item.cells)
-        BasicText(item.tab.name, style = KuddeType.secondary.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val menu = remember { mutableStateOf(false) }
+    val ask = item.rename
+    val longPress: (() -> Unit)? = ask?.let { { menu.value = true } }
+    // The menu beside the row, not in it: a child of the row would take its 12 dp gap while it shows.
+    Box(modifier.padding(horizontal = KuddeLayout.listPaddingX).fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(KuddeRadius.row))
+                .combinedClickable(role = Role.Button, onLongClick = longPress, onClick = onClick)
+                .clearAndSetSemantics {
+                    contentDescription = item.spokenText
+                    role = Role.Button
+                    onClick { onClick(); true }
+                    if (longPress != null) onLongClick { longPress(); true }
+                }
+                .padding(horizontal = KuddeLayout.rowPaddingX),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s12),
+        ) {
+            TabMap(item.cells)
+            BasicText(item.tab.name, style = KuddeType.secondary.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (ask != null) RenameMenu(menu, RenameKind.Tab) { onRename(ask) }
     }
 }
 
