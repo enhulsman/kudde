@@ -25,4 +25,4 @@ Task 2.1 is **[owner]** gated on decisions 1–3 (append behaviour, shared text 
 
 - [x] 4.1 `openspec validate compose-shortcuts --strict`; `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`
 - [x] 4.2 **[phone]** Debug build on the test phone, a staged agent: tap a key and send; tap a key after typed words; a `/` command from a key and its waiting line; the row with the keyboard open and closed (the chat still follows the bottom); the switch off (9 December, on the owner's phone: all steps pass.)
-- [ ] 4.3 **[owner]** Records, shown verbatim before they land: the README's chat line and a note on issue #41 that it stays open and can reuse this row
+- [x] 4.3 **[owner]** Records, shown verbatim before they land: the README's chat line and a note on issue #41 that it stays open and can reuse this row

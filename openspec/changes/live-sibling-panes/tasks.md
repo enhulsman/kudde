@@ -22,7 +22,7 @@
   callbacks after release and after replacement by the same key. Assert
   watcher events never drive focus,
   seen marks, attention, the shown pane's lifecycle or navigation.
-- [ ] 2.3 Rendering and input. Extend `AgentRouteStepTest` and
+- [x] 2.3 Rendering and input. Extend `AgentRouteStepTest` and
   `AgentRouteSizeTest` through the real route with `AgentRouteRig`.
   Deliver a full frame and row update, hold back the shown attach reply,
   and assert the first paint at the desk grid, then the live replacement.
@@ -30,6 +30,9 @@
   399/400 ms, early departure, deliberate input with ordered delivery once,
   hidden input, covered terminal and real phone grid measurement. Retain the
   overview still-picture check.
+  (In `AgentRouteSiblingTest`, with the 399/400 ms, early departure and
+  input cases in `AgentRouteStepTest` and the covered and measured grid
+  cases in `AgentRouteSizeTest`.)
 - [x] 2.4 Wire behavior. Start with
   `crates/kudde-mobile/src/hub/tests/term.rs`. Distinguish channels for
   sibling observers and the shown pane. Assert `terminal.attach` with

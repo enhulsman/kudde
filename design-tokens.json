@@ -1764,11 +1764,21 @@
         ["esc", "ctrl", "alt", "tab", "keyboard", "-", "/", "↑", "~"],
         ["^C", "⇧⇥", "\\", "⏎", "compose", "|", "←", "↓", "→"]
       ],
-      "note": "two rows of nine, both always shown while typing (2026-11-03, replaces the swipe-up shelf); stop and enter keys left, away from the arrows",
+      "note": "the standard bar: two rows of nine, both always shown while typing (2026-11-03, replaces the swipe-up shelf); stop and enter keys left, away from the arrows. The person may arrange one to three rows of up to nine places on the Keys screen (2026-11-29); a text key takes two places",
       "key": "raised, radius 8",
       "latched": "solid background, solidFg text",
       "keyboard": "raised, keyboard icon; shows and hides the phone keyboard",
       "compose": "outlined with input colour, pen icon"
+    },
+    "keysScreen": {
+      "render": "keys-screen",
+      "preview": "the bar as the terminal draws it, not touchable, skipped by screen readers",
+      "rowHeader": "caption muted, 'Row n' with 'n of 9 places' at its end, a heading",
+      "keyRow": "at least 48 high, card segments, screen padding at the sides; one screen reader stop, the menu's items as its actions",
+      "handle": "48 dp target, six-dot grip 24 dp in dim",
+      "menuButton": "48 dp, three-dot icon 22 muted (fg while open), tooltip 'Move or remove <key>' while held",
+      "menu": "titleBarMenu's panel, flips above the button near the bottom edge",
+      "lifted": "raised, chip shadow, thin border, 10 dp from the sides"
     },
     "composeSheet": {
       "radius": "22 top",

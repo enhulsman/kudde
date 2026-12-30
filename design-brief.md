@@ -58,8 +58,10 @@ The values come from the herdr-app presets, run through the app's own
 | Idle | `#696a6d` (ring) | `#a8a8aa` |
 
 Each theme also defines its 16 ANSI colours, selection and accent; the full set
-is in the tokens. v1 ships graphite and paper. The other four Mac themes come
-in v1.1.
+is in the tokens. The table shows graphite and paper, the two defaults. Since
+v1.3 the person picks one theme for dark mode and one for light from the
+signed-off list (`design/renders/themes.html`), and the terminal takes the same
+theme: its background, text and ANSI colours are the theme's own.
 
 ## Type
 
@@ -104,6 +106,8 @@ in v1.1.
 | `usage-ring` | Proposed chat title bar at 412 dp and 130% font in graphite and paper. An 18 dp ring replaces the text gauge, with a known share, track only, working and needs-you colours from 80% and 95%, and a full ring above 100%. |
 | `usage-sheet` | Proposed bottom sheet over the stationary chat at 412 dp and 130% font in both themes. Codex has one weekly window. Claude Code with the sensor has two windows, a reading time and a passed reset. Without the sensor, it shows tokens and the setup text. |
 | `question-large-text-paper` | The card at a large font scale |
+| `keys-screen` | The Keys screen (key-bar-editor, signed off 2026-11-29), graphite and paper: the bar's preview, the bar as a list by row with drag handles and menu buttons, a key mid-drag, an open menu, the new-row target, the lists to add, the text key and ctrl + letter dialogs, the reset confirm, a one-row and a three-row bar, and twice the font size on a 360 dp phone |
+| `chat-text-keys` | Text keys above the chat's message box (compose-shortcuts, signed off 2026-11-29), graphite and paper: three keys, twelve scrolled sideways, with a draft, with the keyboard open |
 
 ## First-run screens (signed off 2026-11-25, look in `first-run-walkthrough` D14)
 
@@ -142,7 +146,7 @@ Each component below has its full spec in `design-tokens.json` under `components
 - queue strip
 - watching chip
 - size tag
-- keys row
+- keys row (`keysRow`), and the Keys screen that arranges it (`keysScreen`)
 - compose sheet
 - machine card
 - host-key dialog
