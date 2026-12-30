@@ -193,6 +193,17 @@ internal fun Pending.takeOne(left: MutableList<String>): Boolean {
     return true
 }
 
+/** As [takeOne], for a pull: with photos its first lines must be paths, so another text is never taken for a photo. */
+private fun Pending.pulledIn(pulls: MutableList<String>): Boolean {
+    val i = pulls.indexOfFirst { t ->
+        val paths = t.lines().take(images)
+        paths.size == images && paths.all { '/' in it } && queuedIn(listOf(t))
+    }
+    if (i < 0) return false
+    pulls.removeAt(i)
+    return true
+}
+
 /** A message sent while the conversation held [rows], the agent's status [status]. */
 fun pendingFor(id: Long, text: String, images: Int, rows: List<ChatRow>, status: String, now: Long): Pending {
     val last = rows.lastOrNull()
@@ -204,11 +215,22 @@ fun pendingFor(id: Long, text: String, images: Int, rows: List<ChatRow>, status:
  * After a poll: drops the messages whose row arrived, oldest first, each
  * taking a row of its own; notes for the rest whether the agent shows them
  * queued ([queued]), when it stopped working and whether the status moved.
+ * One that an Up at the desk moved into the agent's input box ([pulled], new
+ * since the last poll) and that is not queued is the person's to edit or send
+ * there: its bubble goes, and no Enter is pressed for it.
  */
-fun followPending(pending: List<Pending>, rows: List<ChatRow>, status: String, now: Long, queued: (Pending) -> Boolean): List<Pending> {
+fun followPending(
+    pending: List<Pending>,
+    rows: List<ChatRow>,
+    status: String,
+    now: Long,
+    pulled: List<String> = emptyList(),
+    queued: (Pending) -> Boolean,
+): List<Pending> {
     if (pending.isEmpty()) return pending
     val index = rows.withIndex().associate { it.value.key to it.index }
     val taken = HashSet<Int>()
+    val atDesk = pulled.toMutableList()
     val left = ArrayList<Pending>(pending.size)
     // The last row an earlier message took, carried to the ones still waiting.
     var lastTaken = -1
@@ -244,6 +266,7 @@ fun followPending(pending: List<Pending>, rows: List<ChatRow>, status: String, n
             }
         }
         val q = queued(p)
+        if (!q && p.pulledIn(atDesk)) continue
         val was = p.wasQueued || q
         val followed = p.copy(
             after = if (lastTaken >= 0) rows[lastTaken].key else p.after,

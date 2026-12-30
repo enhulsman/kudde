@@ -288,6 +288,18 @@ pub struct ChatPoll {
     /// The session whose conversation is shown, even before it has rows.
     #[uniffi(default = None)]
     pub conversation_id: Option<String>,
+    /// Claude Code: queued texts an Up at the desk moved into the agent's
+    /// input box since the chat opened: the bubbles of new ones go.
+    #[uniffi(default = [])]
+    pub pulled: Vec<ChatPull>,
+}
+
+/// A queued text an Up at the desk moved into the agent's input box.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChatPull {
+    /// Grows with each pull.
+    pub serial: u64,
+    pub text: String,
 }
 
 /// Why a send typed nothing; the draft stays.
@@ -2688,7 +2700,12 @@ impl Chat {
                         _ => taken_back(take_back::Outcome::NotOnScreen),
                     };
                 }
-                take_back::Do::Done(o) => return taken_back(o),
+                take_back::Do::Done(o) => {
+                    if matches!(o, take_back::Outcome::Returned(_)) {
+                        self.state.lock().unwrap().settle_pulls();
+                    }
+                    return taken_back(o);
+                }
                 take_back::Do::Screen { after } => {
                     tokio::time::sleep(after).await;
                     let got = self.screen(&c).await;
@@ -2974,6 +2991,14 @@ impl Chat {
             // 2 December): its own reading without a window size is not "yet".
             sensor_window_missing: sensor_on && session_reading.is_none(),
             queued: v.queued.clone(),
+            pulled: v
+                .pulled
+                .iter()
+                .map(|p| ChatPull {
+                    serial: p.serial,
+                    text: p.text.clone(),
+                })
+                .collect(),
             timings: times.0,
             question,
             process: *self.process.lock().unwrap(),

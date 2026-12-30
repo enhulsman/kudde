@@ -23,7 +23,7 @@ class ChatPendingTest {
         pendingFor(id, text, images, rows, status, now = at).typed(at)
 
     private fun follow(pending: List<Pending>, rows: List<ChatRow>, status: String = "idle", now: Long = 1_000, queued: (Pending) -> Boolean = { false }) =
-        followPending(pending, rows, status, now, queued)
+        followPending(pending, rows, status, now, queued = queued)
 
     // --- arrival ---
 
