@@ -39,15 +39,21 @@ author, tested on a few phones, built on herdr-core 0.1.x.
   scrollback. Opening it switches the terminal to the phone's size. Type at the
   desk and the desk gets its size back while the phone keeps watching; exit the
   terminal's screen on the phone and the desk gets it back too.
-- **Typing:** the phone keyboard and two rows of terminal keys (esc, ctrl, alt,
-  tab, arrows, ^C and more). A compose sheet takes long prompts with
-  autocorrect and dictation, and pastes them without pressing enter.
+- **Typing:** the phone keyboard and a bar of terminal keys, two rows as
+  standard (esc, ctrl, alt, tab, arrows, ^C and more). On the Keys screen you
+  can arrange it in one to three rows, add more keys, and make text keys that
+  type a saved text. A compose sheet takes long prompts with autocorrect and
+  dictation, and pastes them without pressing enter.
 - **Chat:** switch an agent (Claude Code or Codex) between its terminal and a
   chat of its conversation: your messages as bubbles, answers as formatted
   text, tool calls folded into a line you can open, images you can open full
-  screen, and a working line while the agent works. Answer from a message
-  box, photos included; `/` and `!` commands work as in the agent's own box.
-  When the app cannot read an agent's log, the terminal is all you see.
+  screen, and a working line while the agent works. Answer from a message box,
+  photos included; `/` and `!` commands work as in the agent's own box. Your
+  text keys show in a row above the message box: a tap puts the text in the
+  box and does not send. A ring in the title bar shows how full the context
+  is; tap it for the plan's limits too (for Claude Code, run `kudde-push usage
+  on` at the machine first). When the app cannot read an agent's log, the
+  terminal is all you see.
 - **Spaces:** Spaces shows your desk’s spaces, tabs and panes in order. Tap a
   tab’s map to see its panes. Swipe sideways on the title bar to move within
   the current tab. Changes is under More options.
@@ -55,6 +61,9 @@ author, tested on a few phones, built on herdr-core 0.1.x.
   committed yet in its repository, with lines added and removed, and shows
   each file's diff wrapped to the screen. It follows the agent as it works and
   only reads: nothing is staged, committed or discarded from the phone.
+- **Themes:** pick one for dark mode and one for light mode. Kudde switches
+  with the phone, or stays on the one you choose. The terminal takes the theme
+  too.
 - **Alerts:** "Needs you" with sound, "Finished" silently, and a quiet warning
   when a machine has gone silent for 13 hours. Alerts name the session and
   where it sits. Tap an alert to open that agent's terminal. Mute per machine, and a test alert that checks the whole
