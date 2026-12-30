@@ -20,7 +20,7 @@
   - Green (3 December): the `ui/changes` tests and the eight `AgentRoute*` classes. The route walk (`aCommitOpensAndBackWalksOut`) first ran on a bare activity, where a list read after the first layout is never measured (the window is never drawn); it now runs on the AgentRoute rig, which draws the window, with the same steps and assertions. The plain commit's screenshot fixture now lists its own two files, matching its "2 files".
 - [x] 3.3 Disk guard, cargo (kudde-mobile with and without `--features vt`), clippy, fmt, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
   - 3 December: `:app:verifyRoborazziDebug :app:assembleDebug` green, 1,558 unit tests, no failures; 18 new goldens for the section and a commit's files, the existing ones unchanged.
-- [ ] 3.4 Phone check on a scratch repository with a throwaway agent.
+- [x] 3.4 Phone check on a scratch repository with a throwaway agent. (10 December, on the owner's phone: the two commits not on the base, their files and diffs; pass.)
 
 ## Fix round (Codex 261)
 

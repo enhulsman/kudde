@@ -18,7 +18,7 @@
 
 - [x] 3.1 Speaker, speech text, voice pick, menu item, bar, focus. (`SpeechText.kt`, `ReadAloud.kt`, `TtsSpeaker.kt`; the menu item a check box with a check while on; the bar on the line above the message box; the no-voice note on the refusal line.)
 - [x] 3.2 Disk guard, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`. (3 December: 1607 tests passed, goldens verified (existing ones unchanged), debug APK built. No Rust touched.)
-- [ ] 3.3 Phone check by ear (Ezra), with a throwaway agent: an English answer, a Dutch answer, a table, and an English answer queued behind a Dutch one. (5 December, on the owner's phone: English answer read in English, pass; table read row by row, pass; Dutch answer read with the English voice twice, no Dutch voice could be installed there, accepted as a known limit in design.md on 6 December; a tap in the message box stops speech and does not resume, kept as designed. Not yet run: the English answer queued behind a Dutch one.)
+- [x] 3.3 Phone check by ear (Ezra), with a throwaway agent: an English answer, a Dutch answer, a table, and an English answer queued behind a Dutch one. (5 December, on the owner's phone: English answer read in English, pass; table read row by row, pass; Dutch answer read with the English voice twice, no Dutch voice could be installed there, accepted as a known limit in design.md on 6 December; a tap in the message box stops speech and does not resume, kept as designed. Not yet run: the English answer queued behind a Dutch one.) (10 December: the English answer queued behind a Dutch one was read after it; pass.)
 
 ## Fix round (Codex 255)
 
