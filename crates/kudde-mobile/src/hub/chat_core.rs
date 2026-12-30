@@ -6,6 +6,7 @@
 use kudde_chat::locate::{EmptyGuard, Lookup};
 use kudde_chat::tail::Chunk;
 use kudde_chat::{Agent, Gauge, Health, Item, Key, Parser, keep_keys, question};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The first open reads at most this much of the log's end; so does a
@@ -89,8 +90,14 @@ pub(crate) struct View {
     pub version: Option<String>,
 }
 
+// Chats can be dropped from the hub while Android still holds their row keys.
+static LOG_GENERATION: AtomicU64 = AtomicU64::new(1);
+
 /// The log held for one session.
 struct Log {
+    generation: u64,
+    initialized: bool,
+    file: Option<(u64, u64)>,
     agent: Agent,
     session: String,
     path: Option<String>,
@@ -134,6 +141,9 @@ pub(crate) struct ChatCore {
 impl Log {
     fn new(agent: Agent, session: String, path: Option<String>) -> Self {
         Log {
+            generation: LOG_GENERATION.fetch_add(1, Ordering::Relaxed),
+            initialized: path.is_none(),
+            file: None,
             agent,
             session,
             path,
@@ -161,7 +171,16 @@ impl Log {
         self.parser = p;
     }
 
+    fn replaced_by(&self, c: &Chunk) -> bool {
+        self.file
+            .zip(c.file)
+            .is_some_and(|(held, read)| held != read)
+            || self.next.is_some_and(|next| c.size < next)
+    }
+
     fn take(&mut self, c: &Chunk) {
+        self.initialized = true;
+        self.file = c.file.or(self.file);
         if self.next.is_none() {
             self.from = c.from;
         }
@@ -228,10 +247,11 @@ impl ChatCore {
                     .agent
                     .or(self.log.as_ref().map(|o| o.agent))
                     .unwrap_or(Agent::Claude);
-                let same = self
-                    .log
-                    .as_ref()
-                    .is_some_and(|o| &o.session == session && o.agent == agent);
+                let same = self.log.as_ref().is_some_and(|o| {
+                    &o.session == session
+                        && o.agent == agent
+                        && !matches!((&o.path, &path), (Some(old), Some(new)) if old != new)
+                });
                 if !same {
                     self.log = Some(Log::new(agent, session.clone(), path));
                     self.problem = None;
@@ -361,11 +381,15 @@ impl ChatCore {
             }
         };
         self.problem = None;
+        if o.replaced_by(&c)
+            || (self.probe_size && o.next.is_some_and(|n| c.size > n + FIRST_BUDGET))
+        {
+            *o = Log::new(o.agent, o.session.clone(), o.path.clone());
+            self.probe_size = false;
+            return true;
+        }
         if self.probe_size {
             self.probe_size = false;
-            if o.next.is_some_and(|n| c.size > n + FIRST_BUDGET) {
-                *o = Log::new(o.agent, o.session.clone(), o.path.clone());
-            }
             return true;
         }
         o.take(&c);
@@ -405,6 +429,10 @@ impl ChatCore {
                 return false;
             }
         };
+        if c.file.is_some() && o.replaced_by(&c) {
+            // Let the next poll load the new log from its tail.
+            return false;
+        }
         let end = o.older_scan.unwrap_or(o.from);
         let start = end.saturating_sub(o.older_budget);
         if c.text.is_empty() && c.skipped.is_none() {
@@ -482,6 +510,14 @@ impl ChatCore {
     /// The agent and session shown, for the send target.
     pub fn shown(&self) -> Option<(Agent, String)> {
         self.log.as_ref().map(|o| (o.agent, o.session.clone()))
+    }
+
+    /// Identifies a transcript once its initial tail is held or it is known empty.
+    pub fn generation(&self) -> Option<u64> {
+        self.log
+            .as_ref()
+            .filter(|o| o.initialized)
+            .map(|o| o.generation)
     }
 
     pub fn lookup(&self) -> Option<&Lookup> {

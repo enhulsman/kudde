@@ -48,6 +48,7 @@ class ChatState {
             if (refusal?.text == DIALOG_FIRST && value.none { it.waitOpen }) refusal = null
         }
     var refusal by mutableStateOf<Refusal?>(null)
+    var noVoice by mutableStateOf(false)
 
     /** The turn whose answer is still to be read: the working line stays meanwhile. */
     var turnEnd by mutableStateOf<TurnEnd?>(null)

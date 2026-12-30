@@ -84,7 +84,7 @@ fun AgentHost(
         }
         val snapshot by app.hubHost.snapshot.collectAsState()
         // Chat creation still follows the hub, independently of terminal generations.
-        val chat = rememberChatVisit(app, key, ports::openChat)
+        val chat = rememberChatVisit(app, key, ports::openChat, { ports.openSpeaker(context) }, { ports.languages(context) })
         val revision = remember(key) { mutableIntStateOf(0) }
         val theme = KuddeTheme.colors.terminalTheme()
         val keeper = remember(key) {

@@ -233,6 +233,12 @@ pub struct ChatPoll {
     /// Older rows exist in the log: [`Chat::older`] reads them.
     pub cut: bool,
     pub rows: Vec<ChatRow>,
+    /// Changes when the held transcript is replaced. None before its first read.
+    #[uniffi(default = None)]
+    pub generation: Option<u64>,
+    /// This poll read the desk's current log or confirmed an empty conversation.
+    #[uniffi(default = false)]
+    pub refreshed: bool,
     /// The context gauge (design D8): tokens in use, and the window when the
     /// log names it (Codex).
     pub gauge_used: Option<u64>,
@@ -436,9 +442,9 @@ fn chat_images(images: &[Image], session: &str) -> Vec<ChatImage> {
         .collect()
 }
 
-fn chat_row(r: &Row, session: &str) -> ChatRow {
+fn chat_row(r: &Row, session: &str, generation: u64) -> ChatRow {
     let row = |kind: &str, text: &str| ChatRow {
-        key: format!("{}:{}", r.key.0, r.key.1),
+        key: format!("{generation}:{}:{}", r.key.0, r.key.1),
         kind: kind.into(),
         text: text.into(),
         from: String::new(),
@@ -2248,6 +2254,7 @@ impl Chat {
         }
         self.state.lock().unwrap().see(&t, Instant::now());
         // A return reads the log's size first, then the new lines.
+        let mut refreshed = false;
         for _ in 0..2 {
             let Some(r) = self.state.lock().unwrap().plan_read() else {
                 break;
@@ -2255,14 +2262,18 @@ impl Chat {
             let at = Instant::now();
             let got = read_chunk(&c, &r).await;
             times.mark("tail", at);
+            let read = got.is_ok();
             if !self.state.lock().unwrap().take_read(got, Instant::now()) {
+                refreshed = read;
                 break;
             }
         }
         let question = self.question_for(&c, &t, kind.as_deref()).await;
         times.mark("total", began);
         let status = t.status.clone().unwrap_or_default();
-        self.view(&status, may_send(&t), times, question)
+        let mut poll = self.view(&status, may_send(&t), times, question);
+        poll.refreshed = refreshed || (poll.found == ChatFound::Empty && poll.problem.is_empty());
+        poll
     }
 
     fn view(
@@ -2274,6 +2285,7 @@ impl Chat {
     ) -> ChatPoll {
         let st = self.state.lock().unwrap();
         let v = st.view();
+        let generation = st.generation();
         let session = st.shown().map(|(_, s)| s).unwrap_or_default();
         let found = match v.found {
             Kind::Found => ChatFound::Found,
@@ -2308,7 +2320,13 @@ impl Chat {
             exited: v.exited,
             can_send,
             cut: v.cut,
-            rows: v.rows.iter().map(|r| chat_row(r, &session)).collect(),
+            rows: v
+                .rows
+                .iter()
+                .map(|r| chat_row(r, &session, generation.unwrap_or_default()))
+                .collect(),
+            generation,
+            refreshed: false,
             gauge_used: v.gauge.map(|g| g.used),
             gauge_window: v.gauge.and_then(|g| g.window),
             gauge_percent: v.gauge.and_then(|g| g.percent()),
@@ -2956,6 +2974,106 @@ mod tests {
         );
     }
 
+    struct Offline;
+
+    impl crate::link::Dialer for Offline {
+        fn dial(&self, _: crate::link::Target) -> crate::link::Dialing {
+            panic!("the held chat test does no I/O")
+        }
+    }
+
+    fn lookup_chat_log(chat: &Chat, session: &str, path: &str) {
+        chat.state.lock().unwrap().take_lookup(
+            &Term {
+                agent: Some(Agent::Claude),
+                ..Default::default()
+            },
+            Some(Lookup::Found {
+                path: path.into(),
+                session: session.into(),
+            }),
+            Instant::now(),
+        );
+    }
+
+    fn read_assistant_block(chat: &Chat, file: &str, offset: u64, text: &str) -> bool {
+        let line = json!({
+            "type": "assistant",
+            "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": text}]}
+        });
+        let next = offset + line.to_string().len() as u64 + 1;
+        let chunk = tail::parse_chunk(&format!(
+            "size {next}\nfile {file}\n{offset} {line}\nfrom {offset}\nnext {next}\n"
+        ))
+        .unwrap();
+        chat.state
+            .lock()
+            .unwrap()
+            .take_read(Ok(chunk), Instant::now())
+    }
+
+    #[tokio::test]
+    async fn a_second_text_block_keeps_the_assistant_rows_exported_key() {
+        let hub = HubCore::start("unused-chat-test".into(), Arc::new(Offline));
+        let chat = Chat::new(hub, "workstation".into(), "t1".into());
+        lookup_chat_log(&chat, "s1", "/logs/s1.jsonl");
+        read_assistant_block(&chat, "1:10", 0, "First block.");
+        let first = chat.held().unwrap().rows.remove(0);
+        let offset = chat
+            .state
+            .lock()
+            .unwrap()
+            .plan_read()
+            .unwrap()
+            .start
+            .parse()
+            .unwrap();
+        read_assistant_block(&chat, "1:10", offset, "Second block.");
+        let rows = chat.held().unwrap().rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, first.key);
+        assert_eq!(rows[0].text, "First block.\n\nSecond block.");
+    }
+
+    #[tokio::test]
+    async fn exported_row_keys_do_not_collide_when_the_session_changes() {
+        let hub = HubCore::start("unused-chat-test".into(), Arc::new(Offline));
+        let chat = Chat::new(hub, "workstation".into(), "t1".into());
+        lookup_chat_log(&chat, "s1", "/logs/s1.jsonl");
+        read_assistant_block(&chat, "1:10", 0, "First.");
+        let first = chat.held().unwrap().rows.remove(0);
+        lookup_chat_log(&chat, "s2", "/logs/s2.jsonl");
+        read_assistant_block(&chat, "1:20", 0, "Other.");
+        let second = chat.held().unwrap().rows.remove(0);
+        assert_ne!(first.key, second.key);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_file_at_the_same_path_restarts_at_its_tail_with_fresh_keys() {
+        let hub = HubCore::start("unused-chat-test".into(), Arc::new(Offline));
+        let chat = Chat::new(hub, "workstation".into(), "t1".into());
+        lookup_chat_log(&chat, "s1", "/logs/s1.jsonl");
+        read_assistant_block(&chat, "1:10", 0, "First.");
+        let first = chat.held().unwrap().rows.remove(0);
+        let offset = chat
+            .state
+            .lock()
+            .unwrap()
+            .plan_read()
+            .unwrap()
+            .start
+            .parse()
+            .unwrap();
+        assert!(read_assistant_block(&chat, "1:20", offset, "Partial."));
+        let next = chat.state.lock().unwrap().plan_read().unwrap();
+        assert!(next.start.starts_with('-'));
+        read_assistant_block(&chat, "1:20", 0, "Replacement.");
+        let rows = chat.held().unwrap().rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, "Replacement.");
+        assert_ne!(rows[0].key, first.key);
+    }
+
     #[test]
     fn a_row_key_names_its_line_and_index() {
         let r = Row {
@@ -2964,10 +3082,10 @@ mod tests {
                 text: "Interrupted".into(),
             },
         };
-        let c = chat_row(&r, "s1");
+        let c = chat_row(&r, "s1", 42);
         assert_eq!(
             (c.key.as_str(), c.kind.as_str(), c.text.as_str()),
-            ("2048:1", "note", "Interrupted")
+            ("42:2048:1", "note", "Interrupted")
         );
     }
 
@@ -2999,10 +3117,10 @@ mod tests {
                     done: true,
                 },
             };
-            let c = chat_row(&r, "session-a");
+            let c = chat_row(&r, "session-a", 7);
             assert_eq!(
                 (c.key.as_str(), c.kind.as_str(), c.text.as_str()),
-                ("512:0", "files", "Before and after")
+                ("7:512:0", "files", "Before and after")
             );
             assert_eq!(c.display, shown);
             assert_eq!(c.files.len(), 2);

@@ -1,8 +1,13 @@
 package dev.kudde.android.ui.agent
 
+import android.content.Context
 import android.os.SystemClock
 import dev.kudde.android.KuddeApp
 import dev.kudde.android.ui.agents.AgentKey
+import dev.kudde.android.ui.chat.Languages
+import dev.kudde.android.ui.chat.PlatformLanguages
+import dev.kudde.android.ui.chat.Speaker
+import dev.kudde.android.ui.chat.TtsSpeaker
 import uniffi.kudde_mobile.ChangesInterface
 import uniffi.kudde_mobile.ChatInterface
 import uniffi.kudde_mobile.TerminalListener
@@ -21,6 +26,12 @@ interface AgentPorts {
      * gives none. Reads only (no attach, no seen mark). Blocks: call it off the main thread.
      */
     fun readScreen(key: AgentKey): String? = null
+
+    /** Android's text-to-speech for reading answers aloud (read-aloud D1); made when the mode turns on. */
+    fun openSpeaker(context: Context): Speaker? = TtsSpeaker(context)
+
+    /** The platform's language detection, picking each answer's voice (read-aloud D3). */
+    fun languages(context: Context): Languages = PlatformLanguages(context)
 }
 
 /** Reads the current hub on each open, including after a failed start or a reconnect. */
