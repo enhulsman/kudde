@@ -95,10 +95,32 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Android NDK, libghostty-vt for the host (the vt feature's tests)
+      # libghostty-vt for the host (the vt feature's tests) comes from main's
+      # cache when the Ghostty commit, the Zig version and the build script are
+      # unchanged (scripts/ghostty-cache-key.sh); otherwise it builds from
+      # source. Saved from main only, and only after a build.
+      - name: libghostty-vt cache key
+        id: ghostty-key
+        run: |
+          key=$(scripts/ghostty-cache-key.sh x86_64-linux-gnu)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ghostty
+        with:
+          path: build/ghostty/host
+          key: ${{ steps.ghostty-key.outputs.key }}
+
+      - name: Android NDK, libghostty-vt for the host
+        if: steps.ghostty.outputs.cache-hit != 'true'
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
           scripts/build-ghostty.sh x86_64-linux-gnu
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ github.ref == 'refs/heads/main' && steps.ghostty.outputs.cache-hit != 'true' }}
+        with:
+          path: build/ghostty/host
+          key: ${{ steps.ghostty-key.outputs.key }}
 
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets --features kudde-mobile/vt,kudde-mobile/spike -- -D warnings
@@ -110,6 +132,7 @@ jobs:
       - run: scripts/test-check-release-tag.sh
       - run: scripts/test-release-sign-gate.sh
       - run: scripts/test-fetch-herdr-core.sh
+      - run: scripts/test-ghostty-cache-key.sh
       - run: scripts/test-check-restricted-key.sh
         env:
           KUDDE_REQUIRE_SSHD: "1"
@@ -172,10 +195,33 @@ jobs:
           # Downloads are cached by the step above, which also restores on a miss.
           cache-disabled: true
 
+      # libghostty-vt for both Android ABIs, cached as in the rust job.
+      - name: libghostty-vt cache key
+        id: ghostty-key
+        run: |
+          key=$(scripts/ghostty-cache-key.sh aarch64-linux-android x86_64-linux-android)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ghostty
+        with:
+          path: |
+            build/ghostty/arm64-v8a
+            build/ghostty/x86_64
+          key: ${{ steps.ghostty-key.outputs.key }}
+
       - name: libghostty-vt for both Android ABIs (Zig pinned by checksum in the script)
+        if: steps.ghostty.outputs.cache-hit != 'true'
         run: |
           scripts/build-ghostty.sh aarch64-linux-android
           scripts/build-ghostty.sh x86_64-linux-android
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ github.ref == 'refs/heads/main' && steps.ghostty.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            build/ghostty/arm64-v8a
+            build/ghostty/x86_64
+          key: ${{ steps.ghostty-key.outputs.key }}
 
       - name: Unit tests and debug APK (builds the Rust core through scripts/build-rust-android.sh)
         working-directory: android
