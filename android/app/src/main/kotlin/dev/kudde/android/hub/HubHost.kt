@@ -49,6 +49,10 @@ class HubHost(
         listeners += listener
     }
 
+    fun removeSnapshotListener(listener: (HubSnapshot) -> Unit) {
+        listeners -= listener
+    }
+
     @Synchronized
     fun start(): HubInterface? {
         hub?.let { return it }

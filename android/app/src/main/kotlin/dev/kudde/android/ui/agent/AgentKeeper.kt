@@ -35,6 +35,8 @@ class AgentKeeper(
     private val rememberPhoneGrid: (GridSize) -> Unit = {},
     initialTheme: TerminalTheme = kuddeColors(ThemeName.Graphite).terminalTheme(),
     private val changed: () -> Unit = {},
+    private val beforeOpen: () -> Unit = {},
+    openingFrame: ByteArray? = null,
 ) {
     val reopen = TerminalReopen()
     val screen = TerminalScreenState(zoom)
@@ -96,6 +98,7 @@ class AgentKeeper(
 
     init {
         if (chat.switch.chat) seed(current, ports.now())
+        else openingFrame?.let(current.session::showWatched)
     }
 
     /** Called after observing [TerminalReopen.generation]; reopening never dwells. */
@@ -116,6 +119,7 @@ class AgentKeeper(
         lateinit var next: Generation
         val opener = TerminalOpener(session, arrivalMs = nowMs, dwellMs = dwell) { size, openingTheme, listener ->
             val lead = top == AgentScreen.Terminal && next.measured
+            beforeOpen()
             ports.openTerminal(key, size.cols.toUShort(), size.rows.toUShort(), lead, listener, openingTheme)?.also {
                 next.opened = true
                 next.leading = lead

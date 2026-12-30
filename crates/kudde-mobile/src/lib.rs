@@ -414,62 +414,98 @@ impl Hub {
         if let Some(theme) = &theme {
             theme.validate()?;
         }
-        Ok({
-            #[cfg(feature = "vt")]
-            {
-                let (tx, rx) = std::sync::mpsc::channel::<SinkItem>();
-                // One thread per open terminal keeps the listener's calls in order.
-                let spawned =
-                    std::thread::Builder::new()
-                        .name("kudde-term".into())
-                        .spawn(move || {
-                            while let Ok(item) = rx.recv() {
-                                match item {
-                                    SinkItem::Frame(f) => listener.on_frame(f),
-                                    SinkItem::State(s) => listener.on_state(s),
-                                    SinkItem::Interrupt(r) => listener.on_interrupt(r),
-                                }
-                            }
-                        });
-                let term = spawned.ok().map(|_| {
-                    term::spawn(
-                        &self.core,
-                        &machine,
-                        &address,
-                        (phone_cols, phone_rows),
-                        at_phone_size,
-                        Arc::new(ListenerSink(tx)),
-                        Arc::default(),
-                        theme,
-                    )
-                });
-                Arc::new(TerminalView {
-                    term: Mutex::new(term),
-                    keys: Mutex::new(keys_row::KeysRow::default()),
-                })
-            }
-            #[cfg(not(feature = "vt"))]
-            {
-                let _ = (
-                    machine,
-                    address,
-                    phone_cols,
-                    phone_rows,
-                    at_phone_size,
-                    theme,
-                );
-                listener.on_state(TermState {
-                    phase: TermPhase::Failed {
-                        detail: VtError::Unavailable.to_string(),
+        Ok(self.terminal(
+            machine,
+            address,
+            (phone_cols, phone_rows),
+            at_phone_size,
+            false,
+            listener,
+            theme,
+        ))
+    }
+
+    /// Watches a sibling pane of the open tab: an observer attach at the
+    /// desk's grid that never takes over (live-sibling-panes). Unlike the
+    /// shown pane, it reports `Attaching` while a desk resize reattaches it,
+    /// so its old grid no longer seeds a swipe. With a `theme` the engine paints
+    /// the app's colours from the first frame, so a swipe preview never shows the
+    /// default palette.
+    #[uniffi::method(default(theme = None))]
+    pub fn watch_terminal(
+        &self,
+        machine: String,
+        address: String,
+        listener: Arc<dyn TerminalListener>,
+        theme: Option<TerminalTheme>,
+    ) -> Result<Arc<TerminalView>, VtError> {
+        if let Some(theme) = &theme {
+            theme.validate()?;
+        }
+        Ok(self.terminal(machine, address, (1, 1), false, true, listener, theme))
+    }
+}
+
+impl Hub {
+    #[allow(clippy::too_many_arguments)]
+    fn terminal(
+        &self,
+        machine: String,
+        address: String,
+        (phone_cols, phone_rows): (u16, u16),
+        at_phone_size: bool,
+        observer: bool,
+        listener: Arc<dyn TerminalListener>,
+        theme: Option<TerminalTheme>,
+    ) -> Arc<TerminalView> {
+        #[cfg(feature = "vt")]
+        {
+            let spawned = listener_sink(listener);
+            let pending = spawned.as_ref().map(|(_, p)| p.clone()).unwrap_or_default();
+            let term = spawned.map(|(sink, _)| {
+                term::spawn(
+                    &self.core,
+                    &machine,
+                    &address,
+                    (phone_cols, phone_rows),
+                    match (at_phone_size, observer) {
+                        (_, true) => term::Role::Sibling,
+                        (true, false) => term::Role::Lead,
+                        (false, false) => term::Role::Watch,
                     },
-                    cols: 0,
-                    rows: 0,
-                });
-                Arc::new(TerminalView {
-                    keys: Mutex::new(keys_row::KeysRow::default()),
-                })
-            }
-        })
+                    Arc::new(sink),
+                    Arc::default(),
+                    theme,
+                )
+            });
+            Arc::new(TerminalView {
+                term: Mutex::new(term),
+                keys: Mutex::new(keys_row::KeysRow::default()),
+                pending,
+            })
+        }
+        #[cfg(not(feature = "vt"))]
+        {
+            let _ = (
+                machine,
+                address,
+                phone_cols,
+                phone_rows,
+                at_phone_size,
+                observer,
+                theme,
+            );
+            listener.on_state(TermState {
+                phase: TermPhase::Failed {
+                    detail: VtError::Unavailable.to_string(),
+                },
+                cols: 0,
+                rows: 0,
+            });
+            Arc::new(TerminalView {
+                keys: Mutex::new(keys_row::KeysRow::default()),
+            })
+        }
     }
 }
 
@@ -585,10 +621,77 @@ pub struct TerminalView {
     #[cfg(feature = "vt")]
     term: Mutex<Option<term::Term>>,
     keys: Mutex<keys_row::KeysRow>,
+    /// States sent to the listener and not yet handed over (review 153 F1).
+    #[cfg(feature = "vt")]
+    pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[cfg(feature = "vt")]
-struct ListenerSink(std::sync::mpsc::Sender<SinkItem>);
+struct ListenerSink {
+    tx: std::sync::mpsc::Sender<SinkItem>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(feature = "vt")]
+impl TerminalView {
+    /// [`TerminalView::state_pending`]; `between` runs between its two reads,
+    /// so a test can land the task's writes there. The size first, the count
+    /// last: the task counts its Attaching before it marks the size handled,
+    /// so a handled size read here means the count read after includes that
+    /// state, unless the listener already took it (review 192).
+    fn pending_between(&self, between: impl FnOnce()) -> bool {
+        let unhandled = self
+            .term
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(term::Term::size_unhandled);
+        between();
+        unhandled || self.pending.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+}
+
+/// The listener's sink and the count of its states still on their way. One
+/// thread per open terminal keeps the listener's calls in order; a state
+/// counts until `on_state` has returned. None when the thread cannot start.
+#[cfg(feature = "vt")]
+fn listener_sink(
+    listener: Arc<dyn TerminalListener>,
+) -> Option<(ListenerSink, Arc<std::sync::atomic::AtomicUsize>)> {
+    use std::sync::atomic::Ordering;
+    let (tx, rx) = std::sync::mpsc::channel::<SinkItem>();
+    let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let delivered = pending.clone();
+    std::thread::Builder::new()
+        .name("kudde-term".into())
+        .spawn(move || {
+            let delivery = std::panic::AssertUnwindSafe(|| {
+                while let Ok(item) = rx.recv() {
+                    match item {
+                        SinkItem::Frame(f) => listener.on_frame(f),
+                        SinkItem::State(s) => {
+                            listener.on_state(s);
+                            delivered.fetch_sub(1, Ordering::SeqCst);
+                        }
+                        SinkItem::Interrupt(r) => listener.on_interrupt(r),
+                    }
+                }
+            });
+            if std::panic::catch_unwind(delivery).is_err() {
+                // A listener that failed hears nothing more: its watch stays
+                // pending for good, so its grid never seeds a swipe (review 182 F3).
+                delivered.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .ok()?;
+    Some((
+        ListenerSink {
+            tx,
+            pending: pending.clone(),
+        },
+        pending,
+    ))
+}
 
 #[cfg(feature = "vt")]
 enum SinkItem {
@@ -600,13 +703,18 @@ enum SinkItem {
 #[cfg(feature = "vt")]
 impl term::TermSink for ListenerSink {
     fn frame(&self, bytes: Vec<u8>) {
-        let _ = self.0.send(SinkItem::Frame(bytes));
+        let _ = self.tx.send(SinkItem::Frame(bytes));
     }
     fn state(&self, state: TermState) {
-        let _ = self.0.send(SinkItem::State(state));
+        use std::sync::atomic::Ordering;
+        // Counted before it is queued, so the listener thread never sees it uncounted.
+        // Never taken back when the send fails: the listener is gone, and
+        // its watch stays pending (review 182 F3).
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        let _ = self.tx.send(SinkItem::State(state));
     }
     fn interrupted(&self, report: String) {
-        let _ = self.0.send(SinkItem::Interrupt(report));
+        let _ = self.tx.send(SinkItem::Interrupt(report));
     }
 }
 
@@ -877,6 +985,19 @@ impl TerminalView {
         self.send(term::Cmd::Interrupt);
     }
 
+    /// True while a state is queued for, or being handed to, the listener:
+    /// a grid the listener holds may already be retired (review 153 F1).
+    pub fn state_pending(&self) -> bool {
+        #[cfg(feature = "vt")]
+        {
+            self.pending_between(|| {})
+        }
+        #[cfg(not(feature = "vt"))]
+        {
+            false
+        }
+    }
+
     /// Detaches; the view sends nothing after this.
     pub fn close(&self) {
         #[cfg(feature = "vt")]
@@ -906,6 +1027,138 @@ mod tests {
             TerminalSpike::new(80, 24),
             Err(VtError::Unavailable)
         ));
+    }
+
+    // Review 153 F1: a state that is on its way to the listener (queued, or
+    // being delivered) is still pending, so a sibling's grid cannot seed a
+    // swipe before the listener has cleared it.
+    #[cfg(feature = "vt")]
+    #[test]
+    fn a_state_stays_pending_until_the_listener_has_taken_it() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        struct Held {
+            entered: Mutex<mpsc::Sender<()>>,
+            release: Mutex<mpsc::Receiver<()>>,
+        }
+        impl TerminalListener for Held {
+            fn on_frame(&self, _: Vec<u8>) {}
+            fn on_state(&self, _: TermState) {
+                let _ = self.entered.lock().unwrap().send(());
+                let _ = self.release.lock().unwrap().recv();
+            }
+            fn on_interrupt(&self, _: String) {}
+        }
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let listener = Arc::new(Held {
+            entered: Mutex::new(entered_tx),
+            release: Mutex::new(release_rx),
+        });
+        let (sink, pending) = listener_sink(listener).unwrap();
+        let view = TerminalView {
+            term: Mutex::new(None),
+            keys: Mutex::new(keys_row::KeysRow::default()),
+            pending,
+        };
+        assert!(!view.state_pending());
+        let attaching = TermState {
+            phase: TermPhase::Attaching,
+            cols: 80,
+            rows: 24,
+        };
+        term::TermSink::state(&sink, attaching.clone());
+        term::TermSink::state(&sink, attaching);
+        assert!(view.state_pending(), "queued");
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(view.state_pending(), "being delivered");
+        release.send(()).unwrap();
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(view.state_pending(), "the second is being delivered");
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while view.state_pending() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!view.state_pending(), "both delivered");
+        term::TermSink::frame(&sink, vec![0]);
+        assert!(!view.state_pending(), "a frame is not a state");
+    }
+
+    // Review 182 F3: a listener that dies (a panic in on_frame or on_state)
+    // leaves its watch pending for good, so its old grid never seeds a swipe.
+    #[cfg(feature = "vt")]
+    #[test]
+    fn a_dead_listener_leaves_its_watch_pending_for_good() {
+        use std::time::{Duration, Instant};
+        struct Panics {
+            in_state: bool,
+        }
+        impl TerminalListener for Panics {
+            fn on_frame(&self, _: Vec<u8>) {
+                assert!(self.in_state, "listener failed in on_frame");
+            }
+            fn on_state(&self, _: TermState) {
+                assert!(!self.in_state, "listener failed in on_state");
+            }
+            fn on_interrupt(&self, _: String) {}
+        }
+        let attaching = TermState {
+            phase: TermPhase::Attaching,
+            cols: 80,
+            rows: 24,
+        };
+        for in_state in [false, true] {
+            let (sink, pending) = listener_sink(Arc::new(Panics { in_state })).unwrap();
+            let view = TerminalView {
+                term: Mutex::new(None),
+                keys: Mutex::new(keys_row::KeysRow::default()),
+                pending,
+            };
+            if in_state {
+                term::TermSink::state(&sink, attaching.clone());
+            } else {
+                term::TermSink::frame(&sink, vec![0]);
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while sink.tx.send(SinkItem::Interrupt(String::new())).is_ok()
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                sink.tx.send(SinkItem::Interrupt(String::new())).is_err(),
+                "the listener thread ended, in_state={in_state}"
+            );
+            assert!(
+                view.state_pending(),
+                "right after the failure, in_state={in_state}"
+            );
+            term::TermSink::state(&sink, attaching.clone());
+            term::TermSink::state(&sink, attaching.clone());
+            assert!(view.state_pending(), "in_state={in_state}");
+        }
+    }
+
+    // Review 192 (2): the swipe's two reads can straddle the task's two
+    // writes (Attaching counted, then the size handled); it still sees one.
+    #[cfg(feature = "vt")]
+    #[tokio::test]
+    async fn a_swipe_reading_across_the_tasks_two_writes_sees_pending() {
+        let (t, mut desk) = term::test_desk::term((80, 24));
+        let view = TerminalView {
+            term: Mutex::new(Some(t)),
+            keys: Mutex::new(keys_row::KeysRow::default()),
+            pending: Arc::default(),
+        };
+        assert!(!view.state_pending());
+        desk.publish((120, 40));
+        let pending = view.pending.clone();
+        let task = || {
+            pending.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            desk.take();
+        };
+        assert!(view.pending_between(task), "the old grid is not taken");
     }
 
     #[cfg(feature = "vt")]

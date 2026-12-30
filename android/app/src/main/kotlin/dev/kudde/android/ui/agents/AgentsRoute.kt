@@ -5,24 +5,32 @@ import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.ui.platform.LocalContext
 import dev.kudde.android.ui.agent.AgentPorts
 import dev.kudde.android.ui.agent.HubPorts
 import dev.kudde.android.ui.agent.renameDialogState
+import dev.kudde.android.ui.agent.SiblingPanes
+import uniffi.kudde_mobile.HubSnapshot
 import dev.kudde.android.KuddeApp
 import dev.kudde.android.ui.components.rememberWallClock
 import dev.kudde.android.ui.flows.MachineFlows
 import dev.kudde.android.ui.spaces.SpacesScreen
+import dev.kudde.android.ui.terminal.terminalTheme
+import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.spaces.TabOverviewRoute
 import dev.kudde.android.ui.spaces.spacesTexts
 import dev.kudde.android.ui.spaces.spacesUi
@@ -44,9 +52,25 @@ import java.util.Locale
  * rebuilt once a minute for "last connected".
  */
 @Composable
-fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: AgentPorts = HubPorts(app)) {
+fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: AgentPorts = remember(app) { HubPorts(app) }) {
     val snapshot by app.hubHost.snapshot.collectAsState()
     val startError by app.hubHost.startError.collectAsState()
+    val terminalTheme = KuddeTheme.colors.terminalTheme()
+    val currentTheme by rememberUpdatedState(terminalTheme)
+    val watches = remember(home, ports) { SiblingPanes(ports) { currentTheme } }
+    DisposableEffect(app, home, watches) {
+        val listener: (HubSnapshot) -> Unit = { watches.refresh(home.openKey, it, app.hubHost.hub) }
+        app.hubHost.addSnapshotListener(listener)
+        home.onWatchedStep = watches::takeStepFrame
+        onDispose {
+            app.hubHost.removeSnapshotListener(listener)
+            home.onWatchedStep = null
+        }
+    }
+    LifecycleStartEffect(watches) {
+        watches.start(home.openKey, app.hubHost.snapshot.value, app.hubHost.hub)
+        onStopOrDispose { watches.stop() }
+    }
     val clock = rememberWallClock()
     val minute by remember(clock) { derivedStateOf { clock.value / 60_000 } }
     val context = LocalContext.current
@@ -128,8 +152,11 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
             }
         }
     }
-    if (open != null) AgentHost(app, home, open, ports, leaveContent = list)
-    else list()
+    if (open != null) AgentHost(app, home, open, ports, watches, leaveContent = list)
+    else {
+        SideEffect { watches.show(null, app.hubHost.snapshot.value, app.hubHost.hub) }
+        list()
+    }
 }
 
 /** Where the tab overview opened from the Spaces view shows: a machine's space, at a tab. */

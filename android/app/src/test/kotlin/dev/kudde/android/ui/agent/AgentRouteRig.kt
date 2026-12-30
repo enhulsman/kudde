@@ -263,6 +263,9 @@ class FakeAgentPorts : AgentPorts {
     val opens = mutableListOf<Open>()
     var paintOnThemeChange = true
     var markScrollback = false
+    val watches = mutableListOf<Open>()
+    var beforeOpen: (Open) -> Unit = {}
+    var paintOnOpen: (Open) -> Boolean = { true }
     val chats = mutableMapOf<AgentKey, FakeAgentChat>()
     val changes = mutableListOf<AgentKey>()
     var clock: () -> Long = SystemClock::uptimeMillis
@@ -272,8 +275,10 @@ class FakeAgentPorts : AgentPorts {
     override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: uniffi.kudde_mobile.TerminalTheme?): TerminalViewInterface {
         val opened = Open(key, cols, rows, lead, listener, theme)
         opened.markScrollback = markScrollback
-        opens += opened
-        opened.paint()
+        beforeOpen(opened)
+        if (!lead && cols == 1.toUShort() && rows == 1.toUShort()) watches += opened
+        else opens += opened
+        if (paintOnOpen(opened)) opened.paint()
         return object : TerminalViewInterface by opened.view, AutoCloseable {
             override fun setTheme(theme: uniffi.kudde_mobile.TerminalTheme) {
                 opened.view.setTheme(theme)
