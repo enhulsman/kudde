@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
@@ -62,8 +63,11 @@ import dev.kudde.android.ui.theme.KuddeType
 // view switch as an icon, the tab's map as a button, and where the bar gives
 // way when it is too narrow.
 
-/** One option of the title bar's menu: shown and spoken as [label]; [checked] non-null makes it a check box. */
-class TitleBarMenuItem(val label: String, val icon: LineIcon?, val onClick: () -> Unit, val checked: Boolean? = null)
+/**
+ * One option of the title bar's menu: shown as [label], spoken as [spoken] when given, else as [label];
+ * [checked] non-null makes it a check box.
+ */
+class TitleBarMenuItem(val label: String, val icon: LineIcon?, val spoken: String? = null, val onClick: () -> Unit, val checked: Boolean? = null)
 
 /** Whether the title bar's menu is open; the screen holds it, so a test can read it without a frame. */
 class TitleBarMenuState(open: Boolean = false) {
@@ -174,13 +178,19 @@ internal fun TitleBarMenuPanel(items: List<TitleBarMenuItem>, progress: Float = 
                         if (checked != null) Modifier.toggleable(checked, role = Role.Checkbox) { onChoose(item) }
                         else Modifier.clickable(role = Role.Button) { onChoose(item) },
                     )
-                    .semantics(mergeDescendants = true) {}
+                    .semantics(mergeDescendants = true) { item.spoken?.let { contentDescription = it } }
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item.icon?.let { LineIconImage(it, c.muted, 20.dp) }
-                BasicText(item.label, style = KuddeType.rowName.copy(color = c.fg), maxLines = 1)
+                // A spoken name replaces the shown word: TalkBack reads it alone.
+                BasicText(
+                    item.label,
+                    if (item.spoken != null) Modifier.clearAndSetSemantics {} else Modifier,
+                    style = KuddeType.rowName.copy(color = c.fg),
+                    maxLines = 1,
+                )
                 // A check box item keeps the check's place while off, so the menu keeps its width.
                 if (checked != null) {
                     Spacer(Modifier.weight(1f))

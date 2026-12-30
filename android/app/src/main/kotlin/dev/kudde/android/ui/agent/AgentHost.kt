@@ -239,6 +239,7 @@ fun AgentHost(
             screen = { keeper.session.grid.let { grid -> (0 until grid.rows).map(grid::rowText) } },
         )
         val openChanges: () -> Unit = { navigate { keeper.stack.push(AgentScreen.Changes) } }
+        val rename = remember(ports) { renameDialogState(ports) }
         val openOverview: () -> Unit = {
             ui.map?.let { map -> navigate { keeper.stack.push(AgentScreen.Overview(map.spaceId, map.tabId)) } }
         }
@@ -293,11 +294,13 @@ fun AgentHost(
                         hint = app.titleBarHint,
                         renderer = renderer,
                         keyBar = keyBar,
+                        rename = rename,
                     )
                 }
                 AgentScreen.Chat -> ChatRoute(
                     chat, app, ui.header, actions,
                     onChanges = openChanges, map = ui.map, onMap = openOverview, hint = app.titleBarHint,
+                    paneRename = ui.rename, rename = rename,
                 ) {
                     navigate {
                         app.chatView.choose(chat = false)

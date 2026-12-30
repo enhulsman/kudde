@@ -114,10 +114,16 @@ pub enum StreamItem {
     Lost,
 }
 
+/// A call's result, and the whole reply as the core sent it.
+struct Reply {
+    result: Value,
+    text: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Routes {
     closed: bool,
-    replies: HashMap<u64, oneshot::Sender<Result<Value, Value>>>,
+    replies: HashMap<u64, oneshot::Sender<Result<Reply, Value>>>,
     streams: HashMap<u32, mpsc::UnboundedSender<StreamItem>>,
     /// Frames for a channel whose opening reply hasn't been handled yet.
     early: HashMap<u32, Vec<(usize, StreamItem)>>,
@@ -181,7 +187,7 @@ impl Shared {
             if frame.kind != wire::DATA {
                 return Ok(());
             }
-            let Ok(msg) = serde_json::from_slice::<Value>(&frame.payload) else {
+            let Ok(mut msg) = serde_json::from_slice::<Value>(&frame.payload) else {
                 return Ok(());
             };
             let Some(id) = msg.get("id").and_then(Value::as_u64) else {
@@ -190,7 +196,13 @@ impl Shared {
             if let Some(tx) = r.replies.remove(&id) {
                 let _ = tx.send(match msg.get("error") {
                     Some(e) => Err(e.clone()),
-                    None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                    None => Ok(Reply {
+                        result: msg
+                            .get_mut("result")
+                            .map(std::mem::take)
+                            .unwrap_or_default(),
+                        text: frame.payload,
+                    }),
                 });
             }
             return Ok(());
@@ -291,6 +303,34 @@ impl Client {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, CallError> {
+        let request =
+            move |id| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let reply = self.exchange(timeout, |id| request(id).to_string()).await?;
+        Ok(reply.result)
+    }
+
+    /// [`call`](Self::call) with the params and the result as JSON text,
+    /// passed as written: a number a `Value` cannot hold exactly is neither
+    /// read nor sent rounded (rename-from-phone D1). `params` must be JSON.
+    pub async fn call_text(&self, method: &str, params: &str) -> Result<String, CallError> {
+        let method_text = Value::from(method).to_string();
+        let reply = self
+            .exchange(timeout_for(method), |id| {
+                format!(r#"{{"jsonrpc":"2.0","id":{id},"method":{method_text},"params":{params}}}"#)
+            })
+            .await?;
+        let text = String::from_utf8_lossy(&reply.text);
+        Ok(crate::json_text::at(&text, "/result")
+            .unwrap_or("null")
+            .to_owned())
+    }
+
+    /// Sends the request `request` writes for its id and waits for the reply.
+    async fn exchange(
+        &self,
+        timeout: Duration,
+        request: impl FnOnce(u64) -> String,
+    ) -> Result<Reply, CallError> {
         let shared = self.shared();
         let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -301,8 +341,7 @@ impl Client {
             }
             r.replies.insert(id, tx);
         }
-        let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        shared.send(0, wire::DATA, req.to_string().as_bytes());
+        shared.send(0, wire::DATA, request(id).as_bytes());
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(v))) => Ok(v),
             Ok(Ok(Err(e))) => Err(CallError::Rpc {

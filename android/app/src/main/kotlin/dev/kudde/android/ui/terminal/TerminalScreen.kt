@@ -110,6 +110,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kudde.android.R
+import dev.kudde.android.ui.rename.RenameDialog
+import dev.kudde.android.ui.rename.RenameDialogState
+import dev.kudde.android.ui.rename.RenameKind
+import dev.kudde.android.ui.rename.paneRename
+import dev.kudde.android.ui.rename.renameMenuItem
 import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.agents.ProgramIcon
 import dev.kudde.android.ui.agents.ProgramMark
@@ -166,7 +171,14 @@ fun spokenTitle(header: TerminalHeader, map: TitleMap?, res: Resources): String 
 fun spokenTitle(ui: TerminalUi, res: Resources): String = spokenTitle(ui.header, ui.map, res)
 
 /** [map]: null in a tab of one pane and for a terminal in no pane. */
-data class TerminalUi(val key: AgentKey, val header: TerminalHeader, val queue: QueueStrip?, val map: TitleMap? = null)
+data class TerminalUi(
+    val key: AgentKey,
+    val header: TerminalHeader,
+    val queue: QueueStrip?,
+    val map: TitleMap? = null,
+    /** The pane the terminal sits in, renamable from the title bar's menu; null: no Rename (D4). */
+    val rename: dev.kudde.android.ui.rename.RenameAsk? = null,
+)
 
 class TerminalActions(
     val onBack: () -> Unit,
@@ -261,6 +273,8 @@ fun TerminalScreen(
     hint: dev.kudde.android.ui.hint.TitleBarHintSetting? = null,
     renderer: TerminalRenderer? = null,
     keyBar: KeyBar = KeyBar.standard,
+    /** The rename dialog the title bar menu's Rename opens, for the pane in [TerminalUi.rename]. */
+    rename: RenameDialogState = remember { RenameDialogState() },
 ) {
     val c = KuddeTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -274,7 +288,10 @@ fun TerminalScreen(
                 ui.header, actions,
                 map = ui.map, onMap = onMap,
                 switch = onChat?.let { toChat -> @Composable { ViewSwitchIcon(toChat = true, toChat) } },
-                menu = listOfNotNull(onChanges?.let(::changesMenuItem)),
+                menu = listOfNotNull(
+                    onChanges?.let(::changesMenuItem),
+                    ui.rename?.let { ask -> renameMenuItem(RenameKind.Pane) { rename.open(ask) } },
+                ),
                 menuState = menuState,
             )
             ui.queue?.let { QueueStripRow(it) { actions.onOpen(it.next) } }
@@ -323,6 +340,7 @@ fun TerminalScreen(
                 focus = composeFocus && screen.composeFocusAsked,
             )
         }
+        RenameDialog(rename)
     }
 }
 
@@ -1174,7 +1192,7 @@ fun terminalUi(snapshot: HubSnapshot, key: AgentKey, res: android.content.res.Re
     val sheet = agentSheet(agentsUi(snapshot, 0L, res, { "" }), key, res)
     val header = sheet?.let { TerminalHeader(it.name, it.icon, it.lineTwo) }
         ?: TerminalHeader(key.address, ProgramIcon.Terminal, key.machine)
-    return TerminalUi(key, header, queueStrip(snapshot.agents, key), titleMap(snapshot, key))
+    return TerminalUi(key, header, queueStrip(snapshot.agents, key), titleMap(snapshot, key), paneRename(snapshot, key))
 }
 
 /**

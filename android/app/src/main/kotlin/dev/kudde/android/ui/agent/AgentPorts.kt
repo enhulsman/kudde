@@ -8,6 +8,11 @@ import dev.kudde.android.ui.chat.Languages
 import dev.kudde.android.ui.chat.PlatformLanguages
 import dev.kudde.android.ui.chat.Speaker
 import dev.kudde.android.ui.chat.TtsSpeaker
+import dev.kudde.android.ui.rename.RenameDialogState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import uniffi.kudde_mobile.RenameOutcome
+import uniffi.kudde_mobile.RenameTarget
 import uniffi.kudde_mobile.ChangesInterface
 import uniffi.kudde_mobile.ChatInterface
 import uniffi.kudde_mobile.TerminalListener
@@ -32,6 +37,13 @@ interface AgentPorts {
 
     /** The platform's language detection, picking each answer's voice (read-aloud D3). */
     fun languages(context: Context): Languages = PlatformLanguages(context)
+    /** Renames a space, tab or pane on [machine] (rename-from-phone). Blocks: call it off the main thread. */
+    fun rename(machine: String, target: RenameTarget, name: String): RenameOutcome = RenameOutcome.NOT_CONNECTED
+}
+
+/** The rename dialog's state, renaming through [ports] off the main thread. */
+fun renameDialogState(ports: AgentPorts) = RenameDialogState { ask, name ->
+    withContext(Dispatchers.IO) { ports.rename(ask.machine, ask.target, name) }
 }
 
 /** Reads the current hub on each open, including after a failed start or a reconnect. */
@@ -47,6 +59,9 @@ class HubPorts(private val app: KuddeApp) : AgentPorts {
 
     override fun readScreen(key: AgentKey): String? =
         app.hubHost.hub?.readScreen(key.machine, key.address)
+
+    override fun rename(machine: String, target: RenameTarget, name: String): RenameOutcome =
+        app.hubHost.hub?.rename(machine, target, name) ?: RenameOutcome.NOT_CONNECTED
 
     override fun now(): Long = SystemClock.uptimeMillis()
 }

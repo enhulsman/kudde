@@ -126,7 +126,7 @@ fun interface Languages {
 class ReadAloudControls(val on: Boolean, val speaking: Boolean, val onToggle: () -> Unit, val onStop: () -> Unit)
 
 /** The title-bar menu's item, checked while on. */
-fun readAloudMenuItem(on: Boolean, onClick: () -> Unit) = TitleBarMenuItem(READ_ALOUD, LineIcon.Speaker, onClick, checked = on)
+fun readAloudMenuItem(on: Boolean, onClick: () -> Unit) = TitleBarMenuItem(READ_ALOUD, LineIcon.Speaker, onClick = onClick, checked = on)
 
 /** The rows read aloud: the agent's answers, as TalkBack is given them ([Announced]). */
 private const val SAID = "said"

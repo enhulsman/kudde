@@ -17,6 +17,7 @@ import dev.kudde.android.KuddeApp
 import androidx.compose.runtime.rememberUpdatedState
 import dev.kudde.android.ui.agent.AgentPorts
 import dev.kudde.android.ui.agent.HubPorts
+import dev.kudde.android.ui.agent.renameDialogState
 import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.agents.agentsUi
 import dev.kudde.android.ui.agents.timeFormat
@@ -69,7 +70,8 @@ fun TabOverviewRoute(
         val addresses = latest.tiles.filterIsInstance<OverviewTile.Terminal>().map { it.key.address }
         pictures = tab to readTabPictures(addresses) { address -> ports.readScreen(AgentKey(machine, address)) }
     }
-    TabOverviewScreen(ui, clock, spin, onBack = onBack, onTab = { shown = it }, onOpen = onOpen)
+    val rename = remember(ports) { renameDialogState(ports) }
+    TabOverviewScreen(ui, clock, spin, onBack = onBack, onTab = { shown = it }, onOpen = onOpen, rename = rename)
 }
 
 /** The id of the tab the overview shows for [shown]: that tab, else the space's first; null without the space. */

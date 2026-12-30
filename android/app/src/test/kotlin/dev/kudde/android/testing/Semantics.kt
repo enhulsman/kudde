@@ -53,6 +53,14 @@ fun SemanticsNode.clickable(): Boolean = config.getOrNull(SemanticsActions.OnCli
 /** Clicks [this] as TalkBack's double tap does; false when it has no click. */
 fun SemanticsNode.click(): Boolean = config.getOrNull(SemanticsActions.OnClick)?.action?.invoke() ?: false
 
+/** Long-presses [this] as TalkBack's double tap and hold does; false when it has no long press. */
+fun SemanticsNode.longClick(): Boolean = config.getOrNull(SemanticsActions.OnLongClick)?.action?.invoke() ?: false
+fun SemanticsNode.longClickable(): Boolean = config.getOrNull(SemanticsActions.OnLongClick) != null
+
+/** Types [text] into a field, replacing what it holds, as a screen reader or IME sets it; false without a field. */
+fun SemanticsNode.setText(text: String): Boolean =
+    config.getOrNull(SemanticsActions.SetText)?.action?.invoke(androidx.compose.ui.text.AnnotatedString(text)) ?: false
+
 /** The node spoken as [description], or showing [text], in any window. */
 fun nodeSaying(text: String): SemanticsNode? =
     semanticsNodes().firstOrNull { text in it.descriptions() || it.texts() == listOf(text) }
