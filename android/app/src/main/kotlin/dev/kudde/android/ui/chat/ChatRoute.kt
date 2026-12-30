@@ -285,6 +285,7 @@ fun ChatRoute(
     val textKeys = remember(bar, keysOn) { chatTextKeys(bar, keysOn) }
     ChatScreen(
         header = header,
+        subject = visit.key,
         actions = actions,
         poll = state.poll,
         state = state,

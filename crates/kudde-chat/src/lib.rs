@@ -5,6 +5,102 @@
 //! view uses to fall back to the terminal.
 
 pub mod codex_question;
+
+/// Awk functions shared by the desk scripts that read a JSON record without
+/// jq (review 133): `unesc` decodes the escapes inside a string, `jwalk`
+/// checks a line is exactly one well-formed object and records its keys by
+/// decoded path, so an escaped spelling (`t\u0079pe`) is read as the key it
+/// is, and anything that does not parse cleanly can be refused. Fail-closed
+/// (review 143): every string is checked against JSON's escapes, and a key
+/// that decodes to a NUL or to the path separator refuses the whole record.
+macro_rules! json_awk {
+    () => {
+        r#"
+# 1 when s, the inside of a JSON string, holds no raw control character and
+# only the escapes JSON has.
+function strok(s,   u) {
+  if (s ~ /[\001-\037]/) return 0
+  if (!index(s, "\\")) return 1
+  u=s; gsub(/\\(["\\\/bfnrt]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])/, "", u)
+  return !index(u, "\\")
+}
+# Decode the escapes of the inside of a JSON string that passed strok: \u00XX
+# to its byte, \b \f \n \r \t to theirs, \" \\ \/ to themselves, and any other
+# \uXXXX kept as written. Enough to compare keys and plain values. BAD is set
+# when the text decodes to a NUL (one awk drops it) or to the path separator.
+function unesc(s,   out,i,c,h,m) {
+  out = ""; BAD = 0
+  for (i=1; i<=length(s); i++) {
+    c=substr(s,i,1)
+    if (c != "\\") { out=out c; continue }
+    i++; c=substr(s,i,1)
+    if (c == "u") {
+      h=tolower(substr(s,i+1,4)); i+=4
+      if (substr(h,1,2) != "00") { out=out "\\u" h; continue }
+      m=(index("0123456789abcdef",substr(h,3,1))-1)*16+index("0123456789abcdef",substr(h,4,1))-1
+      if (m <= 0) BAD=1; else out=out sprintf("%c",m)
+      continue
+    }
+    m=index("bfnrt", c)
+    out=out (m ? substr("\b\f\n\r\t", m, 1) : c)
+  }
+  if (index(out, SUBSEP)) BAD=1
+  return out
+}
+# Walks s as one JSON object by its grammar. Returns 1 when s is exactly one
+# well-formed object, else 0. For keys at most three objects deep (not inside
+# arrays) J[path] holds the raw value ("{" or "[" for a container) and
+# JN[path] how often the key came; path is the decoded keys joined by SUBSEP.
+function jwalk(s,   n,i,c,d,e,k,key,v,p,ctx,pk,cur) {
+  split("", J); split("", JN)
+  n=length(s); d=0; e="v"
+  for (i=1; i<=n; i++) {
+    c=substr(s,i,1)
+    if (c == " " || c == "\t" || c == "\r" || c == "\n") continue
+    if (e == "end") return 0
+    if (e == ":") { if (c != ":") return 0; e="v"; continue }
+    if (e == ",") {
+      if (c == ",") { e=(ctx[d] == "o") ? "key" : "v"; continue }
+      if ((c == "}" && ctx[d] == "o") || (c == "]" && ctx[d] == "a")) { d--; e=d ? "," : "end"; continue }
+      return 0
+    }
+    if (e == "key" || e == "key}") {
+      if (c == "}" && e == "key}") { d--; e=d ? "," : "end"; continue }
+      if (c != "\"") return 0
+      for (k=i+1; k<=n; k++) { c=substr(s,k,1); if (c == "\\") k++; else if (c == "\"") break }
+      if (k > n || !strok(substr(s,i+1,k-i-1))) return 0
+      key=unesc(substr(s,i+1,k-i-1)); i=k
+      if (BAD) return 0
+      cur[d]=(pk[d] == "" || d > 3) ? "" : (d == 1 ? key : pk[d] SUBSEP key)
+      if (cur[d] != "") JN[cur[d]]++
+      e=":"; continue
+    }
+    # A value: e is "v", or "v]" just after an array opened.
+    if (c == "]" && e == "v]") { d--; e=d ? "," : "end"; continue }
+    if (d == 0 && c != "{") return 0
+    p=(d > 0 && ctx[d] == "o") ? cur[d] : ""
+    if (c == "{" || c == "[") {
+      if (p != "") J[p]=c
+      d++; ctx[d]=(c == "{") ? "o" : "a"; pk[d]=(d == 1) ? "top" : p
+      e=(c == "{") ? "key}" : "v]"; continue
+    }
+    if (c == "\"") {
+      for (k=i+1; k<=n; k++) { c=substr(s,k,1); if (c == "\\") k++; else if (c == "\"") break }
+      if (k > n || !strok(substr(s,i+1,k-i-1))) return 0
+    } else {
+      for (k=i; k<n && substr(s,k+1,1) ~ /[-+.0-9a-zA-Z]/; k++) ;
+      v=substr(s,i,k-i+1)
+      if (v !~ /^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?)$/) return 0
+    }
+    if (p != "") J[p]=substr(s,i,k-i+1)
+    i=k; e=","
+  }
+  return e == "end"
+}
+"#
+    };
+}
+
 pub mod image;
 pub mod locate;
 pub mod question;

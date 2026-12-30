@@ -384,7 +384,7 @@ impl Tracker {
     }
 
     pub fn child_terminals(&self) -> impl Iterator<Item = (&str, ChildTerminal)> + '_ {
-        self.machines.iter().flat_map(|(machine, m)| {
+        self.machines.iter().flat_map(move |(machine, m)| {
             m.terminals.iter().filter_map(move |t| {
                 if t["state"] != "live" {
                     return None;
@@ -398,7 +398,7 @@ impl Tracker {
                     ChildTerminal {
                         address: address.to_owned(),
                         parent: parent.to_owned(),
-                        name: name_of(t, address, None),
+                        name: name_of(t, address, self.pane_title(machine, address)),
                         working: t.pointer("/status/state").and_then(Value::as_str)
                             == Some("working"),
                     },
@@ -510,8 +510,30 @@ fn agent_name_of(t: &Value, address: &str, pane: Option<&str>) -> String {
         .as_str()
         .and_then(clean)
         .or_else(|| pane.and_then(clean))
-        .or_else(|| t["title"].as_str().and_then(clean))
+        .or_else(|| {
+            let title = t["title"].as_str()?;
+            if program_of(t).as_deref() == Some("codex") {
+                clean(without_codex_spinner(title))
+            } else {
+                clean(title)
+            }
+        })
         .unwrap_or_else(|| name_of(t, address, None))
+}
+
+/// The frames Codex animates at the start of its working title, one at a time
+/// and followed by a space ("⠙ website"): the dots spinner of its terminal UI.
+const CODEX_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// A Codex title without its spinner frame, so the name holds still while it
+/// works (issue 97). Only a known frame standing alone goes: a braille word,
+/// another braille glyph or a frame joined to the next letter is real text.
+fn without_codex_spinner(title: &str) -> &str {
+    let lead = title.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    match lead.strip_prefix(CODEX_SPINNER) {
+        Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => rest,
+        _ => title,
+    }
 }
 
 /// The terminal's name, else its pane's name, else the program's display

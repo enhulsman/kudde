@@ -177,6 +177,13 @@ class ChatScreenshotTest {
     @Test
     fun readingAloud() = capture("reading-aloud", poll(), readAloud = ReadAloudControls(on = true, speaking = true, onToggle = {}, onStop = {}))
 
+    /** The reading bar over the message box with the text key band under it (read-aloud on top of the key bar). */
+    @Test
+    fun readingAloudWithTextKeys() = capture(
+        "reading-aloud-text-keys", poll(), keys = sampleKeys.take(3),
+        readAloud = ReadAloudControls(on = true, speaking = true, onToggle = {}, onStop = {}),
+    )
+
     @Test
     fun noVoice() = capture("no-voice", poll()) { ChatState().apply { noVoice = true } }
 

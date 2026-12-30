@@ -32,12 +32,12 @@ fn exec_out(stdout: &str) -> Value {
 
 fn probe(session: &str, log: &str) -> String {
     format!(
-        "name claude\nprocstart {START}\npidfile {{\"sessionId\":\"{session}\",\"procStart\":\"{START}\"}}\nlog {log}\n"
+        "name claude\nprocstart {START}\nsession {session}\nsessionstart {START}\nlog {log}\nend\n"
     )
 }
 
 fn codex_probe() -> String {
-    format!("name codex\nprocstart {START}\nfd 100 {CODEX_LOG}\n")
+    format!("name codex\nprocstart {START}\nrollout 100 {CODEX_LOG}\nend\n")
 }
 
 fn user_line(text: &str) -> String {

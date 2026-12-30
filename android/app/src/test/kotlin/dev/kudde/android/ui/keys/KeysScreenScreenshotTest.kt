@@ -83,6 +83,12 @@ class KeysScreenScreenshotTest {
         KeysScreen(KeyBar.standard, {}, {}, state = KeysScreenState(dialog = KeysDialog.Ctrl("r")), listState = atAddLists(KeyBar.standard))
     }
 
+    /** The Add button while no letter is typed: the disabled dialog button (the merged rename and key bar look). */
+    @Test
+    fun ctrlDialogEmptyGraphite() = capture("keys-ctrl-dialog-empty-graphite", dark = true) {
+        KeysScreen(KeyBar.standard, {}, {}, state = KeysScreenState(dialog = KeysDialog.Ctrl()), listState = atAddLists(KeyBar.standard))
+    }
+
     @Test
     fun resetGraphite() = capture("keys-reset-graphite", dark = true) {
         KeysScreen(custom, {}, {}, state = KeysScreenState(dialog = KeysDialog.Reset), listState = atAddLists(custom))
