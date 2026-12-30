@@ -6,11 +6,21 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.kudde.android.ui.agents.AgentKey
+import kotlinx.coroutines.sync.Mutex
 import uniffi.kudde_mobile.ChatCall
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
 import uniffi.kudde_mobile.ChatTakeBack
+import uniffi.kudde_mobile.ChatWindow
+import uniffi.kudde_mobile.UsageNote
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /** An image open full screen: the row it belongs to (its swipe set) and the image. */
 data class Viewer(val row: String, val image: String)
@@ -89,7 +99,15 @@ class ChatState {
 
     /** Read-backs finished, so a top still in view asks for the next part. */
     var olderLoads by mutableIntStateOf(0)
-    var gaugeOpen by mutableStateOf(false)
+    /** Whether the usage sheet is open (a tap on the ring). */
+    var usageOpen by mutableStateOf(false)
+
+    /** The sheet shows: open, over a chat with a gauge to show it from. */
+    val usageShows: Boolean
+        get() = usageOpen && poll?.let { gaugeSpoken(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) } != null
+
+    /** The hub hears the sheet's changes one at a time, in order (ChatRoute). */
+    val usageTold = Mutex()
 
     /** The question card's taps and field, and what TalkBack heard of it. */
     val card = QuestionCard()
@@ -305,13 +323,83 @@ fun trimsChats(level: Int): Boolean =
 fun sheetCalls(rows: List<ChatRow>, key: String?): List<ChatCall>? =
     key?.let { k -> rows.firstOrNull { it.key == k }?.calls?.takeIf { it.isNotEmpty() } }
 
-private fun tokens(n: ULong): String = if (n < 1000u) "$n" else "${(n + 500u) / 1000u}k"
+/** Token counts: "900", "223k" (nearest thousand), "1M", "1.5M". */
+internal fun tokens(n: ULong): String {
+    if (n < 1000u) return "$n"
+    val k = (n + 500u) / 1000u
+    if (k < 1000u) return "${k}k"
+    val tenths = (n.toLong() + 50_000L) / 100_000L
+    return if (tenths % 10L == 0L) "${tenths / 10L}M" else "${tenths / 10L}.${tenths % 10L}M"
+}
 
-/** The title bar's gauge (design D8): Codex's share of its window, Claude Code's tokens. */
-fun gaugeLabel(used: ULong?, window: ULong?, percent: UInt?): String? = when {
+/** The ring's spoken value: "Context, 47% used", "Context, 283k tokens used"; null without tokens. */
+fun gaugeSpoken(used: ULong?, window: ULong?, percent: UInt?): String? = when {
     used == null -> null
-    window != null && percent != null -> "$percent%"
-    else -> tokens(used)
+    window != null && percent != null -> "Context, $percent% used"
+    else -> "Context, ${tokens(used)} tokens used"
+}
+
+/** A window's name from its length: "5 hours", "Week", "<n> hours" below a day, "<n> days" from a day; "Window" without a length. */
+fun windowName(minutes: UInt?): String = when {
+    minutes == null -> "Window"
+    minutes == 300u -> "5 hours"
+    minutes == 10_080u -> "Week"
+    minutes in 60u..119u -> "1 hour"
+    minutes < 1_440u -> "${maxOf(1u, minutes / 60u)} hours"
+    minutes < 2_880u -> "1 day"
+    else -> "${minutes / 1_440u} days"
+}
+
+/** A window's share: "41% used", rounded to whole percents. */
+fun windowShare(usedPercent: Double): String = "${usedPercent.roundToInt()}% used"
+
+/** [at] on [zone]'s calendar; null when java.time cannot represent it (a reset of Long.MAX_VALUE). */
+private fun zoned(at: Long, zone: ZoneId): ZonedDateTime? =
+    try { Instant.ofEpochSecond(at).atZone(zone) } catch (_: DateTimeException) { null }
+
+private fun clock(at: Long, zone: ZoneId, is24h: Boolean, locale: Locale): String? =
+    zoned(at, zone)?.let { DateTimeFormatter.ofPattern(if (is24h) "HH:mm" else "h:mm a", locale).format(it) }
+
+/** "<time>" on the day of [now], "<day> <time>" on another; null when [at] cannot be represented. */
+private fun dayClock(at: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale): String? {
+    val t = zoned(at, zone) ?: return null
+    val time = clock(at, zone, is24h, locale) ?: return null
+    val today = zoned(now, zone)?.toLocalDate()
+    return if (t.toLocalDate() == today) time else "${DateTimeFormatter.ofPattern("EEE", locale).format(t)} $time"
+}
+
+/** "Resets 15:00" today, "Resets Tue 07:00" on a later day; null for a reset that cannot be shown (the row then has no reset line). */
+fun resetLine(resetsAt: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String? =
+    dayClock(resetsAt, now, zone, is24h, locale)?.let { "Resets $it" }
+
+/** A reading older than 15 minutes: "As of 14:02" ("As of Tue 14:02" on another day); null while fresh. */
+fun asOfLine(at: Long, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String? =
+    // Both times showable and in order before the age is taken, so it cannot wrap (check 194).
+    if (zoned(now, zone) == null || at > now || now - at <= 15 * 60) null
+    else dayClock(at, now, zone, is24h, locale)?.let { "As of $it" }
+
+/** A window whose reset has passed: "Reset at 15:00, no reading since"; null for a time that cannot be shown. */
+fun resetPassedLine(resetsAt: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String? =
+    clock(resetsAt, zone, is24h, locale)?.let { "Reset at $it, no reading since" }
+
+/** A window row heard as one line: "5 hours, 41% used, resets at 15:00". A reset that cannot be shown is left out. */
+fun windowSpoken(w: ChatWindow, name: String, now: Long, zone: ZoneId, is24h: Boolean, locale: Locale = Locale.getDefault()): String {
+    val reset = w.resetsAt
+    val share = "$name, ${windowShare(w.usedPercent)}"
+    if (reset == null) return share
+    return if (reset <= now) {
+        resetPassedLine(reset, zone, is24h, locale)?.let { "$name, ${it.replaceFirstChar { c -> c.lowercase() }}" } ?: share
+    } else {
+        dayClock(reset, now, zone, is24h, locale)?.let { "$share, resets at $it" } ?: share
+    }
+}
+
+/** Why the sheet has no limits to show. */
+fun usageNoteText(note: UsageNote): String = when (note) {
+    UsageNote.CODEX_NOT_YET -> "Codex has not reported its limits yet."
+    UsageNote.SENSOR_OFF -> "Claude Code shares its limits only with its status line. Run kudde-push usage on at the machine to see them here."
+    UsageNote.SENSOR_NO_LIMITS -> "This Claude Code does not report its limits to its status line."
+    UsageNote.SENSOR_NO_READING -> "No reading yet. It comes when Claude Code draws its status line, unless this project sets its own."
 }
 
 /** The gauge's tap detail: "223k of 475k tokens", "283k tokens used". */

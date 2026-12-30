@@ -36,6 +36,8 @@ import uniffi.kudde_mobile.ChatImage
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
+import uniffi.kudde_mobile.ChatWindow
+import uniffi.kudde_mobile.UsageNote
 
 // The chat screen with an invented session, in paper and graphite (task 4.2).
 // Goldens: src/test/snapshots/chat-<scene>-<theme>.png.
@@ -107,6 +109,7 @@ class ChatScreenshotTest {
     ) = ChatPoll(
         found = found, answered = true, agent = agent, title = "Upload retry fix", version = "2.1.325", status = status, health = health,
         problem = problem, exited = exited, canSend = !exited, cut = false, rows = rows,
+        limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false,
         gaugeUsed = used, gaugeWindow = window, gaugePercent = percent, queued = queued, timings = "",
     )
 
@@ -140,14 +143,14 @@ class ChatScreenshotTest {
     fun conversation() = capture("conversation", poll())
 
     // --- The quieter title bar in the chat (render terminal-map; spaces spec, "The title bar keeps a
-    // place for the context gauge", "fits its controls"): the gauge as today, then the map, the switch
+    // place for the context gauge", "fits its controls"): the gauge (a ring since usage-gauge), then the map, the switch
     // as an icon and the menu button. Strips 260 dp high, as the render's. ---
 
-    /** Render terminal-map, row 2: Codex with a known window, "47%", second of two; 412 dp at 130%. */
+    /** Render terminal-map, row 2: Codex with a known window (the ring at 47%), second of two; 412 dp at 130%. */
     @Test
     fun barCodex() = bar("chat-map-codex", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codex, font = 1.3f)
 
-    /** Render terminal-map, row 3: Claude Code, "283k", first of three; 412 dp at 130%. */
+    /** Render terminal-map, row 3: Claude Code with tokens only (the ring's track), first of three; 412 dp at 130%. */
     @Test
     fun barClaude() = bar("chat-map-claude", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, poll(), font = 1.3f)
 
@@ -188,6 +191,76 @@ class ChatScreenshotTest {
     fun noVoice() = capture("no-voice", poll()) { ChatState().apply { noVoice = true } }
 
     private val codex get() = poll(agent = "codex", used = 223_000u, window = 475_000u, percent = 47u)
+
+    // --- The context ring (usage-gauge task 4.2, render usage-ring): 412 dp at 130% font, both themes. ---
+
+    /** Share known: Codex at 47%, the share in the text colour. */
+    @Test
+    fun ringShare() = bar("chat-ring-share", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codex, font = 1.3f)
+
+    /** Track only: Claude Code with tokens and no sensor window. */
+    @Test
+    fun ringTrackOnly() = bar("chat-ring-track", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, poll(), font = 1.3f)
+
+    /** The working colour from 80%. */
+    @Test
+    fun ringWorking() = bar("chat-ring-80", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codexAt(380_000u, 80u), font = 1.3f)
+
+    /** The needs-you colour from 95%. */
+    @Test
+    fun ringNeedsYou() = bar("chat-ring-95", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codexAt(451_000u, 95u), font = 1.3f)
+
+    /** Over 100%: the ring full, in the needs-you colour. */
+    @Test
+    fun ringOver() = bar("chat-ring-over", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, codexAt(546_000u, 115u), font = 1.3f)
+
+    private fun codexAt(used: ULong, percent: UInt) = poll(agent = "codex", used = used, window = 475_000u, percent = percent)
+
+    // --- The usage sheet (usage-gauge task 4.3, render usage-sheet): the three sheets, both themes,
+    // at 130% and at the largest font (2x). Thursday 26 November 2026, UTC, 24 hours. ---
+
+    private val utc = java.time.ZoneId.of("UTC")
+    private fun nov26(h: Int, m: Int) = java.time.ZonedDateTime.of(2026, 11, 26, h, m, 0, 0, utc).toEpochSecond()
+    private val tuesday7 = java.time.ZonedDateTime.of(2026, 12, 1, 7, 0, 0, 0, utc).toEpochSecond()
+
+    /** Codex with one weekly window; the phone at 14:07. */
+    private val usageCodex get() = codex.copy(limits = listOf(ChatWindow(10_080u, 6.0, tuesday7)), limitsAt = nov26(14, 6))
+
+    /** Claude Code with the sensor: read at 14:02, the 5-hour window's reset at 15:00 passed; the phone at 15:24. */
+    private val usageSensor get() = poll(used = 283_000u, window = 1_000_000u, percent = 28u).copy(
+        limits = listOf(ChatWindow(300u, 92.0, nov26(15, 0)), ChatWindow(10_080u, 70.0, tuesday7)), limitsAt = nov26(14, 2),
+    )
+
+    /** Claude Code without the sensor; the phone at 14:07. */
+    private val usageNoSensor get() = poll().copy(usageNote = UsageNote.SENSOR_OFF)
+
+    @Test
+    fun usageCodex() = usage("chat-usage-codex", TitleBarFixtures.apiTestsHeader, TitleBarFixtures.apiTestsMap, usageCodex, nov26(14, 7))
+
+    @Test
+    fun usageSensor() = usage("chat-usage-sensor", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, usageSensor, nov26(15, 24))
+
+    @Test
+    fun usageNoSensor() = usage("chat-usage-no-sensor", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, usageNoSensor, nov26(14, 7))
+
+    private fun usage(scene: String, header: TerminalHeader, map: TitleMap, poll: ChatPoll, now: Long) {
+        val clock = UsageClock(now, utc, is24h = true, java.util.Locale.US)
+        try {
+            for ((font, size) in listOf(1.3f to "130", 2f to "200")) {
+                RuntimeEnvironment.setFontScale(font)
+                for (dark in listOf(false, true)) {
+                    captureRoboImage("src/test/snapshots/$scene-$size-${if (dark) "graphite" else "paper"}.png") {
+                        KuddeTheme(dark = dark) {
+                            ChatScreen(header, actions, poll, ChatState().apply { usageOpen = true }, source, { this.now }, onTerminal = {}, onPick = {}, onSend = {},
+                                animate = false, onChanges = {}, map = map, onMap = {}, machine = "workstation", usageClock = clock)
+                        }
+                    }
+                }
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
+    }
 
     /** As TerminalScreenshotTest's bars: with [menuOpen] the menu is drawn where its window puts it, holding [items]. */
     private fun bar(
@@ -350,12 +423,6 @@ class ChatScreenshotTest {
 
     @Test
     fun failedRead() = capture("problem", poll(problem = "Can't read new messages; retrying"))
-
-    @Test
-    fun gaugeClaude() = capture("gauge-claude", poll()) { ChatState().apply { gaugeOpen = true } }
-
-    @Test
-    fun gaugeCodex() = capture("gauge-codex", poll(agent = "codex", used = 223_000u, window = 475_000u, percent = 47u)) { ChatState().apply { gaugeOpen = true } }
 
     @Test
     fun looking() = capture("looking", null)

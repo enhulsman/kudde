@@ -56,6 +56,12 @@ import uniffi.kudde_mobile.ChatUpload
 /** How long the terminal view waits for an event before its next look at the terminal. */
 private const val WATCH_MS = 10_000L
 
+/** What one route told the hub of the usage sheet, and whether its screen is started (main thread). */
+private class UsageTeller {
+    var seen = false
+    var told: Boolean? = null
+}
+
 /** One visit to a terminal: its chat in the hub, the state held for it, the switch, the poll lock and read-aloud. */
 class ChatVisit(
     val key: AgentKey,
@@ -294,6 +300,55 @@ fun ChatRoute(
     val bar by app.keyBar.bar.collectAsState()
     val keysOn by app.chatKeys.on.collectAsState()
     val textKeys = remember(bar, keysOn) { chatTextKeys(bar, keysOn) }
+    // The hub reads the plan limits on the sheet's opening and while it is seen (design D1,
+    // review 206): the sheet shows and this route is on a started screen. Leaving the chat
+    // closes the sheet; a stop (the background, a rotation) only tells the hub, and the sheet
+    // stays for the return or the rebuilt route. Each change reaches the hub on the app's scope,
+    // which a route that goes cannot cancel, one at a time and as what is seen when it is
+    // told, so an older call cannot undo a newer one. A route tells it first, whatever came before.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val usage = remember(visit) { UsageTeller() }
+    val tellUsage = remember(visit) {
+        {
+            visit.chat?.let { chat ->
+                app.chatScope.launch {
+                    state.usageTold.withLock {
+                        val open = state.usageShows && usage.seen
+                        if (usage.told != open) {
+                            usage.told = open
+                            withContext(Dispatchers.IO) { chat.setUsageOpen(open) }
+                        }
+                    }
+                }
+            }
+            Unit
+        }
+    }
+    LaunchedEffect(visit, state.usageShows) { tellUsage() }
+    // The view left the chat for the terminal (a tap, or a first poll with no conversation,
+    // check 215): the sheet goes with the chat, though the stack stops it before it goes.
+    val showing = visit.switch.chat
+    LaunchedEffect(visit, showing) { if (!showing) state.usageOpen = false }
+    DisposableEffect(visit, lifecycle) {
+        // Added to a started screen, it hears ON_START at once.
+        val seen = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> usage.seen = true
+                Lifecycle.Event.ON_STOP -> usage.seen = false
+                else -> return@LifecycleEventObserver
+            }
+            tellUsage()
+        }
+        lifecycle.addObserver(seen)
+        onDispose {
+            lifecycle.removeObserver(seen)
+            usage.seen = false
+            // Gone from a started screen or from the chat view: the person left the chat, and the
+            // sheet goes with it. Only a screen being rebuilt (a rotation) keeps the sheet.
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || !visit.switch.chat) state.usageOpen = false
+            tellUsage()
+        }
+    }
     ChatScreen(
         header = header,
         subject = visit.key,
@@ -411,6 +466,7 @@ fun ChatRoute(
         paneRename = paneRename,
         rename = rename,
         screenAttachment = screenAttachment,
+        machine = visit.key.machine,
         onAnswer = { choice ->
             // The card has started the step (QuestionCard.start) for the call and step it was
             // tapped on, never the latest poll's (5.4 review); the hub checks and sends it.

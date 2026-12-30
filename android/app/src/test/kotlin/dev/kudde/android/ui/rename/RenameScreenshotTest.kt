@@ -72,7 +72,7 @@ class RenameScreenshotTest {
     private val poll = ChatPoll(
         found = ChatFound.EMPTY, answered = true, agent = "claude", title = "", version = "", status = "idle",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false, rows = emptyList(),
-        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "",
+        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "",
     )
 
     private fun chat(rename: RenameDialogState, menuOpen: Boolean = false): @Composable () -> Unit {

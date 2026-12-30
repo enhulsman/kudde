@@ -80,6 +80,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -190,20 +191,29 @@ fun ChatScreen(
     screenAttachment: Any? = standaloneWaitScreen,
     /** The agent whose chat this is: the title fades only when it changes (issue 97). */
     subject: AgentKey? = null,
+    /** The agent's machine, named under the usage sheet's title. */
+    machine: String? = null,
+    /** The usage sheet's clock; null reads the phone's, ticking once a minute (tests and goldens fix it). */
+    usageClock: UsageClock? = null,
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
     val found = !chatLooking(poll) && poll != null && (poll.found == ChatFound.FOUND || poll.found == ChatFound.EMPTY || poll.exited)
     val broken = poll?.health is ChatHealth.Broken
     val files = rememberSentActions(sent, state)
+    // The usage sheet (a tap on the ring) is modal: the chat behind it is not read while it shows.
+    val usage = poll?.takeIf { state.usageOpen && gaugeSpoken(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) != null }
     Box(modifier.fillMaxSize().background(c.bg)) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-            // The gauge keeps its place (spaces spec): as today, text; it gives way first where the bar is narrow.
-            val gauge = poll?.takeIf { gaugeLabel(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) != null }
+        Column(
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()
+                .then(if (usage != null) Modifier.clearAndSetSemantics {} else Modifier),
+        ) {
+            // The gauge keeps its place (spaces spec), as a ring (usage-gauge); it gives way first where the bar is narrow.
+            val gauge = poll?.takeIf { gaugeSpoken(it.gaugeUsed, it.gaugeWindow, it.gaugePercent) != null }
             TitleBar(
                 header, actions, subject,
                 map = map, onMap = onMap,
-                gauge = gauge?.let { p -> @Composable { Gauge(p, state) } },
+                gauge = gauge?.let { p -> @Composable { ContextRing(p.gaugeUsed, p.gaugeWindow, p.gaugePercent) { state.usageOpen = true } } },
                 switch = { ViewSwitchIcon(toChat = false, onTerminal) },
                 menu = listOfNotNull(
                     onChanges?.let(::changesMenuItem),
@@ -214,7 +224,6 @@ fun ChatScreen(
                 ),
                 menuState = menuState,
             )
-            if (state.gaugeOpen && poll != null) gaugeDetail(poll.gaugeUsed, poll.gaugeWindow)?.let { Strip(it) }
             if (found && poll?.health == ChatHealth.Degraded) Strip(DEGRADED)
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when {
@@ -262,6 +271,7 @@ fun ChatScreen(
         }
         val rows = poll?.rows.orEmpty()
         sheetCalls(rows, state.sheet)?.let { calls -> ToolSheet(calls, state, images) }
+        if (usage != null) UsageSheet(usage, machine, usageClock ?: rememberUsageClock()) { state.usageOpen = false }
         state.card.preview?.let { o ->
             val q = poll?.question
             val ask = q?.questions?.getOrNull(state.card.at)
@@ -318,19 +328,6 @@ fun ViewSwitch(label: String, onClick: () -> Unit) {
         style = KuddeType.pill.copy(color = c.fg),
         modifier = Modifier.clip(RoundedCornerShape(KuddeRadius.chip)).background(c.raised).clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
-    )
-}
-
-/** How full the session's context is; a tap shows the tokens. */
-@Composable
-private fun Gauge(poll: ChatPoll, state: ChatState) {
-    val c = KuddeTheme.colors
-    val label = gaugeLabel(poll.gaugeUsed, poll.gaugeWindow, poll.gaugePercent) ?: return
-    BasicText(
-        label,
-        style = KuddeType.secondary.copy(color = c.dimText),
-        modifier = Modifier.clip(RoundedCornerShape(KuddeRadius.chip)).clickable { state.gaugeOpen = !state.gaugeOpen }
-            .padding(horizontal = 6.dp, vertical = 8.dp),
     )
 }
 

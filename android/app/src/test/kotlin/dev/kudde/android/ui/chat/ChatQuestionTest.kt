@@ -81,7 +81,7 @@ class ChatQuestionTest {
     private fun poll(q: ChatQuestion?, rows: List<ChatRow> = emptyList()) = ChatPoll(
         found = ChatFound.FOUND, answered = true, agent = "claude", title = "Todo app", version = "2.1.330", status = "blocked",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = false, cut = false, rows = rows,
-        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "", question = q,
+        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "", question = q,
     )
 
     private val header = TerminalHeader("todo app", ProgramIcon.Claude, "website · workstation")
