@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.kudde.android.KuddeApp
@@ -36,6 +37,7 @@ import kotlinx.coroutines.sync.withLock
 import uniffi.kudde_mobile.ChatAnswer
 import uniffi.kudde_mobile.ChatChoice
 import uniffi.kudde_mobile.ChatSent
+import uniffi.kudde_mobile.ChatSessions
 import kotlinx.coroutines.withContext
 import uniffi.kudde_mobile.ChatInterface
 import uniffi.kudde_mobile.ChatPoll
@@ -193,11 +195,21 @@ fun ChatRoute(
     hint: dev.kudde.android.ui.hint.TitleBarHintSetting? = null,
     paneRename: dev.kudde.android.ui.rename.RenameAsk? = null,
     rename: dev.kudde.android.ui.rename.RenameDialogState = remember { dev.kudde.android.ui.rename.RenameDialogState() },
+    active: Boolean = true,
     onTerminal: () -> Unit,
 ) {
     val context = LocalContext.current
     val state = visit.state
     val scope = rememberCoroutineScope()
+    val cancelSessionSwitch = {
+        state.sessions.close()
+        visit.chat?.cancelSessionSwitch()
+        Unit
+    }
+    DisposableEffect(visit, active) {
+        onDispose { if (active) cancelSessionSwitch() }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { cancelSessionSwitch() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         app.chatScope.launch {
@@ -236,10 +248,11 @@ fun ChatRoute(
     val now = remember(clock) { { clock.value } }
     val verbTheme by app.verbTheme.theme.collectAsState()
     val ownWords by app.verbTheme.words.collectAsState()
-    BackHandler(enabled = state.files.opened != null || state.viewer != null || state.sheet != null || state.card.preview != null) {
+    BackHandler(enabled = state.files.opened != null || state.viewer != null || state.sheet != null || state.card.preview != null || state.sessions.open) {
         when {
             state.files.opened != null -> state.files.opened = null
             state.viewer != null -> state.viewer = null
+            state.sessions.open -> state.sessions.close()
             state.card.preview != null -> state.card.preview = null
             state.detail != null -> state.closeDetail(sheetCalls(state.poll?.rows.orEmpty(), state.sheet).orEmpty())
             else -> state.closeSheet()
@@ -310,6 +323,35 @@ fun ChatRoute(
             onStop = readAloud::stop,
         ),
         onBoxTap = { if (readAloud.speaking) readAloud.stop() },
+        onSessions = {
+            val token = state.sessions.show(System.currentTimeMillis())
+            val chat = visit.chat
+            if (chat == null) {
+                state.sessions.took(token, ChatSessions.Failed("not connected"))
+            } else {
+                scope.launch {
+                    val got = withContext(Dispatchers.IO) { chat.sessions() }
+                    state.sessions.took(token, got)
+                }
+            }
+        },
+        onSwitchSession = { s, opening ->
+            val chat = visit.chat
+            when {
+                chat == null -> state.refusal = refusalOf(ChatRefusal.Failed("Not connected"))
+                switchHasQueue(state.poll, state.pending, SystemClock.uptimeMillis()) ->
+                    state.refusal = refusalOf(ChatRefusal.Waiting)
+                else -> {
+                    val token = state.sessions.revision
+                    scope.launch {
+                        val sent = withContext(Dispatchers.IO) { chat.switchSession(s.id, opening) }
+                        if (state.sessions.revision == token) {
+                            state.refusal = if (sent is ChatSent.Refused) refusalOf(sent.refusal) else null
+                        }
+                    }
+                }
+            }
+        },
         onChanges = onChanges,
         onMute = onMute,
         map = map,

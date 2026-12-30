@@ -352,4 +352,54 @@ class ChatScreenshotTest {
     /** Render "Twelve keys": the first keys on one line, the rest past the edge, reached by scrolling the row. */
     @Test
     fun textKeysTwelve() = capture("text-keys-twelve", poll(), keys = sampleKeys, themes = listOf(true))
+    // --- Switch session (session-switch): the menu item ready and dimmed, the sheet listed, empty and failed. ---
+
+    /** 3 December 2026, 16:40 UTC: the sheet's "now". */
+    private val wallNow = java.time.LocalDateTime.of(2026, 12, 3, 16, 40).toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+    private fun at(m: Int, d: Int, h: Int, min: Int) =
+        java.time.LocalDateTime.of(2026, m, d, h, min).toEpochSecond(java.time.ZoneOffset.UTC).toULong()
+
+    private fun sheet(got: uniffi.kudde_mobile.ChatSessions) = ChatState().apply {
+        draft = "Half a thought"
+        sessions.zone = java.time.ZoneOffset.UTC
+        sessions.took(sessions.show(wallNow), got)
+    }
+
+    @Test
+    fun sessions() = capture("sessions", poll()) {
+        sheet(uniffi.kudde_mobile.ChatSessions.Listed(listOf(
+            uniffi.kudde_mobile.ChatSession("bbbbbbbb-3333-4333-8333-333333333333", "upload retry", "Fix the upload retry", at(12, 3, 14, 2)),
+            uniffi.kudde_mobile.ChatSession("cccccccc-4444-4444-8444-444444444444", "", "Draft the pricing page copy for the three plans and compare it with the old page", at(12, 2, 18, 30)),
+            uniffi.kudde_mobile.ChatSession("dddddddd-5555-4555-8555-555555555555", "", "", at(11, 28, 9, 15)),
+            uniffi.kudde_mobile.ChatSession("eeeeeeee-6666-4666-8666-666666666666", "", "Add a health route with a test", at(11, 2, 11, 0)),
+        )))
+    }
+
+    @Test
+    fun sessionsEmpty() = capture("sessions-empty", poll()) { sheet(uniffi.kudde_mobile.ChatSessions.Listed(emptyList())) }
+
+    @Test
+    fun sessionsFailed() = capture("sessions-failed", poll()) { sheet(uniffi.kudde_mobile.ChatSessions.Failed("the output was cut")) }
+
+    /** The menu with Changes and Switch session, the agent waiting ([working] false) or working. */
+    private fun switchMenu(scene: String, working: Boolean) {
+        for (dark in listOf(false, true)) {
+            captureRoboImage("src/test/snapshots/chat-$scene-${if (dark) "graphite" else "paper"}.png") {
+                KuddeTheme(dark = dark) {
+                    Box(Modifier.padding(24.dp)) {
+                        TitleBarMenuPanel(listOfNotNull(
+                            dev.kudde.android.ui.changes.changesMenuItem {},
+                            switchMenuItem(poll(status = if (working) "working" else "idle"), emptyList(), now) {},
+                        )) {}
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun menuSwitch() = switchMenu("menu-switch", working = false)
+
+    @Test
+    fun menuSwitchWorking() = switchMenu("menu-switch-working", working = true)
 }
