@@ -57,8 +57,11 @@
     <!-- A working agent that reports progress: %1$s is the state, %2$d the percentage. -->
     <string name="sheet_progress">%1$s · %2$d%%</string>
     <string name="sheet_no_status">No status reported</string>
-    <string name="sheet_later">Read only. The live terminal opens here in a later version.</string>
     <string name="sheet_close">Close</string>
+    <string name="sheet_sub_agents">Sub-agents</string>
+    <string name="sheet_sub_agent_working">%1$s · working</string>
+    <string name="sheet_sub_agent_idle">%1$s · idle</string>
+    <string name="sheet_sub_agent_ended">Ended.</string>
 
     <!-- Machines screen (render 7). -->
     <string name="back">Back</string>
@@ -236,6 +239,7 @@
     <!-- The watching chip: the first word stands out. %1$d x %2$d is the desk's size. -->
     <string name="terminal_watching">Watching</string>
     <string name="terminal_watching_rest">at desk size %1$d×%2$d · tap to type</string>
+    <string name="terminal_watch_only_rest">at desk size %1$d×%2$d</string>
     <string name="terminal_phone_size">phone size %1$d×%2$d</string>
     <string name="terminal_live">Live</string>
     <!-- %1$s is the machine. -->

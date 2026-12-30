@@ -152,6 +152,11 @@ pub struct MachineView {
     /// Last desk read in this run, retained across connection loss.
     #[uniffi(default = None)]
     pub desk: Option<DeskView>,
+    /// Every live child terminal in this connection's terminal list, with a
+    /// desk pane or without: a peek ends only when its child is missing here.
+    /// None while not connected, when the list kept from before may be stale.
+    #[uniffi(default = None)]
+    pub live_children: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -201,6 +206,8 @@ pub struct AgentRow {
     /// The process shown in the snapshot, for a process-scoped menu action.
     #[uniffi(default = None)]
     pub foreground_pid: Option<i64>,
+    #[uniffi(default = [])]
+    pub sub_agents: Vec<SubAgent>,
 }
 
 impl From<attention::Row> for AgentRow {
@@ -220,6 +227,7 @@ impl From<attention::Row> for AgentRow {
             request: r.request,
             muted: r.muted,
             foreground_pid: r.foreground_pid,
+            sub_agents: Vec::new(),
         }
     }
 }
@@ -234,6 +242,8 @@ pub struct OtherTerminal {
     /// Where the desk shows it, "website / 2"; none when not placed.
     pub place: Option<String>,
     pub program: Option<String>,
+    #[uniffi(default = [])]
+    pub sub_agents: Vec<SubAgent>,
 }
 
 impl From<attention::Other> for OtherTerminal {
@@ -245,8 +255,18 @@ impl From<attention::Other> for OtherTerminal {
             folder: o.folder,
             place: o.place,
             program: o.program,
+            sub_agents: Vec::new(),
         }
     }
+}
+
+/// A live child of this row with no assigned desk pane.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct SubAgent {
+    pub address: String,
+    pub parent: String,
+    pub name: String,
+    pub working: bool,
 }
 
 /// Everything the app shows, whole.
@@ -378,6 +398,8 @@ struct State {
     /// Each machine's installed-agents check, kept while the app runs.
     checks: HashMap<String, start::CheckState>,
     desks: HashMap<String, desk::HeldDesk>,
+    /// Each machine's desk reads in the order they were asked (review 141).
+    desk_reads: HashMap<String, desk::DeskReads>,
 }
 
 pub(crate) struct HubCore {
@@ -699,6 +721,7 @@ impl HubCore {
             push: None,
             checks: HashMap::new(),
             desks: HashMap::new(),
+            desk_reads: HashMap::new(),
         };
         let snapshot = build_snapshot(&state);
         Arc::new(HubCore {
@@ -1248,6 +1271,23 @@ impl HubCore {
     }
 
     /// Takes the machine's terminals after a snapshot or a push.
+    /// A connection of attempt `epoch` starts its desk link (see
+    /// [`desk::DeskReads::begin_link`]); its id.
+    /// None when the attempt was replaced, under the same lock as the
+    /// replacement: a replaced attempt leaves the newer link's placement
+    /// alone (review 200 R1).
+    pub(super) fn begin_link(self: &Arc<Self>, name: &str, epoch: u64) -> Option<u64> {
+        self.with(|_, st| {
+            st.live.get(name).filter(|l| l.epoch == epoch)?;
+            Some(
+                st.desk_reads
+                    .entry(name.to_owned())
+                    .or_default()
+                    .begin_link(st.desks.get_mut(name)),
+            )
+        })
+    }
+
     fn observe(
         self: &Arc<Self>,
         name: &str,
@@ -1298,6 +1338,36 @@ impl HubCore {
 }
 
 fn build_snapshot(st: &State) -> HubSnapshot {
+    let mut children: HashMap<(String, String), Vec<SubAgent>> = HashMap::new();
+    let mut live_children: HashMap<&str, Vec<String>> = HashMap::new();
+    for (machine, child) in st.tracker.child_terminals() {
+        live_children
+            .entry(machine)
+            .or_default()
+            .push(child.address.clone());
+        // Offered only when the desk proves it has no pane: an unread or
+        // unreadable desk may well give it one.
+        let Some(desk) = st.desks.get(machine) else {
+            continue;
+        };
+        if desk.has_pane(&child.address) != Some(false) {
+            continue;
+        }
+        children
+            .entry((machine.to_owned(), child.parent.clone()))
+            .or_default()
+            .push(SubAgent {
+                address: child.address,
+                parent: child.parent,
+                name: child.name,
+                working: child.working,
+            });
+    }
+    let mut children_of = |machine: &str, address: &str| {
+        children
+            .remove(&(machine.to_owned(), address.to_owned()))
+            .unwrap_or_default()
+    };
     HubSnapshot {
         machines: st
             .list
@@ -1308,6 +1378,10 @@ fn build_snapshot(st: &State) -> HubSnapshot {
                 let state = live.map_or(MachineState::Paused, |l| l.state.clone());
                 MachineView {
                     desk: st.desks.get(&m.name).map(desk::HeldDesk::view),
+                    // Connected is set with the terminal list it was read from.
+                    live_children: live
+                        .filter(|l| matches!(l.state, MachineState::Connected { .. }))
+                        .map(|_| live_children.remove(m.name.as_str()).unwrap_or_default()),
                     name: m.name.clone(),
                     host: m.host.clone(),
                     port: m.port,
@@ -1336,12 +1410,25 @@ fn build_snapshot(st: &State) -> HubSnapshot {
                 }
             })
             .collect(),
-        agents: st.tracker.rows().into_iter().map(AgentRow::from).collect(),
+        agents: st
+            .tracker
+            .rows()
+            .into_iter()
+            .map(|row| {
+                let mut row = AgentRow::from(row);
+                row.sub_agents = children_of(&row.machine, &row.address);
+                row
+            })
+            .collect(),
         others: st
             .tracker
             .others()
             .into_iter()
-            .map(OtherTerminal::from)
+            .map(|row| {
+                let mut row = OtherTerminal::from(row);
+                row.sub_agents = children_of(&row.machine, &row.address);
+                row
+            })
             .collect(),
         notice: st.notice.clone(),
     }
@@ -1374,6 +1461,16 @@ async fn run_machine(hub: Arc<HubCore>, name: String, epoch: u64) {
             return;
         }
         let outcome = attempt(&hub, &name, epoch, target).await;
+        // Whatever the desk said over that link proves no placement now,
+        // unless a newer task owns the machine (review 164).
+        hub.with(|_, st| {
+            if st.live.get(&name).is_some_and(|l| l.epoch == epoch) {
+                st.desk_reads
+                    .entry(name.clone())
+                    .or_default()
+                    .lost(st.desks.get_mut(&name));
+            }
+        });
         if outcome.connected_for.is_some_and(|d| d >= STABLE) {
             backoff.reset();
         }
@@ -1467,6 +1564,10 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
         Ok(subscribed) => subscribed,
         Err(e) => return Outcome::retry(unreachable(e.to_string())),
     };
+    // Before the terminals are published: the old index proves nothing now.
+    let Some(link) = hub.begin_link(name, epoch) else {
+        return Outcome::wait(MachineState::Paused);
+    };
     let mut lines = EventLines::new(&snapshot);
     let connected_at = Instant::now();
     if !hub.observe(
@@ -1508,6 +1609,7 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
         name.to_owned(),
         epoch,
         client.clone(),
+        link,
     ));
     start::check_if_needed(hub, name, epoch, client.clone());
     let why = loop {
@@ -1523,6 +1625,7 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
                         name.to_owned(),
                         epoch,
                         client.clone(),
+                        link,
                     ));
                 }
                 if pushed.docs && hub.push_relevant(name) {

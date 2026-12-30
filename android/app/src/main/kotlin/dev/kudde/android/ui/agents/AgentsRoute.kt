@@ -4,6 +4,13 @@ import android.app.KeyguardManager
 import android.provider.Settings
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -89,6 +96,9 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
     val spin = remember(context) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
     }
+    var sheetKey by remember { mutableStateOf<AgentKey?>(null) }
+    var peek by remember { mutableStateOf<SubAgentUi?>(null) }
+    val sheet = sheetKey?.let { agentSheet(ui, it, res) }
     val actions = remember(flows, home, app, context) {
         AgentsActions(
             onMachines = flows::openMachines,
@@ -100,6 +110,7 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
             onContinueSetup = { flows.openSetup(it) },
             onNewTerminal = app.newTerminal::tapNew,
             onScreenLock = { openScreenLockSettings { context.startActivity(it) } },
+            onShowSheet = { sheetKey = it },
         )
     }
     val new = app.newTerminal
@@ -126,8 +137,11 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
     // terminal opened from it returns to it.
     var overview by remember { mutableStateOf<OverviewAt?>(null) }
     val homeView = app.homeView
-    // Since M2 an agent opens its live terminal; the M1 read-only sheet is no longer shown.
     val open = home.openKey
+    LaunchedEffect(open, sheet, peek) {
+        if (open != null || (sheet == null && peek == null)) sheetKey = null
+        if (open != null) peek = null
+    }
     val at = overview
     val list: @Composable () -> Unit = {
         when {
@@ -153,11 +167,48 @@ fun AgentsRoute(app: KuddeApp, flows: MachineFlows, home: AgentsHome, ports: Age
         }
     }
     if (open != null) AgentHost(app, home, open, ports, watches, leaveContent = list)
-    else {
+    else Box(Modifier.fillMaxSize()) {
         SideEffect { watches.show(null, app.hubHost.snapshot.value, app.hubHost.hub) }
-        list()
+        val closeSheet = { sheetKey = null }
+        val closePeek = { peek = null }
+        // Each sheet covers what is under it for the keyboard as well as for
+        // readers: focus stays in the topmost layer and cannot enter a covered one.
+        Box(
+            Modifier.layer(covered = sheet != null || peek != null, top = false)
+                .then(if (sheet != null || peek != null) Modifier.clearAndSetSemantics {} else Modifier),
+        ) { list() }
+        BackHandler(enabled = sheet != null, onBack = closeSheet)
+        sheet?.let {
+            Box(
+                Modifier.fillMaxSize().layer(covered = peek != null, top = peek == null)
+                    .then(if (peek != null) Modifier.clearAndSetSemantics {} else Modifier),
+            ) {
+                AgentSheet(it, clock, closeSheet, onPeek = { child -> peek = child }, covered = peek != null)
+            }
+        }
+        BackHandler(enabled = peek != null, onBack = closePeek)
+        peek?.let { child ->
+            // The child's own lifetime decides, not the parent's list: a pane at
+            // the desk takes it off that list while it runs on. It has ended only
+            // when a connected machine's fresh list lacks it; while the machine
+            // is away that is unknown, and the peek waits for it.
+            val live = childLive(snapshot, child.key)
+            Box(Modifier.fillMaxSize().layer(covered = false, top = true)) {
+                SubAgentPeek(child, live, ports, closePeek)
+            }
+        }
     }
 }
+
+/** A layer of the home: a covered one cannot be entered, the top sheet cannot be left. */
+private fun Modifier.layer(covered: Boolean, top: Boolean) = focusProperties {
+    if (covered) onEnter = { cancelFocusChange() }
+    if (top) onExit = { cancelFocusChange() }
+}.focusGroup()
+
+/** Whether [key] is a live child on its machine; null while that machine's terminal list is not current. */
+internal fun childLive(snapshot: HubSnapshot, key: AgentKey): Boolean? =
+    snapshot.machines.find { it.name == key.machine }?.liveChildren?.contains(key.address)
 
 /** Where the tab overview opened from the Spaces view shows: a machine's space, at a tab. */
 private data class OverviewAt(val machine: String, val spaceId: String, val tabId: String)
