@@ -66,6 +66,12 @@ data class Pending(
     /** The visible portion of the screen the wait decision last read (waiting-rows D1). */
     val waitRows: List<WaitRow> = emptyList(),
     val waitAttachment: Any? = null,
+    /**
+     * The key of the row an earlier message took: messages arrive in the order
+     * sent, so this one's row comes after it. Apart from [anchor], which the
+     * shell count uses.
+     */
+    val after: String? = null,
 ) {
     private val trimmed get() = text.trim()
     val slash: Boolean get() = text.trimStart().startsWith("/")
@@ -204,6 +210,8 @@ fun followPending(pending: List<Pending>, rows: List<ChatRow>, status: String, n
     val index = rows.withIndex().associate { it.value.key to it.index }
     val taken = HashSet<Int>()
     val left = ArrayList<Pending>(pending.size)
+    // The last row an earlier message took, carried to the ones still waiting.
+    var lastTaken = -1
     for (p in pending) {
         // With no status, the screen cannot settle an open wait.
         if (p.waitOpen && status.isEmpty()) {
@@ -212,9 +220,11 @@ fun followPending(pending: List<Pending>, rows: List<ChatRow>, status: String, n
         }
         val from = p.anchor?.let(index::get)
         val after = from?.plus(1) ?: 0
-        val hit = (after until rows.size).firstOrNull { it !in taken && p.matches(rows[it]) }
+        val floor = maxOf(after, (p.after?.let(index::get) ?: -1) + 1)
+        val hit = (floor until rows.size).firstOrNull { it !in taken && p.matches(rows[it]) }
         if (hit != null) {
             taken += hit
+            lastTaken = maxOf(lastTaken, hit)
             continue
         }
         // A command the log never shows goes once a newer row is there.
@@ -226,6 +236,7 @@ fun followPending(pending: List<Pending>, rows: List<ChatRow>, status: String, n
         val q = queued(p)
         val was = p.wasQueued || q
         val followed = p.copy(
+            after = if (lastTaken >= 0) rows[lastTaken].key else p.after,
             queued = q,
             wasQueued = was,
             stoppedAt = if (!was || status == "working") null else p.stoppedAt ?: now,

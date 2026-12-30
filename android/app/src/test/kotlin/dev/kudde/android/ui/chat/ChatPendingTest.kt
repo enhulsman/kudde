@@ -71,8 +71,53 @@ class ChatPendingTest {
         val a = send("again", before, id = 1)
         val b = send("again", before, id = 2)
         val one = follow(listOf(a, b), before + user("50:0", "again"))
-        assertEquals("the older one arrived first", listOf(b), one)
+        assertEquals("the older one arrived first", listOf(2L), one.map { it.id })
         assertEquals(0, follow(one, before + user("50:0", "again") + user("90:0", "again")).size)
+    }
+
+    @Test
+    fun aTwinStaysUntilItsOwnRowAcrossPolls() {
+        val before = listOf(said("0:0", "Hi"))
+        val rows = before + user("50:0", "again")
+        val a = send("again", before, id = 1)
+        val b = send("again", before, id = 2)
+        var left = follow(listOf(a, b), rows)
+        assertEquals(listOf(2L), left.map { it.id })
+        left = follow(left, rows)
+        assertEquals("no new row, the second stays", listOf(2L), left.map { it.id })
+        left = follow(left, rows)
+        assertEquals(listOf(2L), left.map { it.id })
+        assertEquals(0, follow(left, rows + user("90:0", "again")).size)
+    }
+
+    @Test
+    fun twoPhotoOnlyMessagesEachWaitForTheirOwnRow() {
+        val before = listOf(said("0:0", "Hi"))
+        val rows = before + user("50:0", "", images = 1)
+        val a = send("", before, images = 1, id = 1)
+        val b = send("", before, images = 1, id = 2)
+        var left = follow(listOf(a, b), rows)
+        assertEquals(listOf(2L), left.map { it.id })
+        left = follow(left, rows)
+        assertEquals(listOf(2L), left.map { it.id })
+        assertEquals(0, follow(left, rows + user("90:0", "", images = 1)).size)
+    }
+
+    @Test
+    fun threeTwinsArriveOnePerPoll() {
+        val before = listOf(said("0:0", "Hi"))
+        val ps = (1L..3L).map { send("again", before, id = it) }
+        val r1 = before + user("50:0", "again")
+        var left = follow(ps, r1)
+        assertEquals(listOf(2L, 3L), left.map { it.id })
+        left = follow(left, r1)
+        assertEquals(listOf(2L, 3L), left.map { it.id })
+        val r2 = r1 + user("90:0", "again")
+        left = follow(left, r2)
+        assertEquals(listOf(3L), left.map { it.id })
+        left = follow(left, r2)
+        assertEquals(listOf(3L), left.map { it.id })
+        assertEquals(0, follow(left, r2 + user("130:0", "again")).size)
     }
 
     @Test
