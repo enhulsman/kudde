@@ -17,8 +17,8 @@ import uniffi.kudde_mobile.ChatRow
 // bubble take the row the first one just took and drop it too (review 2026-12-07, B1: the
 // step 18 merge ran the poll body twice).
 //
-// Only the first read of the row is pinned. A later read still lets the second bubble match
-// the same row (every bubble looks for rows after its anchor); that is a separate question.
+// A later read of the same row pins the same: the first bubble's row is remembered on the
+// second bubble (Pending.after), so it keeps waiting for a row of its own.
 @RunWith(KuddeTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h915dp-xhdpi")
@@ -26,8 +26,8 @@ class ChatPollPendingRouteTest {
     private fun user(key: String, text: String, images: Int = 0) =
         ChatRow(key, "user", text, "", List(images) { ChatImage("$key/$it", "image/png") }, emptyList())
 
-    /** The bubbles left after the chat read [row] once: what the next poll finds when it starts. */
-    private fun bubblesAfterOneRead(text: String, images: Int, row: ChatRow): List<Long> = AgentRouteScenario().use {
+    /** The bubbles each poll finds when it starts, once the row is in the log (index 1: after one read, 2: after two). */
+    private fun bubblesAtEachRead(text: String, images: Int, row: ChatRow): List<List<Long>> = AgentRouteScenario().use {
         it.show(chat = true)
         val now = android.os.SystemClock.uptimeMillis()
         it.state.pending = listOf(
@@ -42,15 +42,20 @@ class ChatPollPendingRouteTest {
             if (poll.rows.contains(row)) starts += it.state.pending.map { p -> p.id }
         }
         chat.answer(row)
-        it.rig.await("two polls started with the row in the log") { starts.size >= 2 }
-        starts[1]
+        it.rig.await("three polls started with the row in the log") { starts.size >= 3 }
+        starts.toList()
+    }
+
+    private fun assertSecondStaysAfterEveryRead(starts: List<List<Long>>) {
+        assertEquals("after one read", listOf(2L), starts[1])
+        assertEquals("after two reads", listOf(2L), starts[2])
     }
 
     @Test
     fun twoIdenticalTextsKeepTheSecondBubbleWhenTheFirstRowArrives() =
-        assertEquals(listOf(2L), bubblesAfterOneRead("yes", 0, user("10:0", "yes")))
+        assertSecondStaysAfterEveryRead(bubblesAtEachRead("yes", 0, user("10:0", "yes")))
 
     @Test
     fun twoPhotoOnlyMessagesKeepTheSecondBubbleWhenTheFirstRowArrives() =
-        assertEquals(listOf(2L), bubblesAfterOneRead("", 1, user("10:0", "", images = 1)))
+        assertSecondStaysAfterEveryRead(bubblesAtEachRead("", 1, user("10:0", "", images = 1)))
 }
