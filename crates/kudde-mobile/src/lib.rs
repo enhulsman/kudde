@@ -4,6 +4,7 @@ mod hub;
 pub mod keys_row;
 mod link;
 mod machines;
+mod pairing;
 mod password_setup;
 mod ssh;
 mod synthetic;
@@ -12,6 +13,10 @@ mod term;
 #[cfg(feature = "vt")]
 mod vt;
 
+pub use pairing::{
+    PairingCode, PairingError, SearchLimits, SearchOutcome, parse_pairing_code,
+    search_pairing_code, search_pairing_code_limits,
+};
 pub use password_setup::{
     ProbeOutcome, SetupCancel, SetupLimits, SetupListener, SetupOutcome, SetupPassword,
     probe_password_methods, setup_with_password, setup_with_password_limits,
@@ -26,7 +31,7 @@ pub use ssh::{
 pub use hub::push::{AlertsRegistration, AlertsView, PushRegistration, PushStatusView};
 pub use hub::{
     AgentAttention, AgentRow, HubError, HubSnapshot, MachineState, MachineView, OtherTerminal,
-    SubAgent,
+    PinOutcome, SubAgent,
 };
 
 use std::sync::{Arc, Mutex};
@@ -270,6 +275,56 @@ impl Hub {
 
     pub fn forget_host_key(&self, name: String) -> Result<(), HubError> {
         self.core.forget_host_key(&name)
+    }
+
+    /// A new machine found by a scanned code: listed with its key confirmed
+    /// and held, so nothing connects to it before step 2 releases it.
+    pub fn add_machine_pinned(
+        &self,
+        name: String,
+        host: String,
+        port: u16,
+        user: String,
+        fingerprint: String,
+    ) -> Result<(), HubError> {
+        self.core
+            .add_machine_pinned(&name, &host, port, &user, &fingerprint)
+    }
+
+    /// Step 1 for an unpinned machine that never connected, found by a
+    /// scanned code: it is replaced by the new one, pinned and held.
+    pub fn replace_machine_pinned(
+        &self,
+        old_name: String,
+        name: String,
+        host: String,
+        port: u16,
+        user: String,
+        fingerprint: String,
+    ) -> Result<(), HubError> {
+        self.core
+            .replace_machine_pinned(&old_name, &name, &host, port, &user, &fingerprint)
+    }
+
+    /// A listed machine found by a scanned code: its address and pin, held
+    /// if it never connected. `KeyChanged` writes nothing: ask for a retry,
+    /// and the changed-key screen follows.
+    pub fn update_machine_pinned(
+        &self,
+        name: String,
+        host: String,
+        port: u16,
+        user: String,
+        fingerprint: String,
+    ) -> Result<PinOutcome, HubError> {
+        self.core
+            .update_machine_pinned(&name, &host, port, &user, &fingerprint)
+    }
+
+    /// Step 2's "Connect", or the password way's run: a held machine's
+    /// first attempt starts.
+    pub fn release_machine(&self, name: String) -> Result<(), HubError> {
+        self.core.release_machine(&name)
     }
 
     /// This phone's UnifiedPush registration, or None when alerts are off;

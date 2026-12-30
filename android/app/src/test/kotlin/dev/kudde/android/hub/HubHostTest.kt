@@ -15,6 +15,7 @@ import uniffi.kudde_mobile.Hub
 import uniffi.kudde_mobile.HubInterface
 import uniffi.kudde_mobile.HubListener
 import uniffi.kudde_mobile.HubSnapshot
+import uniffi.kudde_mobile.PinOutcome
 import uniffi.kudde_mobile.PushRegistration
 import uniffi.kudde_mobile.MachineState
 import uniffi.kudde_mobile.SignException
@@ -246,6 +247,40 @@ class FakeHub : HubInterface {
     override fun forgetHostKey(name: String) {
         refused()
         calls += "forget $name"
+    }
+
+    /** What the next updateMachinePinned returns. */
+    var pinOutcome = PinOutcome.PINNED
+
+    override fun addMachinePinned(name: String, host: String, port: UShort, user: String, fingerprint: String) {
+        refused()
+        calls += "add pinned $name $host $port $user $fingerprint"
+    }
+    override fun replaceMachinePinned(
+        oldName: String,
+        name: String,
+        host: String,
+        port: UShort,
+        user: String,
+        fingerprint: String,
+    ) {
+        refused()
+        calls += "replace pinned $oldName $name $host $port $user $fingerprint"
+    }
+    override fun updateMachinePinned(
+        name: String,
+        host: String,
+        port: UShort,
+        user: String,
+        fingerprint: String,
+    ): PinOutcome {
+        refused()
+        calls += "update pinned $name $host $port $user $fingerprint"
+        return pinOutcome
+    }
+    override fun releaseMachine(name: String) {
+        refused()
+        calls += "release $name"
     }
     override fun importMachines(json: String): UInt {
         refused()

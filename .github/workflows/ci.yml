@@ -136,6 +136,7 @@ jobs:
       - run: scripts/test-check-restricted-key.sh
         env:
           KUDDE_REQUIRE_SSHD: "1"
+      - run: scripts/test-kudde-pair.sh
 
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         with:

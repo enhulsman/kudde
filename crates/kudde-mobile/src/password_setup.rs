@@ -105,7 +105,7 @@ impl SetupCancel {
     }
 
     /// Completes once cancelled (at once when it already was).
-    async fn cancelled(&self) {
+    pub(crate) async fn cancelled(&self) {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
@@ -479,7 +479,7 @@ async fn setup_async(
     }
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, SshError> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, SshError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

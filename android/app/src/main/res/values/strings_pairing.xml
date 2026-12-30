@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Scanning the code from the machine (openspec/changes/qr-pairing, proposal "Texts, word for word").
+     Ids name the table's lines (L1 ...). Lines 5, 9 and 13 are today's: cancel, action_open_settings, a_slow.
+     Lines 14 and 15 are split into the reason and what to do, as ReachText shows them. -->
+<resources>
+    <!-- L1: step 1, the button. Line 2 is retired: the pairing line itself shows under it (lines 34 to 37). -->
+    <string name="scan_button">Scan the code from the machine</string>
+    <!-- L34 (approved 7 December): above the pairing line in step 1 -->
+    <string name="scan_run_line">On the machine, as the user kudde signs in as, run this line, then scan the code it draws:</string>
+    <!-- L35 (approved 7 December): under the buttons; "Setup guide" (wl_guide) is the guide link -->
+    <string name="scan_read_first">To read the script before it runs, see the Setup guide.</string>
+    <!-- L36 (approved 7 December): the line box, spoken by TalkBack only -->
+    <string name="pairing_line_name">Pairing line</string>
+    <!-- L37 (approved 7 December): the share sheet title -->
+    <string name="pairing_line_share_title">kudde pairing line</string>
+    <!-- L3, L4: the scan screen -->
+    <string name="scan_title">Scan the code</string>
+    <string name="scan_point">Point the camera at the code in the terminal.</string>
+    <!-- L32 (approved 6 December): the camera preview, spoken by TalkBack only -->
+    <string name="scan_camera_view">Camera view</string>
+    <!-- L6, L7: before the camera permission -->
+    <string name="scan_reason">kudde uses the camera only to read the code.</string>
+    <string name="scan_reason_not_now">Not now</string>
+    <string name="scan_reason_continue">Continue</string>
+    <!-- L8, L26: in place of line 2 -->
+    <string name="scan_camera_refused">kudde may not use the camera. Type the address below, or allow the camera in Settings.</string>
+    <string name="scan_camera_cannot_open">The camera cannot be opened. Type the address below.</string>
+    <!-- L10, L11: the scan screen, a code it will not use -->
+    <string name="scan_not_kudde">This is not a code from the kudde setup line.</string>
+    <string name="scan_newer">This code is from a newer kudde. Update kudde on this phone.</string>
+    <!-- L12: step 1 while searching -->
+    <string name="scan_searching">Code read. Looking for the machine…</string>
+    <!-- L14, L15: above the fields after a search that kept no address -->
+    <string name="scan_mismatch">%1$s answered with a different key than the code: it is another machine, or something is in between.</string>
+    <string name="scan_mismatch_help">Check the port, or type the address you use for this machine.</string>
+    <string name="scan_nothing">The code was read, but the machine did not answer at any of its addresses.</string>
+    <string name="scan_nothing_help">Type the address you use to reach it.</string>
+    <!-- L16, L17: under the fields while scanned keys are held -->
+    <string name="scan_held">The machine\'s keys from the scanned code are kept: once it answers at the address you type, there is nothing to compare.</string>
+    <string name="scan_forget">Forget the scanned code</string>
+    <!-- L24, L25: step 2 for a held machine -->
+    <string name="scan_key_from_code">The host key came from the scanned code.</string>
+    <string name="scan_connect">Connect</string>
+    <!-- L33 (approved 6 December): a typed address that failed for an unnamed reason; today's setup_reach_other without its reason -->
+    <string name="setup_reach_other_bare">Could not connect to %1$s</string>
+    <!-- L30 and the rest of today's m_note_what: the note under the command for a confirmed key -->
+    <string name="m_note_what_confirmed">It adds this phone\'s key. With this key, SSH runs only herdr-core: no terminal session, no forwarding. herdr-core can still run commands as that user, so treat the key like a shell login.</string>
+</resources>

@@ -159,4 +159,13 @@ class PasswordViewTest {
         assertEquals("workstation answered, but nothing listens on port 22.", v.outcome!!.title)
         assertEquals(listOf(PanelButton.TryAgain, PanelButton.Manual), v.buttons)
     }
+
+    // An unnamed failure has no reason to show: line 33, never today's sentence with an empty reason.
+    @Test fun anUnnamedReachFailureIsLine33WithoutATrailingColon() {
+        for (kind in listOf(ReachKind.OTHER, ReachKind.CORE_STARTUP_CLOSED)) {
+            val v = view(PasswordPanel.Reach(kind))
+            assertEquals("Could not connect to workstation", v.outcome!!.title)
+            assertNull(v.outcome!!.detail)
+        }
+    }
 }
