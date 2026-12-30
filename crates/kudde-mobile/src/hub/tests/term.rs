@@ -270,7 +270,8 @@ async fn watching_as(name: &str, observer: bool) -> (Rig, Core, Open) {
     let mut o = open_as(&rig, false, observer);
     let params = core.attach(5, (80, 24)).await;
     assert_eq!(params["observe"], true);
-    assert_eq!(params["history"], 2000);
+    // A sibling's picture only starts a swipe: its scrollback is never shown.
+    assert_eq!(params["history"], if observer { 0 } else { 2000 });
     assert!(params.get("display").is_none());
     core.get((80, 24)).await;
     core.send(5, wire::DATA, b"desk paint").await;
@@ -485,6 +486,7 @@ async fn a_desk_size_event_marks_a_sibling_watch_attaching_until_it_reattaches()
     let req = core.request().await;
     assert_eq!(req["method"], "terminal.attach");
     assert_eq!(req["params"]["observe"], true);
+    assert_eq!(req["params"]["history"], 0, "nor on a reattach");
     assert!(o.screen.pump().await);
     assert_eq!(o.screen.states.last().unwrap().phase, TermPhase::Attaching);
     let terminal = json!({"address": "t3", "cols": 120, "rows": 40});
@@ -797,6 +799,69 @@ async fn a_sibling_watch_never_takes_over_or_types() {
     if let Ok(f) = tokio::time::timeout(Duration::from_secs(1), core.frame()).await {
         panic!("after the reconnect the sibling sent {f:?}");
     }
+}
+
+/// Frames drawn while the program prints 40 lines over six seconds, once the open has settled.
+async fn frames_while_printing(name: &str, observer: bool) -> usize {
+    let (_rig, mut core, mut o) = watching_as(name, observer).await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    settle().await;
+    while o.screen.seen.try_recv().is_ok() {}
+    let mut frames = 0;
+    for i in 0..40 {
+        core.send(5, wire::DATA, format!("\r\nline {i}.").as_bytes())
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        settle().await; // 150 ms a line in all
+        while let Ok(seen) = o.screen.seen.try_recv() {
+            if let Seen::Frame(f) = seen {
+                o.screen.apply(&f);
+                frames += 1;
+            }
+        }
+    }
+    // What came last is drawn too, though nothing follows it.
+    o.screen.until_text("line 39.").await;
+    frames
+}
+
+// Phone measurement, 30 December: five busy panes nobody looked at kept 1.6
+// cores busy drawing. A hidden pane's picture only has to be there for a swipe.
+#[tokio::test(start_paused = true)]
+async fn a_busy_sibling_is_drawn_about_once_a_second() {
+    let frames = frames_while_printing("term-sibling-pace", true).await;
+    assert!((5..=7).contains(&frames), "{frames} frames in six seconds");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_shown_pane_is_still_drawn_as_output_comes() {
+    let frames = frames_while_printing("term-shown-pace", false).await;
+    assert!(frames >= 35, "{frames} frames in six seconds");
+}
+
+// The first paint may come in pieces, and late on a slow link: a swipe right
+// after opening the tab must not find half of it.
+#[tokio::test(start_paused = true)]
+async fn a_siblings_first_paint_is_drawn_at_once_even_late_and_in_pieces() {
+    let mut rig = rig("term-sibling-first");
+    rig.add_trusted(WS, WS_KEY);
+    rig.hub.resume();
+    let mut core = rig.core().await;
+    core.connect("0.1.15", vec![sized("t3", 80, 24)]).await;
+    rig.until_state(WS, connected).await;
+    let mut o = open_as(&rig, false, true);
+    core.attach(5, (80, 24)).await;
+    core.get((80, 24)).await;
+    o.screen
+        .until_state(|s| s.phase == TermPhase::Watching)
+        .await;
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    core.send(5, wire::DATA, b"the first rows").await;
+    o.screen.until_text("the first rows").await;
+    let began = tokio::time::Instant::now();
+    core.send(5, wire::DATA, b" and the rest").await;
+    o.screen.until_text("and the rest").await;
+    assert!(began.elapsed() < Duration::from_millis(200));
 }
 
 // Hiding the keyboard while typing: RESIZE on the attach, the VT follows,

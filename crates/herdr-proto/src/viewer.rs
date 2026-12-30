@@ -19,7 +19,8 @@ use crate::rpc::{CallError, Client, Stream, StreamItem};
 use crate::wire;
 use serde_json::{Value, json};
 
-/// Lines of history each attach asks for (terminal-view spec, "Scrollback").
+/// Lines of history an attach asks for (terminal-view spec, "Scrollback"),
+/// but for [`Viewer::glance`].
 pub const HISTORY: usize = 2000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,8 @@ pub struct Viewer {
     client: Client,
     terminal: String,
     phone: (u16, u16),
+    /// Scrollback lines each attach asks for.
+    history: usize,
     mode: Mode,
     size: (u16, u16),
     /// None between a detach and the next attach's reply (or after it failed).
@@ -79,12 +82,13 @@ async fn attach(
     terminal: &str,
     mode: Mode,
     phone: (u16, u16),
+    history: usize,
 ) -> Result<(Stream, Attached), CallError> {
     // The core requires a size on every attach; an observer's never counts.
     let mut params = json!({
         "terminal": terminal,
         "observe": mode == Mode::Watching,
-        "history": HISTORY,
+        "history": history,
         "cols": phone.0,
         "rows": phone.1,
     });
@@ -143,11 +147,32 @@ impl Viewer {
         phone: (u16, u16),
         mode: Mode,
     ) -> Result<(Viewer, Attached), CallError> {
-        let (stream, attached) = attach(client, terminal, mode, phone).await?;
+        Self::open_with(client, terminal, phone, mode, HISTORY).await
+    }
+
+    /// Watches the screen alone, without its scrollback, on this attach and
+    /// every later one: for a terminal nobody can scroll.
+    pub async fn glance(
+        client: &Client,
+        terminal: &str,
+        phone: (u16, u16),
+    ) -> Result<(Viewer, Attached), CallError> {
+        Self::open_with(client, terminal, phone, Mode::Watching, 0).await
+    }
+
+    async fn open_with(
+        client: &Client,
+        terminal: &str,
+        phone: (u16, u16),
+        mode: Mode,
+        history: usize,
+    ) -> Result<(Viewer, Attached), CallError> {
+        let (stream, attached) = attach(client, terminal, mode, phone, history).await?;
         let viewer = Viewer {
             client: client.clone(),
             terminal: terminal.to_owned(),
             phone,
+            history,
             mode,
             size: (attached.cols, attached.rows),
             stream: Some(stream),
@@ -177,7 +202,8 @@ impl Viewer {
     /// Detaches the current attach (its CLOSE goes before the new attach on
     /// the same connection) and attaches afresh.
     async fn reattach(&mut self, mode: Mode) -> Result<Attached, CallError> {
-        let (stream, attached) = attach(&self.client, &self.terminal, mode, self.phone).await?;
+        let (stream, attached) =
+            attach(&self.client, &self.terminal, mode, self.phone, self.history).await?;
         self.stream = Some(stream);
         self.mode = mode;
         self.size = (attached.cols, attached.rows);

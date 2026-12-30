@@ -46,14 +46,17 @@
 - [x] 3.2 Use the watched image as a transient opening seed while preserving
   the shown pane's measured grid, dwell, input, and release rules. Rerun
   the recorded red cases and record their pass results.
-- [ ] 3.3 From the worktree root, run the workspace disk guard followed by
+- [x] 3.3 From the worktree root, run the workspace disk guard followed by
   `cargo test --locked --features kudde-mobile/vt,kudde-mobile/spike`.
   From `android/`, run the disk guard followed by
   `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`.
-- [ ] 3.4 Run design's busy-tab device checks. Compare idle and continuous
+  (30 December: 1,525 Rust and 2,479 Android tests, 0 failed, goldens verified.)
+- [x] 3.4 Run design's busy-tab device checks. Compare idle and continuous
   output traffic on Wi-Fi and mobile data, and record pane and watcher
   counts, duration, frame readiness, memory and listener/thread counts,
   desk sizes, and transition timings. Check keyboard isolation on a phone.
   Record results before proposing a cap and list any device checks pending.
+  (30 December, on the test phone over Wi-Fi: design, "Measured". Pending:
+  mobile data, as that phone has no SIM; the traffic there is the same stream.)
 - [ ] 3.5 Record the approved build commit, scenario-to-test mapping, checks
   and measurements in the build report.

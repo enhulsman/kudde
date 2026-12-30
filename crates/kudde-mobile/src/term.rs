@@ -32,6 +32,13 @@ pub use crate::{PasteOutcome, TermPhase, TermState};
 
 /// Frames go out at most this often; output in between is coalesced.
 const FRAME_GAP: Duration = Duration::from_millis(8);
+/// A sibling's frames: nobody looks at it, and its last picture only starts a
+/// swipe. Drawing each of five busy panes at every output took 1.6 cores on
+/// the test phone.
+const SIBLING_GAP: Duration = Duration::from_secs(1);
+/// A sibling keeps the short gap this long after an attach's first output: its
+/// first paint may come in pieces.
+const SIBLING_OPENING: Duration = Duration::from_secs(1);
 /// A failed attach is tried again after this long, or on a reconnect.
 const RETRY: Duration = Duration::from_secs(3);
 /// No size publication carries this sequence: stored, it reads as unhandled.
@@ -451,7 +458,12 @@ impl Task {
             } else {
                 Mode::Watching
             };
-            let over = match Viewer::open(&conn.client, &self.address, self.phone, mode).await {
+            let opened = if self.observer {
+                Viewer::glance(&conn.client, &self.address, self.phone).await
+            } else {
+                Viewer::open(&conn.client, &self.address, self.phone, mode).await
+            };
+            let over = match opened {
                 Ok((viewer, attached)) => {
                     self.check_observe_size(&conn, before, &attached);
                     self.attached(&conn, viewer, attached, before, before_seq, before_at)
@@ -637,11 +649,13 @@ impl Task {
         let mut sizes_open = true;
         let mut dirty = false;
         let mut next_frame = Instant::now();
+        let mut painted: Option<Instant> = None;
         loop {
             tokio::select! {
                 item = viewer.recv() => match item {
                     StreamItem::Data(d) => {
                         vt.write(&d);
+                        painted.get_or_insert_with(Instant::now);
                         self.bracketed.store(vt.bracketed_paste(), Ordering::Relaxed);
                         dirty = true;
                     }
@@ -726,6 +740,8 @@ impl Task {
                                 let Some(t) = self.fresh_vt(conn.epoch, &a) else { return Over::Pause };
                                 vt = t;
                                 dirty = false;
+                                painted = None;
+                                next_frame = Instant::now();
                                 // A sibling's publication is handled once the reply gives
                                 // its grid, after the Attaching above and the new grid's
                                 // state are counted, so the swipe sees one or the other
@@ -860,7 +876,10 @@ impl Task {
                 }
                 _ = tokio::time::sleep_until(next_frame), if dirty => {
                     self.flush(&mut vt, &mut dirty);
-                    next_frame = Instant::now() + FRAME_GAP;
+                    let now = Instant::now();
+                    let hidden =
+                        self.observer && painted.is_some_and(|p| now >= p + SIBLING_OPENING);
+                    next_frame = now + if hidden { SIBLING_GAP } else { FRAME_GAP };
                 }
             }
         }
