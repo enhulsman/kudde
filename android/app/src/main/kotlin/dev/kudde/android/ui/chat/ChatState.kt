@@ -10,6 +10,7 @@ import uniffi.kudde_mobile.ChatCall
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
+import uniffi.kudde_mobile.ChatTakeBack
 
 /** An image open full screen: the row it belongs to (its swipe set) and the image. */
 data class Viewer(val row: String, val image: String)
@@ -149,6 +150,8 @@ class ChatState {
     fun send(rows: List<ChatRow>, status: String, now: Long): Outgoing? {
         val text = draft
         if (text.isBlank() && attached.isEmpty()) return null
+        // Its paste could land in the desk box between Up and the clearing keys: the draft stays.
+        if (takingBack) return null
         sendRefusal(pending, now)?.let {
             refusal = Refusal(it, terminal = true)
             return null
@@ -176,8 +179,8 @@ class ChatState {
      * once more for it, once. Its id, or null.
      */
     fun enterAgain(agent: String, lines: List<String>, now: Long, canSend: Boolean): Long? {
-        // Not into a dialog, a shell or another session: the send's own checks.
-        if (!canSend) return null
+        // Not into a dialog, a shell or another session: the send's own checks. Nor into a take-back.
+        if (!canSend || takingBack) return null
         val p = pending.firstOrNull { it.needsEnter(now, boxHolds(agent, lines, it.text, it.images)) } ?: return null
         update(p.id) { it.enteredAgain() }
         return p.id
@@ -195,6 +198,48 @@ class ChatState {
 
     fun drop(id: Long) {
         pending = pending.filterNot { it.id == id }
+    }
+
+    /** A take-back is on its way to the desk: the cancel button does nothing meanwhile. */
+    var takingBack by mutableStateOf(false)
+
+    /** The cancel button: false while a take-back already runs, or a send is still on its way (its paste could land mid-way). */
+    fun takeBackStarted(): Boolean {
+        if (takingBack || pending.any { it.typedAt == null }) return false
+        takingBack = true
+        return true
+    }
+
+    /** The queued messages, and any other with the same text: the desk box may hold that text now (check 251). */
+    private fun holdBack() {
+        val texts = pending.filter { it.queued }.map { it.text.trim() }.toSet()
+        pending = pending.map { if (it.queued || it.text.trim() in texts) it.copy(heldBack = true) else it }
+    }
+
+    /** What the desk answered a take-back (take-back-queued D1, D3). */
+    fun tookBack(result: ChatTakeBack) {
+        takingBack = false
+        when (result) {
+            // Back in the box, oldest first, one per line, before anything typed meanwhile; their bubbles go.
+            // Each returned text takes one queued bubble, oldest first: an equal text still sending stays.
+            is ChatTakeBack.Returned -> {
+                val left = result.messages.toMutableList()
+                pending = pending.filterNot { it.queued && it.takeOne(left) }
+                draft = (result.messages + draft).filter { it.isNotBlank() }.joinToString("\n")
+                refusal = null
+            }
+            // The bubble turns into the conversation as usual; nothing comes into the box. Keys went to the
+            // desk either way: what its box holds is the person's, so no Enter from the phone for these.
+            ChatTakeBack.AlreadyTaken -> {
+                holdBack()
+                refusal = Refusal(ALREADY_TAKEN, terminal = false)
+            }
+            ChatTakeBack.Unclean -> {
+                holdBack()
+                refusal = Refusal(NOT_CLEAN, terminal = false)
+            }
+            is ChatTakeBack.Refused -> takeBackRefusal(result.refusal)?.let { refusal = it }
+        }
     }
 }
 

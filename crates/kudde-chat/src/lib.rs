@@ -12,9 +12,11 @@ pub mod send;
 pub mod sent;
 pub mod sessions;
 pub mod tail;
+pub mod take_back;
 
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
+use take_back::QueueOp;
 
 /// A row's identity (design D3): the byte offset of the first log line it
 /// was seen with, and its index among the rows that line began.
@@ -615,19 +617,29 @@ impl Parser {
         match kind {
             "user" | "assistant" => {}
             "queue-operation" => {
-                let text = v["content"].as_str().map(unwrap_sent);
-                match (v["operation"].as_str(), text) {
-                    (Some("enqueue"), t) => self.queue.push_back(t.unwrap_or_default()),
-                    (Some("dequeue"), _) => {
+                match take_back::queue_op(v) {
+                    Some(QueueOp::Enqueue(t)) => {
+                        self.queue
+                            .push_back(t.as_deref().map(unwrap_sent).unwrap_or_default());
+                    }
+                    Some(QueueOp::Dequeue) => {
                         self.queue.pop_front();
                     }
-                    (Some("remove"), Some(t)) => {
+                    Some(QueueOp::Remove(t)) => {
+                        let t = unwrap_sent(&t);
                         if let Some(i) = self.queue.iter().position(|q| *q == t) {
                             self.queue.remove(i);
                         }
                     }
-                    (Some("popAll"), _) => self.queue.clear(),
-                    _ => {}
+                    // Up writes one `popAll` per message: each takes its own
+                    // text (or the oldest ones it joins), never the rest.
+                    Some(QueueOp::PopAll(t)) => {
+                        if let Some(r) = take_back::popped_entries(self.queue.make_contiguous(), &t)
+                        {
+                            self.queue.drain(r);
+                        }
+                    }
+                    None => {}
                 }
                 return;
             }

@@ -63,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -181,6 +182,8 @@ fun ChatScreen(
     onSessions: (() -> Unit)? = null,
     /** A session picked in the sheet: the hub resumes it. */
     onSwitchSession: (ChatSession, ULong) -> Unit = { _, _ -> },
+    /** The cancel button on the newest queued Claude Code bubble: takes every queued message back. */
+    onTakeBack: () -> Unit = {},
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
@@ -211,7 +214,7 @@ fun ChatScreen(
                 when {
                     chatLooking(poll) -> Centered(LOOKING)
                     !found -> Centered(NO_CONVERSATION, onTerminal)
-                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal, files, verbTheme, ownWords)
+                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal, files, verbTheme, ownWords, onTakeBack)
                 }
                 if (hint != null && map != null) {
                     dev.kudde.android.ui.hint.TitleBarHintCard(
@@ -389,6 +392,7 @@ private fun Messages(
     files: SentActions,
     verbTheme: VerbTheme = VerbTheme.Default,
     ownWords: List<String> = emptyList(),
+    onTakeBack: () -> Unit = {},
 ) {
     // The list indexes these rows (kept places, following the bottom): the drawn ones, not the poll's.
     val rows = remember(poll.rows, poll.question) { shownRows(poll.rows, poll.question) }
@@ -459,8 +463,14 @@ private fun Messages(
             items(rows, key = { it.key }) { row ->
                 Arrives(state.live.since(row.key), animate) { RowContent(row, state, images, working, animate, row.key == landKey, ::front, files) }
             }
+            // Claude Code's queue: each bubble dimmed, the newest with the button that takes all back (take-back-queued D3).
+            val queued = takeBackable(poll.agent, pending)
             items(pending, key = { "pending ${it.id}" }) { p ->
-                PendingBubble(p, now, onTerminal, onDismiss = { state.drop(p.id) }, onDismissWait = { state.update(p.id) { it.dismissWait() } })
+                val back = if (p.id == queued.lastOrNull()?.id) TakeBack(takeBackLabel(queued.size), !state.takingBack, onTakeBack) else null
+                PendingBubble(
+                    p, now, onTerminal, onDismiss = { state.drop(p.id) }, onDismissWait = { state.update(p.id) { it.dismissWait() } },
+                    dimmed = queued.any { it.id == p.id }, takeBack = back,
+                )
             }
             // For the whole turn, thinking or running a command alike, until the turn ends.
             if (working) item(key = "working") { WorkingLine(now, animate, theme = verbTheme, own = ownWords) }
@@ -534,20 +544,43 @@ private suspend fun LazyListState.toEnd() {
 private val BUBBLE = RoundedCornerShape(18.dp)
 private val BUBBLE_MAX: Dp = 320.dp
 
-/** A message on its way: dimmed until the log holds it, with what it waits on. */
+/** The cancel button on the newest queued bubble: its TalkBack label, whether it takes a tap, and the tap. */
+private class TakeBack(val label: String, val enabled: Boolean, val onClick: () -> Unit)
+
+/** The cancel button's slot: a 40 dp target, as the message box's buttons. */
+private val TAKE_BACK_SLOT: Dp = 40.dp
+
+/**
+ * A message on its way: dimmed until the log holds it, with what it waits on.
+ * A message Claude Code holds queued is [dimmed] further; the newest of them
+ * carries the cancel button ([takeBack]) on its right, and the older ones keep
+ * its place so the queue's bubbles line up. The bubble itself takes no tap.
+ */
 @Composable
-private fun PendingBubble(p: Pending, now: () -> Long, onTerminal: () -> Unit, onDismiss: () -> Unit, onDismissWait: () -> Unit) {
+private fun PendingBubble(
+    p: Pending,
+    now: () -> Long,
+    onTerminal: () -> Unit,
+    onDismiss: () -> Unit,
+    onDismissWait: () -> Unit,
+    dimmed: Boolean = false,
+    takeBack: TakeBack? = null,
+) {
     val c = KuddeTheme.colors
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val text = listOfNotNull(
             p.text.trim().takeIf { it.isNotEmpty() },
             if (p.images == 1) "1 image" else if (p.images > 1) "${p.images} images" else null,
         ).joinToString("\n")
-        BasicText(
-            text,
-            style = KuddeType.body.copy(color = c.dimText),
-            modifier = Modifier.widthIn(max = BUBBLE_MAX).clip(BUBBLE).background(c.raised).padding(horizontal = 14.dp, vertical = 10.dp),
-        )
+        val bubble = Modifier.widthIn(max = BUBBLE_MAX).clip(BUBBLE).background(c.raised).padding(horizontal = 14.dp, vertical = 10.dp)
+        if (dimmed) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                BasicText(text, style = KuddeType.body.copy(color = c.dimText), modifier = Modifier.weight(1f, fill = false).alpha(QUEUED_ALPHA).then(bubble))
+                if (takeBack != null) TakeBackButton(takeBack) else Box(Modifier.size(TAKE_BACK_SLOT))
+            }
+        } else {
+            BasicText(text, style = KuddeType.body.copy(color = c.dimText), modifier = bubble)
+        }
         val shown by remember(p) { derivedStateOf { p.state(now()) } }
         val waits by remember(p) { derivedStateOf { p.showsWait(now()) } }
         when (shown) {
@@ -562,6 +595,21 @@ private fun PendingBubble(p: Pending, now: () -> Long, onTerminal: () -> Unit, o
         if (waits) {
             BasicText(p.waitingText, style = KuddeType.secondary.copy(color = c.dimText, textAlign = TextAlign.End), modifier = Modifier.widthIn(max = BUBBLE_MAX))
             Actions(onTerminal, onDismissWait)
+        }
+    }
+}
+
+/** A small × in a circle; TalkBack reads [TakeBack.label]. */
+@Composable
+private fun TakeBackButton(b: TakeBack) {
+    val c = KuddeTheme.colors
+    Box(
+        Modifier.size(TAKE_BACK_SLOT).clip(CircleShape).clickable(enabled = b.enabled, role = Role.Button, onClick = b.onClick)
+            .semantics { contentDescription = b.label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(28.dp).clip(CircleShape).background(c.raised), contentAlignment = Alignment.Center) {
+            LineIconImage(LineIcon.Close, c.fg, 16.dp)
         }
     }
 }

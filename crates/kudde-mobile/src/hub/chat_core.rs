@@ -507,6 +507,30 @@ impl ChatCore {
         }
     }
 
+    /// The texts the log shown holds queued, oldest first (Claude Code).
+    pub fn queued(&self) -> Vec<String> {
+        self.log
+            .as_ref()
+            .map(|o| o.parser.queued())
+            .unwrap_or_default()
+    }
+
+    /// The person's prompts the log shown holds, oldest first: what an Up
+    /// on an empty box may recall (take-back-queued, check 251).
+    pub fn prompts(&self) -> Vec<String> {
+        let Some(o) = self.log.as_ref() else {
+            return Vec::new();
+        };
+        o.parser
+            .items()
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { text, .. } if !text.is_empty() => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The agent and session shown, for the send target.
     pub fn shown(&self) -> Option<(Agent, String)> {
         self.log.as_ref().map(|o| (o.agent, o.session.clone()))
