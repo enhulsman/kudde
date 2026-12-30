@@ -129,3 +129,31 @@ The added memory, data and listener cost are cumulative. Confidence is high
 about the per-open listener allocation in the current source, and unknown
 about the measured cost on a busy tab. Report the measurements before
 proposing any separate watcher cap.
+
+## Measured
+
+30 December, test phone, Wi-Fi: a tab of six panes, one shown and five watched
+at 200x120. Busy means about 20 lines a second in each watched pane. The
+baseline is the same build with the watches switched off. Two-minute windows,
+but 30 seconds for the final busy one.
+
+| | off | first build | final build |
+|---|---|---|---|
+| Received on opening the tab | 5 kB | 821 kB | 60 kB |
+| Received idle, per minute | 7 kB | 13 kB | 7 kB (before the history change) |
+| Received busy, per minute | 9 kB | 693 kB | 736 kB |
+| Processor time busy, per minute | 0.6 s | 97 s | 10 s |
+| Threads, tab open | 38 | 40 | 41 |
+| Memory (PSS) after the busy window | 174 MB | 256 MB | 214 MB |
+| Slow frames while swiping, busy | 4.9% | 5.2% | 5.4% |
+
+Two changes came out of it. A sibling is drawn at most once a second, after a
+quick first second that starts with its first output: each redraw of a busy
+desk-sized pane had cost about 15 ms of processor time, 100 times a second,
+for a picture only a swipe shows. And a sibling attaches without scrollback,
+which that picture never shows. So the first picture of a swipe can be up to
+a second old; the shown pane's own frame replaced it within half a second.
+
+Every swipe (10 per run) landed on its pane, the watched panes kept their desk
+size throughout, and the threads were released on leaving the tab. No cap on
+the number of watchers is proposed: what is left follows the panes' output.
