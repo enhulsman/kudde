@@ -323,6 +323,7 @@ fun AgentHost(
                     chat, app, ui.header, actions,
                     onChanges = openChanges, onMute = onMute, map = ui.map, onMap = openOverview, hint = app.titleBarHint,
                     paneRename = ui.rename, rename = rename,
+                    active = top == AgentScreen.Chat && home.openKey == key,
                 ) {
                     navigate {
                         app.chatView.choose(chat = false)

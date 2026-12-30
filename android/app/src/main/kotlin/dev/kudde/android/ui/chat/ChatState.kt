@@ -71,6 +71,9 @@ class ChatState {
 
     /** The question card's taps and field, and what TalkBack heard of it. */
     val card = QuestionCard()
+
+    /** The "Switch session" sheet (session-switch). */
+    val sessions = SessionSheet()
     val cardHeard = CardHeard()
     val live = LiveRows()
     val announced = Announced()

@@ -10,6 +10,7 @@ pub mod locate;
 pub mod question;
 pub mod send;
 pub mod sent;
+pub mod sessions;
 pub mod tail;
 
 use serde_json::Value;
@@ -351,7 +352,11 @@ impl Parser {
         self.version.as_deref()
     }
 
-    /// The context gauge from the latest count read; none before one.
+    /// Whether Claude Code holds a queue entry, including ones without text.
+    pub fn has_queued(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
     /// Claude Code: the texts typed while the agent worked that it has not
     /// taken in yet, oldest first (design D10). Empty for Codex.
     pub fn queued(&self) -> Vec<String> {
@@ -362,6 +367,7 @@ impl Parser {
             .collect()
     }
 
+    /// The context gauge from the latest count read; none before one.
     pub fn gauge(&self) -> Option<Gauge> {
         self.gauge
     }

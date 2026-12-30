@@ -520,6 +520,23 @@ impl ChatCore {
             .map(|o| o.generation)
     }
 
+    /// The agent, session and log path shown, for the session list
+    /// (session-switch D1); none before a log exists.
+    pub fn shown_log(&self) -> Option<(Agent, String, String, i64)> {
+        let o = self.log.as_ref()?;
+        let (pid, _) = self.located?;
+        match &self.lookup {
+            Some(Lookup::Found { path, session }) if session == &o.session => {
+                Some((o.agent, session.clone(), path.clone(), pid?))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn has_queued(&self) -> bool {
+        self.log.as_ref().is_some_and(|o| o.parser.has_queued())
+    }
+
     pub fn lookup(&self) -> Option<&Lookup> {
         self.lookup.as_ref()
     }

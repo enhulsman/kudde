@@ -65,9 +65,18 @@ import dev.kudde.android.ui.theme.KuddeType
 
 /**
  * One option of the title bar's menu: shown as [label], spoken as [spoken] when given, else as [label];
- * [checked] non-null makes it a check box.
+ * [checked] non-null makes it a check box. Not [enabled]: dimmed, a tap does nothing, and [note]
+ * under it says when it can be picked.
  */
-class TitleBarMenuItem(val label: String, val icon: LineIcon?, val spoken: String? = null, val onClick: () -> Unit, val checked: Boolean? = null)
+class TitleBarMenuItem(
+    val label: String,
+    val icon: LineIcon?,
+    val spoken: String? = null,
+    val onClick: () -> Unit,
+    val checked: Boolean? = null,
+    val enabled: Boolean = true,
+    val note: String? = null,
+)
 
 /** "Mute alerts", or "Unmute alerts" while [muted] (mute-session); [onMute] gets the state asked for. */
 @Composable
@@ -142,7 +151,7 @@ fun TitleBarMenu(items: List<TitleBarMenuItem>, state: TitleBarMenuState = remem
             ModalPopup(popupPositionProvider = position, onDismissRequest = { open = false }, shadowRoom = ShadowRoom,
                 motionProgress = if (open) motion.value else 1 - motion.value, opening = open) {
                 TitleBarMenuPanel(items, progress = if (open) motion.value else 1f) { item ->
-                    if (open) {
+                    if (open && item.enabled) {
                         // Drop the focusable popup with the choice: its exit would eat a Back at once.
                         present = false
                         open = false
@@ -183,22 +192,26 @@ internal fun TitleBarMenuPanel(items: List<TitleBarMenuItem>, progress: Float = 
                     .widthIn(min = 184.dp)
                     .heightIn(min = 48.dp)
                     .then(
-                        if (checked != null) Modifier.toggleable(checked, role = Role.Checkbox) { onChoose(item) }
-                        else Modifier.clickable(role = Role.Button) { onChoose(item) },
+                        if (checked != null) Modifier.toggleable(checked, enabled = item.enabled, role = Role.Checkbox) { onChoose(item) }
+                        else Modifier.clickable(enabled = item.enabled, role = Role.Button) { if (item.enabled) onChoose(item) },
                     )
                     .semantics(mergeDescendants = true) { item.spoken?.let { contentDescription = it } }
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 16.dp, vertical = if (item.note != null) 8.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item.icon?.let { LineIconImage(it, c.muted, 20.dp) }
-                // A spoken name replaces the shown word: TalkBack reads it alone.
-                BasicText(
-                    item.label,
-                    if (item.spoken != null) Modifier.clearAndSetSemantics {} else Modifier,
-                    style = KuddeType.rowName.copy(color = c.fg),
-                    maxLines = 1,
-                )
+                // Dimmed as the chat's dimmed controls: the label in the hint colour, the icon fainter.
+                item.icon?.let { LineIconImage(it, if (item.enabled) c.muted else c.dim, 20.dp) }
+                Column {
+                    // A spoken name replaces the shown word: TalkBack reads it alone.
+                    BasicText(
+                        item.label,
+                        if (item.spoken != null) Modifier.clearAndSetSemantics {} else Modifier,
+                        style = KuddeType.rowName.copy(color = if (item.enabled) c.fg else c.dimText),
+                        maxLines = 1,
+                    )
+                    item.note?.let { BasicText(it, style = KuddeType.secondary.copy(color = c.dimText), maxLines = 2) }
+                }
                 // A check box item keeps the check's place while off, so the menu keeps its width.
                 if (checked != null) {
                     Spacer(Modifier.weight(1f))

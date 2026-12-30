@@ -52,6 +52,7 @@ import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRow
 import uniffi.kudde_mobile.ChatSent
 import uniffi.kudde_mobile.ChatSentFile
+import uniffi.kudde_mobile.ChatSessions
 import uniffi.kudde_mobile.ChatUpload
 import uniffi.kudde_mobile.HubSnapshot
 import uniffi.kudde_mobile.SentFileProgress
@@ -351,6 +352,32 @@ class FakeAgentChat(private val io: AgentIoTracker) : ChatInterface {
     override fun sendWithImages(text: String, images: List<ChatUpload>): ChatSent = ChatSent.Typed
     override fun answerQuestion(id: String, step: UInt, choice: ChatChoice): ChatAnswer = io.call { ChatAnswer.Done }
     override fun sendAnswers(id: String, answers: List<ChatChoice>, from: UInt): ChatAnswer = io.call { ChatAnswer.Done }
+
+    /** What [sessions] answers, and each session id [switchSession] was asked for. */
+    @Volatile var listing: ChatSessions = ChatSessions.Listed(emptyList())
+    @Volatile var switchAnswer: ChatSent = ChatSent.Typed
+    val listed = AtomicInteger()
+    @Volatile var beforeListReturns: () -> Unit = {}
+    @Volatile var beforeSwitchReturns: () -> Unit = {}
+    val switched = CopyOnWriteArrayList<String>()
+    /** The opening each [switchSession] call carried, in order. */
+    val switchedOpenings = CopyOnWriteArrayList<ULong>()
+    override fun sessions(): ChatSessions = io.call {
+        listed.incrementAndGet()
+        beforeListReturns()
+        listing
+    }
+    /** How often the route withdrew the sheet's offer. */
+    val cancelledSwitches = AtomicInteger()
+    override fun cancelSessionSwitch() {
+        cancelledSwitches.incrementAndGet()
+    }
+    override fun switchSession(id: String, opening: ULong): ChatSent = io.call {
+        switched += id
+        switchedOpenings += opening
+        beforeSwitchReturns()
+        switchAnswer
+    }
     fun answer(row: ChatRow) {
         publish(current.copy(rows = current.rows + row))
     }
