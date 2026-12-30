@@ -77,6 +77,18 @@
     <string name="machines_theme_detail_system">%1$s in dark mode, %2$s in light mode</string>
     <string name="machines_theme_detail_dark">Always dark: %1$s</string>
     <string name="machines_theme_detail_light">Always light: %1$s</string>
+    <!-- Keys row (key-bar-editor): opens the Keys screen; its second line counts the bar's rows and keys,
+         "2 rows, 18 keys", and "1 row, 1 key" for a bar of only the keyboard key (owner, 2026-12-02). -->
+    <string name="machines_keys">Keys</string>
+    <string name="machines_keys_detail">%1$s, %2$s</string>
+    <plurals name="machines_keys_rows">
+        <item quantity="one">%d row</item>
+        <item quantity="other">%d rows</item>
+    </plurals>
+    <plurals name="machines_keys_count">
+        <item quantity="one">%d key</item>
+        <item quantity="other">%d keys</item>
+    </plurals>
     <!-- Stay connected: a row that toggles in place; the second line says whether its notification shows. -->
     <string name="machines_stay_connected">Stay connected</string>
     <string name="machines_stay_connected_off">Keeps the connection open in the background</string>
@@ -255,6 +267,70 @@
     <string name="key_compose">Compose</string>
     <string name="key_keyboard">Keyboard</string>
     <string name="key_shift_tab">Shift Tab</string>
+    <string name="key_home">Home</string>
+    <string name="key_end">End</string>
+    <string name="key_page_up">Page up</string>
+    <string name="key_page_down">Page down</string>
+    <string name="key_delete">Delete</string>
+    <string name="key_function">F %d</string>
+    <string name="key_ctrl_letter">Control %s</string>
+    <string name="key_arrows">Arrows</string>
+    <string name="key_text">%1$s. Types %2$s</string>
+    <string name="key_text_enter">%1$s. Types %2$s, then Enter</string>
+    <!-- The Keys screen (key-bar-editor design D6 and "Texts"). -->
+    <string name="keys_title">Keys</string>
+    <string name="keys_row_header">Row %d</string>
+    <string name="keys_row_places">%d of 9 places</string>
+    <string name="keys_new_row">Drag a key here to start a new row.</string>
+    <string name="keys_move_up">Move up</string>
+    <string name="keys_move_down">Move down</string>
+    <string name="keys_move_to_row">Move to row %d</string>
+    <string name="keys_move_new_row">Move to a new row</string>
+    <string name="keys_remove">Remove</string>
+    <string name="keys_edit">Edit</string>
+    <!-- The menu button's tooltip (design Texts: spoken by Switch Access and as its tooltip); %s is the key's name. -->
+    <string name="keys_menu_button">Move or remove %s</string>
+    <!-- A text key's words line in the bar's list, as the render keys-screen draws it (the spoken row's own words). -->
+    <string name="keys_text_words">Types %s</string>
+    <string name="keys_text_words_enter">Types %s, then Enter</string>
+    <string name="keys_keyboard_stays">The keyboard key stays. It is the only way to open the keyboard.</string>
+    <string name="keys_full">The bar is full. Remove a key first.</string>
+    <string name="keys_add">Add a key</string>
+    <string name="keys_group_keys">Keys</string>
+    <string name="keys_group_function">Function keys</string>
+    <string name="keys_group_text">Your text keys</string>
+    <string name="keys_ctrl_letter">Ctrl + letter</string>
+    <string name="keys_new_text">New text key</string>
+    <string name="keys_text_limit">24 text keys is the most</string>
+    <!-- Words beside a listed key where they differ from its spoken name. -->
+    <string name="keys_word_esc">Escape</string>
+    <string name="keys_word_arrows">Arrows, one key you drag</string>
+    <string name="keys_letter">Letter</string>
+    <string name="keys_add_button">Add</string>
+    <string name="keys_already">Already in the bar</string>
+    <string name="keys_text_title">Text key</string>
+    <string name="keys_label">Label</string>
+    <string name="keys_text_to_type">Text to type</string>
+    <string name="keys_press_enter">Press Enter after</string>
+    <string name="keys_save">Save</string>
+    <string name="keys_delete">Delete</string>
+    <string name="keys_plain_text_note">Kept on this phone as plain text. Not for passwords.</string>
+    <string name="keys_error_label">Give the key a label</string>
+    <string name="keys_error_label_long">Up to 6 characters</string>
+    <string name="keys_error_text">Give the key some text</string>
+    <string name="keys_error_one_line">One line only</string>
+    <string name="keys_delete_title">Delete the key \"%s\"?</string>
+    <string name="keys_delete_body">Its text is not kept.</string>
+    <string name="keys_reset">Reset to the standard keys</string>
+    <string name="keys_reset_title">Reset the keys?</string>
+    <string name="keys_reset_body">The bar goes back to the standard two rows. Your text keys are kept.</string>
+    <string name="keys_reset_button">Reset</string>
+    <string name="keys_chat_switch">Show text keys in the chat</string>
+    <string name="keys_chat_switch_detail">A tap puts the text in the message box. It does not send.</string>
+    <!-- A text key in the chat's row: its label, then the text it puts in the message box. -->
+    <string name="chat_text_key">%1$s. Puts %2$s in the message</string>
+    <string name="keys_row_spoken">%1$s. Row %2$d, key %3$d of %4$d</string>
+    <string name="keys_moved_spoken">Row %1$d, key %2$d of %3$d</string>
     <!-- The compose sheet (render 5). %1$s is the agent's name. -->
     <string name="compose_title">Compose</string>
     <string name="compose_to">to %1$s</string>

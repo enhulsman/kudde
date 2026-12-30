@@ -512,10 +512,29 @@ pub enum RowKeyTap {
     Right,
     Enter,
     CtrlC,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Delete,
+    F {
+        number: u8,
+    },
+    CtrlChar {
+        text: String,
+    },
     /// A symbol key such as `|`; only its first character counts.
     Symbol {
         text: String,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ArrowDirection {
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 /// The sticky modifiers waiting for the next key.
@@ -626,6 +645,16 @@ impl TerminalView {
             RowKeyTap::Right => RowKey::Right,
             RowKeyTap::Enter => RowKey::Enter,
             RowKeyTap::CtrlC => RowKey::CtrlC,
+            RowKeyTap::Home => RowKey::Home,
+            RowKeyTap::End => RowKey::End,
+            RowKeyTap::PageUp => RowKey::PageUp,
+            RowKeyTap::PageDown => RowKey::PageDown,
+            RowKeyTap::Delete => RowKey::Delete,
+            RowKeyTap::F { number } => RowKey::F(number),
+            RowKeyTap::CtrlChar { text } => match text.as_bytes() {
+                [c @ b'a'..=b'z'] => RowKey::CtrlChar(char::from(*c)),
+                _ => return self.armed_now(),
+            },
             RowKeyTap::Symbol { text } => match text.chars().next() {
                 Some(c) => RowKey::Symbol(c),
                 None => return self.armed_now(),
@@ -652,6 +681,82 @@ impl TerminalView {
             }
         }
         self.armed_now()
+    }
+
+    /// A text key activates only against the typing attachment live now.
+    pub fn type_plain(&self, text: String, enter: bool) -> Armed {
+        #[cfg(feature = "vt")]
+        let activated = tokio::time::Instant::now();
+        #[cfg(feature = "vt")]
+        let term = self.term();
+        #[cfg(feature = "vt")]
+        let attachment = term.as_ref().and_then(term::Term::typing_attachment);
+        if text.is_empty()
+            || text.chars().take(201).count() > 200
+            || text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return self.armed_now();
+        }
+        *self.keys() = keys_row::KeysRow::default();
+        #[cfg(feature = "vt")]
+        if let Some((term, attachment)) = term.as_ref().zip(attachment) {
+            term.type_plain(attachment, text, enter, activated);
+        }
+        #[cfg(not(feature = "vt"))]
+        let _ = enter;
+        self.armed_now()
+    }
+
+    /// Starts a gesture against the typing attachment live now.
+    pub fn begin_arrows(&self) -> Option<u64> {
+        #[cfg(feature = "vt")]
+        return self.term().as_mut()?.begin_arrows();
+        #[cfg(not(feature = "vt"))]
+        None
+    }
+
+    /// Sends one step, or offers one repeat tick. Busy repeat ticks are skipped.
+    /// No result means the gesture's attachment is no longer live.
+    pub fn arrow(&self, drag: u64, direction: ArrowDirection, repeat: bool) -> Option<Armed> {
+        #[cfg(feature = "vt")]
+        {
+            use keys_row::Key;
+            let key = match direction {
+                ArrowDirection::Up => Key::Up,
+                ArrowDirection::Down => Key::Down,
+                ArrowDirection::Left => Key::Left,
+                ArrowDirection::Right => Key::Right,
+            };
+            let active = self.term().as_ref()?.arrow(drag, key, repeat, || {
+                std::mem::take(&mut *self.keys()).armed()
+            });
+            active.then(|| self.armed_now())
+        }
+        #[cfg(not(feature = "vt"))]
+        {
+            let _ = (drag, direction, repeat);
+            None
+        }
+    }
+
+    pub fn cancel_arrow_repeat(&self, drag: u64) {
+        #[cfg(feature = "vt")]
+        if let Some(term) = self.term().as_ref() {
+            term.cancel_arrow_repeat(drag);
+        }
+        #[cfg(not(feature = "vt"))]
+        let _ = drag;
+    }
+
+    pub fn end_arrows(&self, drag: u64) {
+        #[cfg(feature = "vt")]
+        if let Some(term) = self.term().as_mut() {
+            term.end_arrows(drag);
+        }
+        #[cfg(not(feature = "vt"))]
+        let _ = drag;
     }
 
     pub fn backspace(&self) -> Armed {

@@ -12,7 +12,7 @@
 use crate::wire;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -33,6 +33,16 @@ const EARLY_LIMIT: usize = 4 << 20;
 const EARLY_ITEM_COST: usize = 64;
 /// How long a closing connection waits for the transport to shut down.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
+/// How often a guarded write rechecks its guard while queued or while the
+/// transport holds it.
+const GUARD_RECHECK: Duration = Duration::from_millis(50);
+/// A guarded write's place: still queued, taken by the writer, or withdrawn
+/// by its caller before the writer reached it.
+const QUEUED: u8 = 0;
+const TAKEN: u8 = 1;
+const WITHDRAWN: u8 = 2;
+
+type Guard = Arc<Mutex<Box<dyn FnMut() -> bool + Send>>>;
 
 pub fn timeout_for(method: &str) -> Duration {
     if method == "terminal.interrupt" {
@@ -117,8 +127,19 @@ struct Routes {
     discard: HashSet<u32>,
 }
 
+enum OutFrame {
+    Regular(Vec<u8>),
+    Guarded {
+        channel: u32,
+        frame: Vec<u8>,
+        current: Guard,
+        state: Arc<AtomicU8>,
+        done: oneshot::Sender<bool>,
+    },
+}
+
 struct Shared {
-    out: mpsc::UnboundedSender<Vec<u8>>,
+    out: mpsc::UnboundedSender<OutFrame>,
     routes: Mutex<Routes>,
     next_id: AtomicU64,
     ended: watch::Sender<Option<Ended>>,
@@ -127,7 +148,9 @@ struct Shared {
 
 impl Shared {
     fn send(&self, channel: u32, kind: u8, payload: &[u8]) {
-        let _ = self.out.send(wire::encode(channel, kind, payload));
+        let _ = self
+            .out
+            .send(OutFrame::Regular(wire::encode(channel, kind, payload)));
     }
 
     /// Ends the connection once: fails waiting calls, tells every stream, and
@@ -380,6 +403,53 @@ impl Stream {
         self.channel
     }
 
+    /// One cancellable terminal write. Success means the transport accepted
+    /// and flushed the frame, without a remote execution receipt.
+    ///
+    /// Review 145: while the write waits in the queue (behind an ordinary
+    /// frame the transport holds, say) the guard is rechecked here, and a
+    /// cancelled write is withdrawn before the writer reaches it.
+    pub(crate) async fn write_guarded(
+        &self,
+        bytes: &[u8],
+        current: impl FnMut() -> bool + Send + 'static,
+    ) -> bool {
+        let (done, mut result) = oneshot::channel();
+        let current: Guard = Arc::new(Mutex::new(Box::new(current)));
+        let state = Arc::new(AtomicU8::new(QUEUED));
+        if self
+            .shared
+            .out
+            .send(OutFrame::Guarded {
+                channel: self.channel,
+                frame: wire::encode(self.channel, wire::DATA, bytes),
+                current: current.clone(),
+                state: state.clone(),
+                done,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        let mut tick = tokio::time::interval(GUARD_RECHECK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                sent = &mut result => return sent.unwrap_or(false),
+                _ = tick.tick(), if state.load(Ordering::Acquire) == QUEUED => {
+                    let active = self.shared.routes.lock().unwrap().streams.contains_key(&self.channel);
+                    if (!active || !(current.lock().unwrap())())
+                        && state
+                            .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
     pub async fn recv(&mut self) -> StreamItem {
         match self.rx.recv().await {
             Some(StreamItem::Data(d)) => {
@@ -432,15 +502,100 @@ async fn read_frames<R: AsyncRead + Unpin>(mut reader: R, shared: Arc<Shared>) {
 /// transport) alive; frames still queued then are dropped.
 async fn write_frames<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut frames: mpsc::UnboundedReceiver<Vec<u8>>,
+    mut frames: mpsc::UnboundedReceiver<OutFrame>,
     shared: std::sync::Weak<Shared>,
     mut ended: watch::Receiver<Option<Ended>>,
 ) {
     let writing = async {
         while let Some(frame) = frames.recv().await {
             let written = async {
-                writer.write_all(&frame).await?;
-                writer.flush().await
+                match frame {
+                    OutFrame::Regular(frame) => {
+                        writer.write_all(&frame).await?;
+                        writer.flush().await
+                    }
+                    OutFrame::Guarded {
+                        channel,
+                        frame,
+                        current,
+                        state,
+                        done,
+                    } => {
+                        if state
+                            .compare_exchange(QUEUED, TAKEN, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                        {
+                            // Withdrawn by its caller while queued.
+                            return Ok(());
+                        }
+                        // Recheck on each poll until the whole frame is written.
+                        // Skip a frame the transport was never offered.
+                        //
+                        // Review 139: russh's ChannelTx copies the frame and
+                        // parks it before its session queue has room, answers
+                        // Pending, and sends the parked frame on its next
+                        // poll_write whatever that is given. So once the
+                        // transport answered Pending the frame may be
+                        // committed, and once it took any bytes the frame is
+                        // started (review 145: a one-byte send window): a
+                        // cancellation from then on ends the connection rather
+                        // than reuse a writer that holds the cancelled bytes or
+                        // leave a frame half written. While the transport holds
+                        // the write, a tick rechecks the guard, so an expiry or
+                        // a closed view is seen without the transport waking;
+                        // the tick exists only while a guarded write waits.
+                        let cancelled = || {
+                            done.is_closed()
+                                || !shared.upgrade().is_some_and(|shared| {
+                                    shared.routes.lock().unwrap().streams.contains_key(&channel)
+                                })
+                                || !(current.lock().unwrap())()
+                        };
+                        let mut offered = false;
+                        let mut written = 0;
+                        let mut tick = tokio::time::interval(GUARD_RECHECK);
+                        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        let sent = std::future::poll_fn(|cx| {
+                            use std::task::Poll;
+                            loop {
+                                if written == frame.len() {
+                                    // Handed over whole: in flight from here
+                                    // (spec: bytes handed to the transport may
+                                    // arrive later), so the flush below is not
+                                    // guarded. russh's flush is always ready.
+                                    return Poll::Ready(Ok(true));
+                                }
+                                if cancelled() {
+                                    return Poll::Ready(if offered || written > 0 {
+                                        Err(std::io::Error::other(
+                                            "a cancelled terminal write was already offered to the transport",
+                                        ))
+                                    } else {
+                                        Ok(false)
+                                    });
+                                }
+                                match std::pin::Pin::new(&mut writer).poll_write(cx, &frame[written..]) {
+                                    Poll::Pending => {
+                                        offered = true;
+                                        while tick.poll_tick(cx).is_ready() {}
+                                        return Poll::Pending;
+                                    }
+                                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                                    Poll::Ready(Ok(0)) => {
+                                        return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
+                                    }
+                                    Poll::Ready(Ok(n)) => written += n,
+                                }
+                            }
+                        })
+                        .await?;
+                        if sent {
+                            writer.flush().await?;
+                        }
+                        let _ = done.send(sent);
+                        Ok(())
+                    }
+                }
             }
             .await;
             if let Err(e) = written {

@@ -206,11 +206,15 @@ fn open_with(rig: &Rig, lead: bool) -> Open {
 }
 
 fn open_themed(rig: &Rig, lead: bool, theme: Option<(u32, u32, Vec<u32>)>) -> Open {
+    open_at(rig, "t3", lead, theme)
+}
+
+fn open_at(rig: &Rig, address: &str, lead: bool, theme: Option<(u32, u32, Vec<u32>)>) -> Open {
     let (tx, rx) = mpsc::unbounded_channel();
     let cmds = term::spawn(
         &rig.hub,
         WS,
-        "t3",
+        address,
         PHONE,
         lead,
         Arc::new(Sink(tx)),
@@ -975,4 +979,549 @@ async fn theme_change_redraws_locally_at_the_same_offset_without_link_traffic() 
     assert_eq!(req["method"], "test.marker", "theme wrote to the link");
     core.reply_to(&req, json!({})).await;
     marker.await.unwrap().unwrap();
+}
+
+/// Holds the transport after the core receives a terminal DATA frame.
+struct GatedWriter {
+    inner: WriteHalf<DuplexStream>,
+    reject_data: Arc<std::sync::atomic::AtomicBool>,
+    arrivals: mpsc::UnboundedSender<oneshot::Sender<std::io::Result<()>>>,
+    release: Option<oneshot::Receiver<std::io::Result<()>>>,
+}
+
+impl tokio::io::AsyncWrite for GatedWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let data = bytes[4] == wire::DATA && bytes[..4] != [0; 4];
+        if data && self.reject_data.load(std::sync::atomic::Ordering::Acquire) {
+            return std::task::Poll::Ready(Err(std::io::Error::other("write failed")));
+        }
+        let written = std::task::ready!(Pin::new(&mut self.inner).poll_write(cx, bytes))?;
+        assert_eq!(written, bytes.len(), "fixture writes whole small frames");
+        if data {
+            let (tx, rx) = oneshot::channel();
+            if self.arrivals.send(tx).is_ok() {
+                self.release = Some(rx);
+            }
+        }
+        std::task::Poll::Ready(Ok(written))
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if let Some(release) = &mut self.release {
+            let result = std::task::ready!(Pin::new(release).poll(cx));
+            self.release = None;
+            if let Ok(result) = result {
+                result?;
+            }
+        }
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+type Confirmations = mpsc::UnboundedReceiver<oneshot::Sender<std::io::Result<()>>>;
+
+fn gated_connection(rig: &Rig, epoch: u64) -> (Core, Confirmations) {
+    gated_connection_with_rejection(rig, epoch, Arc::default())
+}
+
+fn gated_connection_with_rejection(
+    rig: &Rig,
+    epoch: u64,
+    reject_data: Arc<std::sync::atomic::AtomicBool>,
+) -> (Core, Confirmations) {
+    let (app, core) = tokio::io::duplex(8192);
+    let (app_r, app_w) = tokio::io::split(app);
+    let (r, w) = tokio::io::split(core);
+    let (arrivals, confirmations) = mpsc::unbounded_channel();
+    let client = herdr_proto::rpc::Client::start(
+        app_r,
+        GatedWriter {
+            inner: app_w,
+            reject_data,
+            arrivals,
+            release: None,
+        },
+    );
+    rig.hub.publish_conn(
+        WS,
+        Conn {
+            epoch,
+            client,
+            sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+        },
+    );
+    (
+        Core {
+            host: WS.into(),
+            r,
+            w,
+            exit: None,
+            serve_start: false,
+        },
+        confirmations,
+    )
+}
+
+/// russh's `ChannelTx` with its session queue full (review 139): a frame is
+/// parked before there is room and goes out on the next poll whatever that
+/// poll is given. `full` holds every write; `full_at_enter` lets frames
+/// through until one carrying an Enter, which fills the queue; `room` wakes
+/// the writer.
+#[derive(Default)]
+struct QueueState {
+    full: bool,
+    full_at_enter: bool,
+    waker: Option<std::task::Waker>,
+}
+
+#[derive(Clone, Default)]
+struct SendQueue(Arc<Mutex<QueueState>>);
+
+impl SendQueue {
+    fn full_at_enter(&self) {
+        self.0.lock().unwrap().full_at_enter = true;
+    }
+    fn room(&self) {
+        let waker = {
+            let mut q = self.0.lock().unwrap();
+            q.full = false;
+            q.full_at_enter = false;
+            q.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+}
+
+struct ParkingWriter {
+    inner: WriteHalf<DuplexStream>,
+    queue: SendQueue,
+    parked: Option<Vec<u8>>,
+}
+
+impl tokio::io::AsyncWrite for ParkingWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let this = &mut *self;
+        let parked = this.parked.get_or_insert_with(|| bytes.to_vec()).clone();
+        {
+            let mut q = this.queue.0.lock().unwrap();
+            let enter = parked.len() == wire::HEADER + 1
+                && parked[4] == wire::DATA
+                && parked.ends_with(b"\r");
+            if q.full_at_enter && enter {
+                q.full = true;
+            }
+            if q.full {
+                q.waker = Some(cx.waker().clone());
+                return std::task::Poll::Pending;
+            }
+        }
+        let n = std::task::ready!(Pin::new(&mut this.inner).poll_write(cx, &parked))?;
+        assert_eq!(n, parked.len(), "fixture writes whole small frames");
+        this.parked = None;
+        std::task::Poll::Ready(Ok(n))
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+fn parking_connection(rig: &Rig, epoch: u64) -> (Core, SendQueue) {
+    let (app, core) = tokio::io::duplex(1 << 20);
+    let (app_r, app_w) = tokio::io::split(app);
+    let (r, w) = tokio::io::split(core);
+    let queue = SendQueue::default();
+    let client = herdr_proto::rpc::Client::start(
+        app_r,
+        ParkingWriter {
+            inner: app_w,
+            queue: queue.clone(),
+            parked: None,
+        },
+    );
+    rig.hub.publish_conn(
+        WS,
+        Conn {
+            epoch,
+            client,
+            sizes: tokio::sync::watch::channel(Arc::new(HashMap::new())).1,
+        },
+    );
+    (
+        Core {
+            host: WS.into(),
+            r,
+            w,
+            exit: None,
+            serve_start: false,
+        },
+        queue,
+    )
+}
+
+/// `step` finishes within 30 s of test time, or the test says which step hung.
+async fn within<T>(step: &str, fut: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(30), fut)
+        .await
+        .unwrap_or_else(|_| panic!("{step}: still waiting after 30 s"))
+}
+
+/// The terminal task got past a write: it left Typing (the link ended) or
+/// finished (its view closed). False when it stayed silent for 5 s.
+async fn released(screen: &mut Screen) -> bool {
+    loop {
+        if screen.states[screen.consumed..]
+            .iter()
+            .any(|s| s.phase != TermPhase::Typing)
+        {
+            return true;
+        }
+        match tokio::time::timeout(Duration::from_secs(5), screen.seen.recv()).await {
+            Ok(Some(Seen::Frame(f))) => screen.apply(&f),
+            Ok(Some(Seen::State(s))) => screen.states.push(s),
+            Ok(Some(Seen::Interrupted(r))) => screen.reports.push(r),
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Every frame the phone sends until it closes the link or goes quiet.
+async fn frames_until_quiet(core: &mut Core) -> (Vec<wire::Frame>, bool) {
+    let mut seen = vec![];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), wire::read_frame(&mut core.r)).await {
+            Ok(Ok(Some(f))) => seen.push(f),
+            Ok(_) => return (seen, true),
+            Err(_) => return (seen, false),
+        }
+    }
+}
+
+async fn typing_plain(rig: &Rig, core: &mut Core, channel: u32) -> (crate::TerminalView, Screen) {
+    let Open { cmds, mut screen } = open_with(rig, true);
+    core.attach(channel, PHONE).await;
+    screen.until_state(|s| s.phase == TermPhase::Typing).await;
+    (
+        crate::TerminalView {
+            term: Mutex::new(Some(cmds)),
+            keys: Mutex::default(),
+        },
+        screen,
+    )
+}
+
+async fn plain_bytes(
+    core: &mut Core,
+    confirmations: &mut mpsc::UnboundedReceiver<oneshot::Sender<std::io::Result<()>>>,
+    channel: u32,
+    expected: &str,
+) {
+    for ch in expected.chars() {
+        assert_eq!(core.typed(channel).await, ch.to_string().as_bytes());
+        confirmations.recv().await.unwrap().send(Ok(())).unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn plain_keys_deliver_once_in_order_and_clear_modifiers() {
+    let rig = rig("plain-keys");
+    let (mut core, mut confirmations) = gated_connection(&rig, 1);
+    let (view, _screen) = typing_plain(&rig, &mut core, 5).await;
+    view.tap(crate::RowKeyTap::Ctrl);
+    view.tap(crate::RowKeyTap::Alt);
+    assert_eq!(
+        view.type_plain("/clear".into(), true),
+        crate::Armed::default()
+    );
+    view.type_plain("git status".into(), false);
+    view.type_plain("🦀".repeat(200), false);
+    plain_bytes(&mut core, &mut confirmations, 5, "/clear\rgit status").await;
+    plain_bytes(&mut core, &mut confirmations, 5, &"🦀".repeat(200)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn plain_keys_reject_empty_overlong_and_every_forbidden_code_point() {
+    let rig = rig("plain-validation");
+    let (mut core, mut confirmations) = gated_connection(&rig, 1);
+    let (view, _screen) = typing_plain(&rig, &mut core, 5).await;
+    for text in ["", "R", "rr", "9", "é"] {
+        view.tap(crate::RowKeyTap::CtrlChar { text: text.into() });
+    }
+    view.type_plain(String::new(), true);
+    view.type_plain("🦀".repeat(201), true);
+    for point in (0..=0x1f).chain(0x7f..=0x9f).chain([0x2028, 0x2029]) {
+        view.type_plain(format!("a{}b", char::from_u32(point).unwrap()), true);
+    }
+    view.type_plain("ok".into(), false);
+    plain_bytes(&mut core, &mut confirmations, 5, "ok").await;
+    assert!(confirmations.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn plain_keys_expire_after_prefix_and_before_dequeue() {
+    let rig = rig("plain-expiry");
+    let (mut core, mut confirmations) = gated_connection(&rig, 1);
+    let (view, _screen) = typing_plain(&rig, &mut core, 5).await;
+    view.type_plain("prefix".into(), true);
+    assert_eq!(core.typed(5).await, b"p");
+    let release = confirmations.recv().await.unwrap();
+    view.type_plain("queued".into(), true);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let _ = release.send(Ok(()));
+    view.type_plain("fresh".into(), false);
+    plain_bytes(&mut core, &mut confirmations, 5, "fresh").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn plain_keys_drop_final_enter_on_close_or_switch() {
+    let rig = rig("plain-switch");
+    let (mut core, mut confirmations) = gated_connection(&rig, 1);
+    let (old, _screen) = typing_plain(&rig, &mut core, 5).await;
+    old.type_plain("x".into(), true);
+    assert_eq!(core.typed(5).await, b"x");
+    let release = confirmations.recv().await.unwrap();
+    old.type_plain("queued".into(), true);
+    old.close();
+    release.send(Ok(())).unwrap();
+    let frame = core.frame().await;
+    assert_eq!((frame.channel, frame.kind), (5, wire::CLOSE));
+
+    let Open { cmds, mut screen } = open_at(&rig, "t4", true, None);
+    assert_eq!(core.attach(6, PHONE).await["terminal"], "t4");
+    screen.until_state(|s| s.phase == TermPhase::Typing).await;
+    let new = crate::TerminalView {
+        term: Mutex::new(Some(cmds)),
+        keys: Mutex::default(),
+    };
+    old.type_plain("closed".into(), true);
+    new.type_plain("fresh".into(), false);
+    plain_bytes(&mut core, &mut confirmations, 6, "fresh").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn plain_keys_drop_pending_work_after_disconnect_or_failed_and_uncertain_writes() {
+    for case in ["loss", "failed", "uncertain"] {
+        let rig = rig(&format!("plain-{case}"));
+        let reject = Arc::<std::sync::atomic::AtomicBool>::default();
+        let (mut core, mut confirmations) =
+            gated_connection_with_rejection(&rig, 1, reject.clone());
+        let (view, mut screen) = typing_plain(&rig, &mut core, 5).await;
+        view.type_plain("xy".into(), true);
+        assert_eq!(core.typed(5).await, b"x");
+        let release = confirmations.recv().await.unwrap();
+        view.type_plain("queued".into(), true);
+        match case {
+            "uncertain" => release
+                .send(Err(std::io::Error::other("flush failed")))
+                .unwrap(),
+            "failed" => {
+                reject.store(true, std::sync::atomic::Ordering::Release);
+                release.send(Ok(())).unwrap();
+            }
+            _ => {
+                rig.hub
+                    .connection(WS)
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .client
+                    .close();
+                let _ = release.send(Ok(()));
+            }
+        }
+        assert!(wire::read_frame(&mut core.r).await.unwrap().is_none());
+        let (mut replacement, mut confirmations) = gated_connection(&rig, 2);
+        replacement.attach(6, PHONE).await;
+        screen.until_state(|s| s.phase == TermPhase::Typing).await;
+        view.type_plain("fresh".into(), false);
+        plain_bytes(&mut replacement, &mut confirmations, 6, "fresh").await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn plain_keys_drop_while_offline_or_between_attaches() {
+    let rig = rig("plain-takeover");
+    let Open { cmds, mut screen } = open(&rig);
+    let view = crate::TerminalView {
+        term: Mutex::new(Some(cmds)),
+        keys: Mutex::default(),
+    };
+    view.type_plain("offline".into(), true);
+    let (mut core, mut confirmations) = gated_connection(&rig, 1);
+    core.attach(5, (80, 24)).await;
+    screen.until_state(|s| s.phase == TermPhase::Watching).await;
+    view.type_plain("watching".into(), true);
+    view.term().as_ref().unwrap().send(Cmd::Lead).unwrap();
+    let close = core.frame().await;
+    assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
+    view.type_plain("during".into(), true);
+    core.attach(6, PHONE).await;
+    screen.until_state(|s| s.phase == TermPhase::Typing).await;
+    view.type_plain("prefix".into(), true);
+    assert_eq!(core.typed(6).await, b"p");
+    let release = confirmations.recv().await.unwrap();
+    view.type_plain("old attach".into(), true);
+    view.term().as_ref().unwrap().send(Cmd::Watch).unwrap();
+    let _ = release.send(Ok(()));
+    let close = core.frame().await;
+    assert_eq!((close.channel, close.kind), (6, wire::CLOSE));
+    core.attach(7, (80, 24)).await;
+    screen.until_state(|s| s.phase == TermPhase::Watching).await;
+    view.term().as_ref().unwrap().send(Cmd::Lead).unwrap();
+    let close = core.frame().await;
+    assert_eq!((close.channel, close.kind), (7, wire::CLOSE));
+    core.attach(8, PHONE).await;
+    screen.until_state(|s| s.phase == TermPhase::Typing).await;
+    view.type_plain("fresh".into(), false);
+    plain_bytes(&mut core, &mut confirmations, 8, "fresh").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn arrows_repeat_is_bounded_and_cancelled_before_handoff() {
+    for modifier in [crate::RowKeyTap::Ctrl, crate::RowKeyTap::Alt] {
+        let rig = rig("bounded-arrows");
+        let (mut core, mut confirmations) = gated_connection(&rig, 1);
+        let (view, _screen) = typing_plain(&rig, &mut core, 5).await;
+        let drag = view.begin_arrows().unwrap();
+        let wanted = if modifier == crate::RowKeyTap::Ctrl {
+            b"\x1b[1;5B"
+        } else {
+            b"\x1b[1;3B"
+        };
+        view.tap(modifier);
+        assert_eq!(
+            view.arrow(drag, crate::ArrowDirection::Down, false),
+            Some(crate::Armed::default())
+        );
+        assert_eq!(core.typed(5).await, wanted);
+        let step = confirmations.recv().await.unwrap();
+
+        for _ in 0..10 {
+            assert!(
+                view.arrow(drag, crate::ArrowDirection::Down, true)
+                    .is_some()
+            );
+        }
+        step.send(Ok(())).unwrap();
+        assert_eq!(core.typed(5).await, b"\x1b[B");
+        let first = confirmations.recv().await.unwrap();
+        for _ in 0..10 {
+            view.arrow(drag, crate::ArrowDirection::Down, true);
+        }
+        view.type_plain("marker".into(), false);
+        first.send(Ok(())).unwrap();
+        plain_bytes(&mut core, &mut confirmations, 5, "marker").await;
+
+        view.arrow(drag, crate::ArrowDirection::Down, false);
+        assert_eq!(core.typed(5).await, b"\x1b[B");
+        let step = confirmations.recv().await.unwrap();
+        view.arrow(drag, crate::ArrowDirection::Down, true);
+        view.cancel_arrow_repeat(drag);
+        view.arrow(drag, crate::ArrowDirection::Up, true); // the old slot is still held
+        view.end_arrows(drag);
+        assert!(
+            view.arrow(drag, crate::ArrowDirection::Down, true)
+                .is_none()
+        );
+        view.type_plain("ok".into(), false);
+        step.send(Ok(())).unwrap();
+        plain_bytes(&mut core, &mut confirmations, 5, "ok").await;
+    }
+}
+
+// Review 139 (high and medium): a key parked by a full transport and then
+// cancelled (its tap expired, the view closed) must never reach the core, and
+// the terminal must not stay waiting on the write while output keeps coming.
+// Review 145: the parked key is the final Enter after a delivered character,
+// and after expiry the phone reconnects and types without the stale Enter.
+// The fixture's sizes channel is closed from the start: the reconnected
+// terminal must still go idle (it spun on the closed channel, so test time
+// stood still and the final drain never ended).
+#[tokio::test(start_paused = true)]
+async fn a_parked_key_cancelled_by_expiry_or_close_never_goes_out_and_frees_the_terminal() {
+    for case in ["expiry", "close"] {
+        let rig = rig(&format!("parked-{case}"));
+        let (mut core, queue) = parking_connection(&rig, 1);
+        let (view, mut screen) = typing_plain(&rig, &mut core, 5).await;
+        queue.full_at_enter();
+        view.type_plain("x".into(), true);
+        assert_eq!(
+            within("x", core.typed(5)).await,
+            b"x",
+            "{case}: the character goes out"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        core.send(5, wire::DATA, b"output keeps coming").await;
+        match case {
+            "expiry" => tokio::time::advance(Duration::from_secs(2)).await,
+            _ => view.close(),
+        }
+        assert!(
+            within("released", released(&mut screen)).await,
+            "{case}: the terminal still waits on the parked Enter; saw {:?}",
+            screen.states
+        );
+        queue.room();
+        let (frames, closed) = within("drain", frames_until_quiet(&mut core)).await;
+        assert!(
+            !frames
+                .iter()
+                .any(|f| f.channel == 5 && f.kind == wire::DATA),
+            "{case}: the cancelled Enter reached the core: {frames:?}"
+        );
+        assert!(
+            closed,
+            "{case}: an offered key that was cancelled ends the link"
+        );
+        if case == "expiry" {
+            let (mut replacement, _queue) = parking_connection(&rig, 2);
+            within("reattach", replacement.attach(6, PHONE)).await;
+            within(
+                "typing again",
+                screen.until_state(|s| s.phase == TermPhase::Typing),
+            )
+            .await;
+            view.type_plain("ok".into(), false);
+            assert_eq!(within("o", replacement.typed(6)).await, b"o");
+            assert_eq!(within("k", replacement.typed(6)).await, b"k");
+            let (frames, _) = within("drain again", frames_until_quiet(&mut replacement)).await;
+            assert!(
+                !frames
+                    .iter()
+                    .any(|f| f.kind == wire::DATA && f.payload.contains(&b'\r')),
+                "the stale Enter turned up after the reconnect: {frames:?}"
+            );
+        }
+    }
 }

@@ -37,6 +37,7 @@ import dev.kudde.android.ui.setup.WelcomeRoute
 import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.followAppMode
 import dev.kudde.android.ui.themepicker.ThemeRoute
+import dev.kudde.android.ui.keys.KeysRoute
 import org.unifiedpush.android.connector.UnifiedPush
 
 class MainActivity : ComponentActivity() {
@@ -106,6 +107,7 @@ private fun Root(app: KuddeApp) {
             Screen.Agents -> AgentsRoute(app, flows, home)
             Screen.Machines -> MachinesRoute(app, flows, onBack = { flows.back() })
             Screen.Theme -> ThemeRoute(app.theme, onBack = { flows.back() })
+            Screen.Keys -> KeysRoute(app.keyBar, app.chatKeys, onBack = { flows.back() })
             Screen.Welcome -> WelcomeRoute(flows)
             Screen.LockNotice -> LockNoticeRoute(flows)
             Screen.Setup -> SetupRoute(app, flows)

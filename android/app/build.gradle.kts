@@ -151,6 +151,11 @@ dependencies {
     }
     // Alerts (M3): UnifiedPush registration and web-push decryption.
     implementation(libs.unifiedpush.connector)
+    // The Keys screen's list with drag handles (key-bar-editor, design D6). Its own aar
+    // only: its Android classes use AndroidX Compose, which the BOM above already brings.
+    // Taken transitively it would add atomicfu, kotlin-stdlib-jdk7/jdk8 1.9.0 and lift
+    // androidx.savedstate through Compose Multiplatform's redirect modules.
+    implementation(libs.reorderable) { isTransitive = false }
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)

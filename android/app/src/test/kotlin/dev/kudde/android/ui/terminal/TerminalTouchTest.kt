@@ -2,7 +2,9 @@ package dev.kudde.android.ui.terminal
 
 import dev.kudde.android.ui.agent.AgentHost
 import dev.kudde.android.ui.agent.AgentRouteRig
+import dev.kudde.android.testing.BoundedFrames
 import dev.kudde.android.testing.click
+import dev.kudde.android.testing.composeRoots
 import androidx.compose.ui.text.AnnotatedString
 import dev.kudde.android.testing.nodeSaying
 import dev.kudde.android.testing.semanticsNodes
@@ -14,6 +16,7 @@ import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import dev.kudde.android.testing.KuddeTestRunner
+import dev.kudde.android.ui.keys.KeyBar
 import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.agents.connected
 import dev.kudde.android.ui.agents.row
@@ -80,7 +83,10 @@ class TerminalTouchTest {
     private val tabs = mutableListOf<String>()
     private lateinit var actions: TerminalActions
 
-    private fun open(phase: TermPhase, cols: Int, rows: Int, typing: Boolean): Triple<FakeTerminalView, TerminalScreenState, TerminalSession> {
+    private fun open(
+        phase: TermPhase, cols: Int, rows: Int, typing: Boolean,
+        keyBar: KeyBar = KeyBar.standard, onGrid: (GridSize) -> Unit = {},
+    ): Triple<FakeTerminalView, TerminalScreenState, TerminalSession> {
         val view = FakeTerminalView()
         val session = TerminalSession(key) { it.run() }
         session.attach(view)
@@ -96,11 +102,12 @@ class TerminalTouchTest {
             onOpen = { opened += it },
             onSwipe = { swipes += if (it) "up" else "down"; true },
             onTab = { tabs += if (it) "next" else "previous"; true },
-            onPhoneGrid = {},
+            onPhoneGrid = onGrid,
         )
         activity.setContent {
             KuddeTheme(dark = true) {
-                TerminalScreen(terminalUi(hub, key, activity.resources), session, screen, actions, keyboard, composeFocus = false)
+                TerminalScreen(terminalUi(hub, key, activity.resources), session, screen, actions, keyboard,
+                    composeFocus = false, keyBar = keyBar)
             }
         }
         idle()
@@ -249,6 +256,81 @@ class TerminalTouchTest {
             tap(x, y)
             assertEquals("key at $at", listOf(call), view.calls)
         }
+    }
+
+    @Test
+    fun savedBarAppearsInTwoTerminalsAndKeysShareTheRow() {
+        val rig = AgentRouteRig().also { it.install(); hostRig = it }
+        rig.home.onSnapshot(rig.snapshot)
+        rig.app.chatView.choose(false)
+        val setting = rig.app.keyBar
+        val before = setting.bar.value
+        val bar = KeyBar.repair(listOf(listOf("esc", "keyboard", "home", "end", "tab")), emptyList())
+        setting.save(bar)
+        try {
+            activity.setContent {
+                KuddeTheme(dark = true) {
+                    rig.home.openKey?.let { AgentHost(rig.app, rig.home, it, rig.ports) }
+                }
+            }
+            val names = listOf("Escape. Hold to interrupt", "Keyboard", "Home", "End", "Tab")
+            for (id in listOf("t1", "t2")) {
+                val terminal = AgentKey("workstation", id)
+                rig.home.open(terminal)
+                rig.await("the saved bar on $id") {
+                    composeRoots(activity.window.decorView).forEach { it.measureAndLayoutForTest() }
+                    rig.ports.opens.lastOrNull()?.key == terminal &&
+                        names.all { (nodeSaying(it)?.boundsInRoot?.width ?: 0f) > 0f }
+                }
+                val bounds = names.map { nodeSaying(it)!!.boundsInRoot }
+                val density = activity.resources.displayMetrics.density
+                val expected = (activity.window.decorView.width - 28 * density) / 5
+                for (key in bounds) assertEquals(expected, key.width, 1f)
+            }
+        } finally {
+            setting.save(before)
+        }
+    }
+
+    @Test
+    fun visibleRowsReserveTheRightReportedGridWithKeyboardHidden() {
+        val grids = mutableListOf<GridSize>()
+        val areas = mutableListOf<androidx.compose.ui.geometry.Rect>()
+        val bar = KeyBar.repair(listOf(listOf("keyboard", "esc"), listOf("tab"), listOf("home")), emptyList())
+        for (count in 1..3) {
+            val model = KeyBar.repair(bar.rows.take(count), emptyList())
+            var grid: GridSize? = null
+            open(TermPhase.Typing, 53, 40, typing = true, keyBar = model, onGrid = { grid = it })
+            BoundedFrames.step(4)
+            composeRoots(activity.window.decorView).forEach { it.measureAndLayoutForTest() }
+            idle()
+            grids += requireNotNull(grid)
+            areas += requireNotNull(nodeSaying("Terminal")).boundsInRoot
+            assertEquals(count >= 2, nodeSaying("Tab") != null)
+            assertEquals(count >= 3, nodeSaying("Home") != null)
+        }
+        assertTrue(keyboard.asked.isEmpty())
+        val d = activity.resources.displayMetrics.density
+        for ((index, grid) in grids.withIndex()) {
+            val height = areas[0].height - index * 48 * d
+            assertEquals(height, areas[index].height, 1f)
+            assertEquals(phoneGrid(areas[0].width, height,
+                KuddeLayout.terminalPaddingX.value * d, KuddeLayout.terminalPaddingTop.value * d,
+                KuddeType.terminalPhone.fontSize.value * d), grid)
+        }
+    }
+
+    @Test
+    fun bottomRowEscapeInterruptsAndTextTapKeepsTheWholeActivation() {
+        val record = KeyBar.standard.saveText(null, "clear", "/clear", true)!!.texts
+        val bar = KeyBar.repair(listOf(listOf("keyboard", "text:1"), listOf("esc")), record)
+        val (view, _, session) = open(TermPhase.Typing, 53, 40, typing = true, keyBar = bar)
+        val escape = nodeSaying("Escape. Hold to interrupt")!!
+        assertTrue(escape.config[SemanticsActions.OnLongClick].action!!.invoke())
+        session.listener.onInterrupt("Stopped")
+        assertEquals("Stopped", session.report)
+        assertTrue(nodeSaying("clear. Types /clear, then Enter")!!.click())
+        assertEquals(listOf("interrupt", "plain /clear true"), view.calls)
     }
 
     @Test

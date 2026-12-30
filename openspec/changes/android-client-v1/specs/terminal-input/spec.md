@@ -43,9 +43,7 @@ terminal keys.
 - **THEN** the shell runs `ls`
 
 ### Requirement: A keys row for keys the phone keyboard lacks
-While the phone types, the app SHALL show two keys rows, both always: esc, tab,
-shift+tab, ctrl and alt (sticky), arrows, enter, ctrl+c, symbols such as `|`,
-`~`, `/`, `-`, a keyboard key and the compose key. Every key SHALL go through the
+While the phone types, the app SHALL show the key bar the person arranged (`key-bar` spec), every row always; a fresh install shows two rows: esc, tab, shift+tab, ctrl and alt (sticky), arrows, enter, ctrl+c, symbols such as `|`, `~`, `/`, `-`, a keyboard key and the compose key. Every key SHALL go through the
 same encoder as typing. A tap on the terminal SHALL NOT open the phone keyboard;
 the keyboard key shows and hides it, and the watching chip opens it to type.
 

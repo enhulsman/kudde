@@ -108,6 +108,16 @@ class ChatState {
         detail = null
     }
 
+    /**
+     * A text key in the chat's row: its text goes at the end of the draft,
+     * after one space unless the draft is empty or ends in a space or a line
+     * break. Nothing is sent and no Enter is added; the refusal, pending
+     * messages and the keyboard stay as they are.
+     */
+    fun addText(text: String) {
+        draft = withText(draft, text)
+    }
+
     fun closeSheet() {
         sheet = null
         detail = null
@@ -180,6 +190,10 @@ class ChatState {
         pending = pending.filterNot { it.id == id }
     }
 }
+
+/** [draft] with [text] at its end, one space between them where the draft does not end in whitespace. */
+fun withText(draft: String, text: String): String =
+    if (draft.isEmpty() || draft.last().isWhitespace()) draft + text else "$draft $text"
 
 /**
  * Each terminal's [ChatState] for the app's run (design D12), never written

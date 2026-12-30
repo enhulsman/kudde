@@ -89,6 +89,13 @@ impl Terminal {
             Key::Down => (ffi::KEY_ARROW_DOWN, &[], 0, 0),
             Key::Left => (ffi::KEY_ARROW_LEFT, &[], 0, 0),
             Key::Right => (ffi::KEY_ARROW_RIGHT, &[], 0, 0),
+            Key::Home => (ffi::KEY_HOME, &[], 0, 0),
+            Key::End => (ffi::KEY_END, &[], 0, 0),
+            Key::PageUp => (ffi::KEY_PAGE_UP, &[], 0, 0),
+            Key::PageDown => (ffi::KEY_PAGE_DOWN, &[], 0, 0),
+            Key::Delete => (ffi::KEY_DELETE, &[], 0, 0),
+            Key::F(n @ 1..=12) => (ffi::KEY_F1 + i32::from(n - 1), &[], 0, 0),
+            Key::F(_) => return Vec::new(),
             Key::Char(c) => {
                 let utf8 = c.encode_utf8(&mut text).as_bytes();
                 match us_key(c) {
@@ -232,6 +239,75 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    #[test]
+    fn extended_keys_encode_in_the_active_mode() {
+        use RowKey::*;
+        let mut t = Terminal::new(80, 24).unwrap();
+        let cases: &[(RowKey, &[u8])] = &[
+            (Home, b"\x1b[H"),
+            (End, b"\x1b[F"),
+            (PageUp, b"\x1b[5~"),
+            (PageDown, b"\x1b[6~"),
+            (Delete, b"\x1b[3~"),
+            (F(1), b"\x1bOP"),
+            (F(2), b"\x1bOQ"),
+            (F(3), b"\x1bOR"),
+            (F(4), b"\x1bOS"),
+            (F(5), b"\x1b[15~"),
+            (F(6), b"\x1b[17~"),
+            (F(7), b"\x1b[18~"),
+            (F(8), b"\x1b[19~"),
+            (F(9), b"\x1b[20~"),
+            (F(10), b"\x1b[21~"),
+            (F(11), b"\x1b[23~"),
+            (F(12), b"\x1b[24~"),
+        ];
+        for &(key, want) in cases {
+            assert_eq!(press(&mut t, &[key]), want, "{key:?}");
+        }
+        t.write(b"\x1b[?1h");
+        assert_eq!(press(&mut t, &[Home]), b"\x1bOH");
+        assert_eq!(press(&mut t, &[PageUp]), b"\x1b[5~");
+        assert_eq!(press(&mut t, &[Alt, Home]), b"\x1b[1;3H");
+        t.write(b"\x1b[?1l");
+        assert_eq!(press(&mut t, &[Home]), b"\x1b[H");
+    }
+
+    #[test]
+    fn control_letter_keys_encode_every_chord() {
+        let mut t = Terminal::new(80, 24).unwrap();
+        let mut row = KeysRow::default();
+        for letter in b'a'..=b'z' {
+            let (key, mods) = row.tap(RowKey::CtrlChar(letter.into())).unwrap();
+            // The engine disambiguates these chords from Tab and Enter.
+            let legacy = [letter - b'a' + 1];
+            let expected: &[u8] = match letter {
+                b'i' => b"\x1b[105;5u",
+                b'm' => b"\x1b[109;5u",
+                _ => &legacy,
+            };
+            assert_eq!(t.encode_key(key, mods), expected);
+            assert_eq!(row.armed(), Mods::default());
+        }
+    }
+
+    #[test]
+    fn invalid_control_letter_keys_send_nothing() {
+        let view = crate::TerminalView {
+            term: std::sync::Mutex::new(None),
+            keys: std::sync::Mutex::new(KeysRow::default()),
+        };
+        view.tap(crate::RowKeyTap::Alt);
+        for text in ["", "ab", "A", "1", "é", "r\n"] {
+            assert!(
+                view.tap(crate::RowKeyTap::CtrlChar { text: text.into() })
+                    .alt
+            );
+        }
+        let mut row = KeysRow::default();
+        assert_eq!(row.tap(RowKey::CtrlChar('A')), None);
     }
 
     /// Typing goes through the same encoder: letters, digits, space, a

@@ -31,6 +31,7 @@ import dev.kudde.android.ui.spaces.HomeViewSetting
 import dev.kudde.android.ui.chat.trimsChats
 import dev.kudde.android.ui.terminal.TerminalCache
 import dev.kudde.android.ui.terminal.ZoomMemory
+import dev.kudde.android.ui.keys.KeyBarSetting
 import dev.kudde.android.ui.theme.ContrastSetting
 import dev.kudde.android.ui.theme.AndroidNightModePlatform
 import dev.kudde.android.ui.theme.NightModeAdapter
@@ -88,6 +89,13 @@ class KuddeApp : Application() {
     lateinit var theme: ThemeSetting
         private set
 
+    lateinit var keyBar: KeyBarSetting
+        private set
+
+    /** "Show text keys in the chat", next to the key bar in the settings file. */
+    lateinit var chatKeys: dev.kudde.android.ui.chat.ChatTextKeysSetting
+        private set
+
     /** The "Stay connected" option, in its own preferences file. */
     lateinit var stayConnected: StayConnectedSetting
         private set
@@ -107,8 +115,12 @@ class KuddeApp : Application() {
     /** The zoom each terminal was left at while watching, for this run of the app. */
     val terminalZoom = ZoomMemory()
 
-    /** The most recent measured terminal grid in this process; never a chat seed. */
-    var lastPhoneGrid: dev.kudde.android.ui.terminal.GridSize? = null
+    private var measuredPhoneGrid: Pair<Int, dev.kudde.android.ui.terminal.GridSize>? = null
+
+    /** The most recent measured terminal grid for this number of key rows. */
+    var lastPhoneGrid: dev.kudde.android.ui.terminal.GridSize?
+        get() = measuredPhoneGrid?.takeIf { it.first == keyBar.bar.value.rows.size }?.second
+        set(grid) { measuredPhoneGrid = grid?.let { keyBar.bar.value.rows.size to it } }
 
     /** Terminal or Chat, the view chosen last, in its own preferences file. */
     lateinit var chatView: ChatViewSetting
@@ -143,6 +155,8 @@ class KuddeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        keyBar = KeyBarSetting.open(this)
+        chatKeys = dev.kudde.android.ui.chat.ChatTextKeysSetting.open(this)
         contrast = ContrastSetting.open(this)
         theme = ThemeSetting.open(this)
         NightModeAdapter(AndroidNightModePlatform(this), theme).start()

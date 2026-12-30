@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -190,11 +191,16 @@ fun ChatRoute(
             else -> state.closeSheet()
         }
     }
+    // The stored text keys and the Keys screen's switch: an edit there shows here on return.
+    val bar by app.keyBar.bar.collectAsState()
+    val keysOn by app.chatKeys.on.collectAsState()
+    val textKeys = remember(bar, keysOn) { chatTextKeys(bar, keysOn) }
     ChatScreen(
         header = header,
         actions = actions,
         poll = state.poll,
         state = state,
+        textKeys = textKeys,
         images = images,
         now = now,
         onTerminal = onTerminal,

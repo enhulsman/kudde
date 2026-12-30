@@ -6,6 +6,14 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import dev.kudde.android.R
+import dev.kudde.android.ui.keys.TextKey
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -142,6 +150,8 @@ fun ChatScreen(
     onAnswer: (ChatChoice) -> Unit = {},
     /** The own-words field takes the focus when it opens; false in still screenshots (a focused cursor blinks forever). */
     focusOther: Boolean = true,
+    /** The person's text keys, drawn as one row above the message box (compose-shortcuts); none: no row. */
+    textKeys: List<TextKey> = emptyList(),
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
@@ -198,7 +208,7 @@ fun ChatScreen(
                         QuestionCard(q, state.card, onAnswer, onTerminal, Modifier.heightIn(max = half), focusOther)
                     } else {
                         state.refusal?.let { r -> Bottom(r.text, if (r.terminal) onTerminal else null) }
-                        MessageBox(state, onPick, onSend)
+                        MessageBox(state, onPick, onSend, textKeys)
                     }
                 }
             }
@@ -628,35 +638,94 @@ private fun Note(text: String) {
 }
 
 @Composable
-private fun MessageBox(state: ChatState, onPick: () -> Unit, onSend: () -> Unit) {
+private fun MessageBox(state: ChatState, onPick: () -> Unit, onSend: () -> Unit, textKeys: List<TextKey> = emptyList()) {
     val c = KuddeTheme.colors
-    if (state.attached.isNotEmpty()) {
-        Box(Modifier.padding(top = 8.dp)) { AttachedRow(state.attached) { a -> state.attached = state.attached - a } }
+    // With text keys, the keys and the box sit on the chrome band (render chat-text-keys,
+    // .chat-render-compose); without, the chat looks as it always did.
+    Column(Modifier.fillMaxWidth().then(if (textKeys.isNotEmpty()) Modifier.background(c.chrome) else Modifier)) {
+        if (state.attached.isNotEmpty()) {
+            Box(Modifier.padding(top = 8.dp)) { AttachedRow(state.attached) { a -> state.attached = state.attached - a } }
+        }
+        // Directly above the box (render chat-text-keys); a tap only adds to this terminal's draft.
+        if (textKeys.isNotEmpty()) TextKeysRow(textKeys) { state.addText(it.text) }
+        Row(
+            Modifier.fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp, top = if (textKeys.isEmpty()) 12.dp else 4.dp)
+                .clip(RoundedCornerShape(24.dp)).background(c.raised).padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onPick).semantics { contentDescription = "Attach photos" }, contentAlignment = Alignment.Center) {
+                BasicText("+", style = KuddeType.terminalTitle.copy(color = c.fg))
+            }
+            Box(Modifier.weight(1f).padding(start = 6.dp, top = 8.dp, bottom = 8.dp)) {
+                if (state.draft.isEmpty()) BasicText("Message", style = KuddeType.body.copy(color = c.dimText))
+                BasicTextField(
+                    state.draft, { state.draft = it },
+                    textStyle = KuddeType.body.copy(color = c.fg),
+                    cursorBrush = SolidColor(c.fg),
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            val ready = state.draft.isNotBlank() || state.attached.isNotEmpty()
+            Box(
+                Modifier.size(40.dp).clip(CircleShape).background(if (ready) c.solid else c.hover)
+                    .clickable(enabled = ready, onClick = onSend).semantics { contentDescription = "Send" },
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText("↑", style = KuddeType.terminalTitle.copy(color = if (ready) c.solidFg else c.dimText))
+            }
+        }
     }
+}
+
+/**
+ * The person's text keys (compose-shortcuts): one line that scrolls sideways
+ * and never wraps, each key a 48 dp target around a face drawn as the
+ * terminal bar's keys are (raised, the key corner, its type). A tap calls
+ * [onKey] only: nothing is sent, no Enter is pressed, the focus and so the
+ * keyboard stay as they are. A key is read as its spoken name alone.
+ */
+@Composable
+private fun TextKeysRow(keys: List<TextKey>, onKey: (TextKey) -> Unit) {
+    val c = KuddeTheme.colors
     Row(
-        Modifier.fillMaxWidth().padding(12.dp).clip(RoundedCornerShape(24.dp)).background(c.raised).padding(6.dp),
+        // Fixed 12 dp margins the keys scroll under (render .chat-shortcuts: margin 0 12px).
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onPick).semantics { contentDescription = "Attach photos" }, contentAlignment = Alignment.Center) {
-            BasicText("+", style = KuddeType.terminalTitle.copy(color = c.fg))
-        }
-        Box(Modifier.weight(1f).padding(start = 6.dp, top = 8.dp, bottom = 8.dp)) {
-            if (state.draft.isEmpty()) BasicText("Message", style = KuddeType.body.copy(color = c.dimText))
-            BasicTextField(
-                state.draft, { state.draft = it },
-                textStyle = KuddeType.body.copy(color = c.fg),
-                cursorBrush = SolidColor(c.fg),
-                maxLines = 6,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        val ready = state.draft.isNotBlank() || state.attached.isNotEmpty()
-        Box(
-            Modifier.size(40.dp).clip(CircleShape).background(if (ready) c.solid else c.hover)
-                .clickable(enabled = ready, onClick = onSend).semantics { contentDescription = "Send" },
-            contentAlignment = Alignment.Center,
-        ) {
-            BasicText("↑", style = KuddeType.terminalTitle.copy(color = if (ready) c.solidFg else c.dimText))
+        for (key in keys) {
+            val spoken = stringResource(R.string.chat_text_key, key.label, key.text)
+            val touch = remember { MutableInteractionSource() }
+            Box(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 48.dp)
+                    .clickable(interactionSource = touch, indication = null, role = Role.Button) { onKey(key) }
+                    .semantics { contentDescription = spoken }
+                    .padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(KuddeRadius.key))
+                        .background(c.raised)
+                        .indication(touch, LocalIndication.current)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BasicText(
+                        key.label,
+                        // The spoken name says it; read the label too and it is heard twice.
+                        modifier = Modifier.clearAndSetSemantics {},
+                        style = KuddeType.keysRow.copy(color = c.fg),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }
