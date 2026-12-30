@@ -96,6 +96,11 @@ class TerminalScreenshotTest {
 
     @Test fun menuOpenPaper() = bar("terminal-menu-open-paper", dark = false, font = 1.3f, menuOpen = true)
 
+    /** mute-session: the title's crossed bell after the name, and the menu holding Changes and "Unmute alerts". */
+    @Test fun mutedMenuOpenGraphite() = bar("terminal-muted-menu-graphite", dark = true, font = 1f, menuOpen = true, muted = true)
+
+    @Test fun mutedMenuOpenPaper() = bar("terminal-muted-menu-paper", dark = false, font = 1f, menuOpen = true, muted = true)
+
     @Test
     fun theMapIsTheOpenTerminalsTabWithItsCellMarked() {
         val map = terminalUi(TitleBarFixtures.hub, TitleBarFixtures.pricing, res).map!!
@@ -292,21 +297,23 @@ class TerminalScreenshotTest {
      * right edge 4 dp in from the button's, its top 6 dp under it: `.qmenu`, right 8 and top
      * 62 in the strip); a screen capture here leaves the Popup's own window out.
      */
-    private fun bar(name: String, dark: Boolean, font: Float, widthDp: Int = 412, menuOpen: Boolean = false) {
+    private fun bar(name: String, dark: Boolean, font: Float, widthDp: Int = 412, menuOpen: Boolean = false, muted: Boolean = false) {
         RuntimeEnvironment.setQualifiers("w${widthDp}dp-h260dp-xhdpi")
         RuntimeEnvironment.setFontScale(font)
         try {
-            val ui = terminalUi(TitleBarFixtures.hub, TitleBarFixtures.pricing, res)
+            val hub = if (muted) TitleBarFixtures.mutedHub else TitleBarFixtures.hub
+            val ui = terminalUi(hub, TitleBarFixtures.pricing, res)
             val session = session(TermPhase.Watching, SessionFixture.frame(96, 44, wide = true, bottom = false))
             val actions = TerminalActions(onBack = {}, onOpen = {}, onSwipe = { false }, onPhoneGrid = {})
             val content: @androidx.compose.runtime.Composable () -> Unit = {
                 KuddeTheme(dark = dark) {
                     Box {
                         TerminalScreen(ui, session, TerminalScreenState(), actions, TerminalInputHandle.None, onChat = {}, onChanges = {}, onMap = {},
-                            menuState = TitleBarMenuState(open = menuOpen))
+                            onMute = if (muted) ({}) else null, menuState = TitleBarMenuState(open = menuOpen))
                         if (menuOpen) {
                             Box(Modifier.align(androidx.compose.ui.Alignment.TopEnd).padding(top = 62.dp, end = 8.dp)) {
-                                TitleBarMenuPanel(listOf(dev.kudde.android.ui.changes.changesMenuItem {})) {}
+                                val items = listOfNotNull(dev.kudde.android.ui.changes.changesMenuItem {}, if (muted) muteMenuItem(muted = true) {} else null)
+                                TitleBarMenuPanel(items) {}
                             }
                         }
                     }

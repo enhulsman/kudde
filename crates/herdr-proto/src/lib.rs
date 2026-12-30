@@ -10,6 +10,7 @@ pub mod events;
 pub mod handshake;
 pub mod json_text;
 pub mod layout;
+pub mod mute;
 pub mod rpc;
 pub mod start;
 pub mod viewer;

@@ -9,6 +9,7 @@ import dev.kudde.android.ui.agents.agentsUi
 import dev.kudde.android.ui.spaces.mapCells
 import uniffi.kudde_mobile.DeskPaneView
 import uniffi.kudde_mobile.HubSnapshot
+import uniffi.kudde_mobile.MachineState
 import uniffi.kudde_mobile.TerminalViewInterface
 import android.content.Context
 import android.content.res.Resources
@@ -149,6 +150,8 @@ data class TerminalHeader(
     val name: String,
     val icon: ProgramIcon,
     val lineTwo: String,
+    /** Muted (mute-session): a crossed bell after the name, read "muted". */
+    val muted: Boolean = false,
 )
 
 /**
@@ -164,7 +167,9 @@ data class TitleMap(val cells: List<MapCell>, val index: Int, val count: Int, va
  * sound different, so a step between them is heard as a move (spaces spec, design D9).
  */
 fun spokenTitle(header: TerminalHeader, map: TitleMap?, res: Resources): String {
-    val named = res.getString(R.string.title_bar_moved, header.name, header.lineTwo)
+    // A muted agent is read "muted" right after its name (mute-session).
+    val name = if (header.muted) res.getString(R.string.title_bar_moved, header.name, res.getString(R.string.agent_muted)) else header.name
+    val named = res.getString(R.string.title_bar_moved, name, header.lineTwo)
     return map?.let { res.getString(R.string.title_bar_spoken_position, named, it.index, it.count) } ?: named
 }
 
@@ -178,6 +183,9 @@ data class TerminalUi(
     val map: TitleMap? = null,
     /** The pane the terminal sits in, renamable from the title bar's menu; null: no Rename (D4). */
     val rename: dev.kudde.android.ui.rename.RenameAsk? = null,
+    /** The menu offers "Mute alerts" (or "Unmute alerts"): an agent on a connected machine. */
+    val muteOffered: Boolean = false,
+    val foregroundPid: Long? = null,
 )
 
 class TerminalActions(
@@ -265,6 +273,8 @@ fun TerminalScreen(
     onChat: (() -> Unit)? = null,
     /** Opens the Changes screen, the title bar menu's item; null leaves it out. */
     onChanges: (() -> Unit)? = null,
+    /** "Mute alerts" (true) or "Unmute alerts" (false), the menu's item after Changes; null leaves it out. */
+    onMute: ((Boolean) -> Unit)? = null,
     /** A tap on the title bar's map: opens the tab overview. */
     onMap: (() -> Unit)? = null,
     /** Whether the title bar's menu is open. */
@@ -290,6 +300,7 @@ fun TerminalScreen(
                 switch = onChat?.let { toChat -> @Composable { ViewSwitchIcon(toChat = true, toChat) } },
                 menu = listOfNotNull(
                     onChanges?.let(::changesMenuItem),
+                    onMute?.let { muteMenuItem(ui.header.muted, it) },
                     ui.rename?.let { ask -> renameMenuItem(RenameKind.Pane) { rename.open(ask) } },
                 ),
                 menuState = menuState,
@@ -541,8 +552,10 @@ private fun NameAndGauge(
         }
         fun width(text: String) = measurer.measure(text, KuddeType.terminalTitle, maxLines = 1, softWrap = false).size.width
         val name = header.name
-        val eight = if (name.length > 8) width(name.take(8) + "…") else width(name)
-        val fit = titleBarFit(room, gaugeWidth, eight, width(name.take(1) + "…"))
+        // A muted agent's crossed bell (mute-session) stays beside the name: it never gives way.
+        val mark = if (header.muted) (MUTED_GAP + MUTED_TITLE_MARK).roundToPx() else 0
+        val eight = (if (name.length > 8) width(name.take(8) + "…") else width(name)) + mark
+        val fit = titleBarFit(room, gaugeWidth, eight, width(name.take(1) + "…") + mark)
         val column = subcompose("name") {
             // One node for the name, its line and the four steps; Back and the trailing controls stay their own.
             val said = spoken.value
@@ -555,7 +568,15 @@ private fun NameAndGauge(
                 },
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                BasicText(header.name, style = KuddeType.terminalTitle.copy(color = c.fg), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (header.muted) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MUTED_GAP)) {
+                        BasicText(header.name, Modifier.weight(1f, fill = false), style = KuddeType.terminalTitle.copy(color = c.fg),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        MutedMark(c.muted, MUTED_TITLE_MARK)
+                    }
+                } else {
+                    BasicText(header.name, style = KuddeType.terminalTitle.copy(color = c.fg), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 BasicText(header.lineTwo, style = KuddeType.secondary.copy(color = c.dimText), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }.first().measure(Constraints(maxWidth = fit.nameWidth, maxHeight = constraints.maxHeight))
@@ -1181,6 +1202,9 @@ private fun Modifier.combinedClickableCompat(onClick: () -> Unit, onLongClick: (
 
 private val SWIPE_STEP = 40.dp
 
+/** The crossed bell after a muted agent's name in the title (mute-session). */
+private val MUTED_TITLE_MARK = 15.dp
+
 /** How often the text a screen reader hears from the terminal is gathered again. */
 private const val SPOKEN_REFRESH_MS = 1_000L
 
@@ -1190,9 +1214,15 @@ private val KEY_MIN_FONT = 9.sp
 /** The title bar and queue strip for [key], from the hub's rows; the tab's map from its machine's layout. */
 fun terminalUi(snapshot: HubSnapshot, key: AgentKey, res: android.content.res.Resources): TerminalUi {
     val sheet = agentSheet(agentsUi(snapshot, 0L, res, { "" }), key, res)
-    val header = sheet?.let { TerminalHeader(it.name, it.icon, it.lineTwo) }
+    // An agent (a terminal reporting status) can be muted, while its machine is connected (mute-session).
+    val agent = snapshot.agents.firstOrNull { it.machine == key.machine && it.address == key.address }
+    val connected = snapshot.machines.any { it.name == key.machine && it.state is MachineState.Connected }
+    val header = sheet?.let { TerminalHeader(it.name, it.icon, it.lineTwo, muted = agent?.muted == true) }
         ?: TerminalHeader(key.address, ProgramIcon.Terminal, key.machine)
-    return TerminalUi(key, header, queueStrip(snapshot.agents, key), titleMap(snapshot, key), paneRename(snapshot, key))
+    return TerminalUi(
+        key, header, queueStrip(snapshot.agents, key), titleMap(snapshot, key), paneRename(snapshot, key),
+        muteOffered = agent != null && connected, foregroundPid = agent?.foregroundPid,
+    )
 }
 
 /**

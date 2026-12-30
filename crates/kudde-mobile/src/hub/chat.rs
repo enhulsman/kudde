@@ -210,6 +210,12 @@ pub enum ChatHealth {
     },
 }
 
+#[derive(Clone, Copy, Debug, uniffi::Record)]
+pub struct AgentProcess {
+    pub pid: i64,
+    pub start: Option<u64>,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct ChatPoll {
     pub found: ChatFound,
@@ -252,6 +258,9 @@ pub struct ChatPoll {
     /// The question card, from [`Chat::poll`] only.
     #[uniffi(default = None)]
     pub question: Option<ChatQuestion>,
+    /// The foreground process observed by the chat lookup.
+    #[uniffi(default = None)]
+    pub process: Option<AgentProcess>,
 }
 
 /// Why a send typed nothing; the draft stays.
@@ -284,6 +293,7 @@ pub struct Chat {
     machine: String,
     address: String,
     state: Mutex<ChatCore>,
+    process: Mutex<Option<AgentProcess>>,
     /// Fetched images by key, for scrolling back and forth.
     images: Mutex<HashMap<String, Vec<u8>>>,
     /// Codex image files by path, with the file time they were read at.
@@ -318,6 +328,7 @@ impl Chat {
             machine,
             address,
             state: Mutex::new(ChatCore::new()),
+            process: Mutex::new(None),
             images: Mutex::new(HashMap::new()),
             files: Mutex::new(HashMap::new()),
             events: tokio::sync::Mutex::new(None),
@@ -375,7 +386,7 @@ impl Drop for Timed<'_> {
     }
 }
 
-fn exec_stdout(v: &Value) -> Option<String> {
+pub(crate) fn exec_stdout(v: &Value) -> Option<String> {
     let b = base64::engine::general_purpose::STANDARD
         .decode(v["stdout"].as_str()?)
         .ok()?;
@@ -802,11 +813,13 @@ impl Chat {
             else {
                 return self.view("", false, times, None);
             };
+            self.observe_process(t.pid, None);
             self.state.lock().unwrap().watch_see(&t);
             if self.state.lock().unwrap().needs_watch(&t, event) {
                 let at = Instant::now();
                 let (l, start) = look_up(&c, &t).await;
                 *self.started.lock().unwrap() = Some((t.pid, start));
+                self.observe_process(t.pid, start);
                 times.mark("locate", at);
                 self.state
                     .lock()
@@ -2241,11 +2254,13 @@ impl Chat {
         };
         times.mark("get", began);
         let now = Instant::now();
+        self.observe_process(t.pid, None);
         let lookup = self.state.lock().unwrap().needs_lookup(&t, event, now);
         if lookup {
             let at = Instant::now();
             let (l, start) = look_up(&c, &t).await;
             *self.started.lock().unwrap() = Some((t.pid, start));
+            self.observe_process(t.pid, start);
             times.mark("locate", at);
             self.state
                 .lock()
@@ -2274,6 +2289,13 @@ impl Chat {
         let mut poll = self.view(&status, may_send(&t), times, question);
         poll.refreshed = refreshed || (poll.found == ChatFound::Empty && poll.problem.is_empty());
         poll
+    }
+
+    fn observe_process(&self, pid: Option<i64>, start: Option<u64>) {
+        let mut process = self.process.lock().unwrap();
+        if process.map(|p| p.pid) != pid || start.is_some() {
+            *process = pid.map(|pid| AgentProcess { pid, start });
+        }
     }
 
     fn view(
@@ -2333,6 +2355,7 @@ impl Chat {
             queued: v.queued.clone(),
             timings: times.0,
             question,
+            process: *self.process.lock().unwrap(),
         }
     }
 

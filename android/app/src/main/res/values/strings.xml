@@ -353,6 +353,10 @@
     <!-- The quieter title bar (spaces-navigation, decisions 7, 8 and 11; approved texts, task 1.2). -->
     <string name="title_bar_map">Tab overview, terminal %1$d of %2$d</string>
     <string name="title_bar_more">More options</string>
+    <!-- mute-session: the title-bar menu's item for an agent, and what a screen reader says after a muted agent's name. -->
+    <string name="menu_mute_alerts">Mute alerts</string>
+    <string name="menu_unmute_alerts">Unmute alerts</string>
+    <string name="agent_muted">muted</string>
     <string name="view_switch_chat">Chat</string>
     <string name="view_switch_terminal">Terminal</string>
     <!-- The Spaces view of the home screen (spaces-navigation; approved texts, task 1.2). -->

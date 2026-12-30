@@ -137,6 +137,29 @@ class StatusTextTest {
         assertEquals(StatusLine("Nothing needs you", "Connected"), line(hub(listOf("workstation" to CONNECTED))))
     }
 
+    // mute-session: "A muted agent is left out of the counts".
+    @Test
+    fun aMutedAgentIsLeftOutOfTheCounts() {
+        val s = hub(
+            listOf("workstation" to CONNECTED),
+            agent("workstation", AgentAttention.WORKING),
+            agent("workstation", AgentAttention.WORKING, muted = true),
+        )
+        assertEquals(StatusLine("1 working", "Connected"), line(s))
+    }
+
+    @Test
+    fun aMutedAgentNeedingYouOrDoneIsLeftOutToo() {
+        val s = hub(
+            listOf("workstation" to CONNECTED),
+            agent("workstation", AgentAttention.NEEDS_YOU, muted = true),
+            agent("workstation", AgentAttention.ERROR, muted = true),
+            agent("workstation", AgentAttention.DONE, muted = true),
+            agent("workstation", AgentAttention.DONE),
+        )
+        assertEquals(StatusLine("1 done", "Connected"), line(s))
+    }
+
     @Test
     fun agentsOnAMachineThatIsDownAreStaleAndNotCounted() {
         val s = hub(
@@ -246,7 +269,7 @@ class StatusTextTest {
             notice = null,
         )
 
-        fun agent(machine: String, attention: AgentAttention, name: String = "agent", progress: UByte? = null) = AgentRow(
+        fun agent(machine: String, attention: AgentAttention, name: String = "agent", progress: UByte? = null, muted: Boolean = false) = AgentRow(
             machine = machine,
             address = "t1",
             name = name,
@@ -259,6 +282,7 @@ class StatusTextTest {
             program = "claude",
             requestKind = null,
             request = null,
+            muted = muted,
         )
     }
 }

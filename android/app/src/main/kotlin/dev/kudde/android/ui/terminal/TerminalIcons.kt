@@ -1,7 +1,16 @@
 package dev.kudde.android.ui.terminal
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -94,6 +103,25 @@ enum class LineIcon(val strokeWidth: Float, val paths: List<String>) {
         ),
     ),
     Check(2f, listOf("M20 6 9 17l-5-5")),
+    // mute-session (lucide bell-off and bell, ISC): the crossed bell after a muted agent's name and on
+    // "Mute alerts", the bell on "Unmute alerts".
+    BellOff(
+        2f,
+        listOf(
+            "M10.268 21a2 2 0 0 0 3.464 0",
+            "M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742",
+            "m2 2 20 20",
+            "M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05",
+        ),
+    ),
+    Bell(
+        2f,
+        listOf(
+            "M10.268 21a2 2 0 0 0 3.464 0",
+            "M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8" +
+                "c0 4.499-1.411 5.956-2.738 7.326",
+        ),
+    ),
     Tasks(2f, listOf("m3 7 2 2 4-4", "M8 17a2 2 0 1 1-4 0a2 2 0 1 1 4 0z", "M13 7h8", "M13 17h8")),
     Wrench(
         2f,
@@ -121,3 +149,30 @@ fun LineIconImage(icon: LineIcon, color: Color, size: Dp, modifier: Modifier = M
     }
     Image(vector, contentDescription = null, modifier = modifier.size(size))
 }
+
+/** The crossed bell after a muted agent's name (mute-session), read by a screen reader as "muted". */
+@Composable
+fun MutedMark(color: Color, size: Dp = 14.dp) {
+    val word = androidx.compose.ui.res.stringResource(dev.kudde.android.R.string.agent_muted)
+    LineIconImage(
+        LineIcon.BellOff, color, size,
+        // Text, not a description: in a merged row a description would replace the row's text.
+        Modifier.semantics { text = AnnotatedString(word) },
+    )
+}
+
+/** A name on one line, ellipsised, with the crossed bell after it while [muted]. */
+@Composable
+fun NameWithMark(name: String, muted: Boolean, style: TextStyle, markColor: Color, modifier: Modifier = Modifier) {
+    if (!muted) {
+        BasicText(name, modifier, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MUTED_GAP)) {
+        BasicText(name, Modifier.weight(1f, fill = false), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        MutedMark(markColor)
+    }
+}
+
+/** Between a name and its crossed bell. */
+val MUTED_GAP = 6.dp
