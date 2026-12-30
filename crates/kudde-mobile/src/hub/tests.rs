@@ -28,6 +28,7 @@ mod rename;
 mod screen;
 mod sessions;
 mod starting;
+mod take_back;
 #[cfg(feature = "vt")]
 mod term;
 

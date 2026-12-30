@@ -247,8 +247,38 @@ class ChatScreenshotTest {
         sent("Then push it", ago = 20_000, status = "working", queued = true)
     }
 
+    /** [texts] sent while the agent worked, oldest first, all shown queued. */
+    private fun queuedAll(vararg texts: String) = ChatState().apply {
+        for ((i, t) in texts.withIndex()) {
+            val at = now - 20_000 + i * 1_000
+            update(sent(t, 0, rows, "working", at - 100).id) { it.typed(at) }
+        }
+        pending = followPending(pending, rows, "working", now) { true }
+    }
+
+    // take-back-queued D3: every queued Claude Code bubble dimmed, the newest with the × button.
     @Test
-    fun notArrived() = capture("not-arrived", poll()) { sent("Run the tests again", ago = 31_000) }
+    fun queuedSeveral() = capture("queued-several", poll(status = "working", queued = listOf("Then push it", "Tag it as 1.4", "And write the changelog"))) {
+        queuedAll("Then push it", "Tag it as 1.4", "And write the changelog")
+    }
+
+    /** Codex keeps today's queued bubble: not dimmed, no button. */
+    @Test
+    fun queuedCodex() = capture("queued-codex", poll(agent = "codex", status = "working", used = 223_000u, window = 475_000u, percent = 47u)) {
+        queuedAll("Then push it")
+    }
+
+    /** The note after a take-back the desk could not clean, above the box with its draft. */
+    @Test
+    fun takeBackNotClean() = capture("take-back-unclean", poll(status = "working", queued = listOf("Then push it"))) {
+        queuedAll("Then push it").apply {
+            draft = "Use three retries"
+            refusal = Refusal(NOT_CLEAN, terminal = false)
+        }
+    }
+
+    @Test
+    fun notArrived() =capture("not-arrived", poll()) { sent("Run the tests again", ago = 31_000) }
 
     @Test
     fun waitingLine() = capture("waiting", poll()) {
