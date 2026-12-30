@@ -51,6 +51,8 @@ data class AgentRowUi(
     val request: String?,
     /** The whole state in one line ("Permission: Run npm test?"), for screen readers. */
     val label: String,
+    /** Muted (mute-session): a crossed bell after the name, read "muted". */
+    val muted: Boolean = false,
 )
 
 @Immutable
@@ -209,6 +211,7 @@ private fun agentRow(r: AgentRow, asOf: String?, res: Resources) = AgentRowUi(
     requestKind = r.requestKind,
     request = r.request,
     label = r.label,
+    muted = r.muted,
 )
 
 private fun otherRow(o: OtherTerminal, asOf: String?, res: Resources) = OtherRowUi(

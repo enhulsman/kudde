@@ -94,6 +94,7 @@ import dev.kudde.android.ui.rename.RenameDialog
 import dev.kudde.android.ui.rename.RenameDialogState
 import dev.kudde.android.ui.rename.RenameKind
 import dev.kudde.android.ui.rename.renameMenuItem
+import dev.kudde.android.ui.terminal.muteMenuItem
 import dev.kudde.android.ui.terminal.TitleBarMenuState
 import dev.kudde.android.ui.terminal.TitleMap
 import dev.kudde.android.ui.terminal.ViewSwitchIcon
@@ -149,6 +150,8 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
     /** Opens the Changes screen, the title bar menu's item; null leaves it out. */
     onChanges: (() -> Unit)? = null,
+    /** "Mute alerts" (true) or "Unmute alerts" (false), the menu's item after Changes; null leaves it out. */
+    onMute: ((Boolean) -> Unit)? = null,
     /** The open terminal's place in its tab, for the title bar's map; null shows none. */
     map: TitleMap? = null,
     /** A tap on the title bar's map: opens the tab overview. */
@@ -191,6 +194,7 @@ fun ChatScreen(
                 menu = listOfNotNull(
                     onChanges?.let(::changesMenuItem),
                     readAloud?.let { readAloudMenuItem(it.on, it.onToggle) },
+                    onMute?.let { muteMenuItem(header.muted, it) },
                     paneRename?.let { ask -> renameMenuItem(RenameKind.Pane) { rename.open(ask) } },
                 ),
                 menuState = menuState,

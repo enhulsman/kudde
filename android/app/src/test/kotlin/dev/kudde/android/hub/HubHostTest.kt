@@ -253,6 +253,7 @@ class FakeHub : HubInterface {
         return importAdds
     }
     override fun markSeen(machine: String, address: String) { calls += "seen $machine $address" }
+    override fun setMuted(machine: String, address: String, muted: Boolean, pid: Long, start: ULong?) { calls += "muted $machine $address $muted" }
     override fun readScreen(machine: String, address: String): String? = null
     override fun rename(machine: String, target: uniffi.kudde_mobile.RenameTarget, name: String) =
         uniffi.kudde_mobile.RenameOutcome.NOT_CONNECTED

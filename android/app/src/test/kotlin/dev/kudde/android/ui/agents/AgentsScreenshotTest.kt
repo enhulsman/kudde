@@ -88,6 +88,23 @@ class AgentsScreenshotTest {
         others = listOf(other("t10", name = "zsh", place = "website / 3", program = "zsh")),
     )
 
+    /** mute-session: an orchestrator and an idle agent muted, a crossed bell after each name; the card is muted too. */
+    private val muted = snapshot(
+        machines = listOf(connected("workstation")),
+        agents = listOf(
+            row("t1", AgentAttention.NEEDS_YOU, name = "docs nav", folder = "website", kind = "Permission",
+                request = "Bash: git push origin main", since = NOW - 20 * SECOND, muted = true),
+            row("t4", AgentAttention.WORKING, name = "orchestrator", folder = "website", since = NOW - 30 * SECOND, muted = true),
+            row("t5", AgentAttention.WORKING, name = "rate limits", folder = "api", since = NOW - 6 * MINUTE),
+            row("t7", AgentAttention.IDLE, name = "Rate limits for the public endpoints, with a test per route and a short note…",
+                place = "api / Rate limits", since = NOW - 12 * MINUTE, muted = true),
+        ),
+    )
+
+    @Test fun mutedGraphite() = capture("agents-muted-graphite", dark = true, muted)
+
+    @Test fun mutedPaper() = capture("agents-muted-paper", dark = false, muted)
+
     @Test fun titledGraphite() = capture("agents-titled-graphite", dark = true, titled, othersExpanded = true)
 
     @Test fun titledPaper() = capture("agents-titled-paper", dark = false, titled, othersExpanded = true)

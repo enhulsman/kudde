@@ -194,6 +194,13 @@ pub struct AgentRow {
     pub request_kind: Option<String>,
     /// Needs you or error: what the program asks, if it said.
     pub request: Option<String>,
+    /// Muted (mute-session): its terminal's `kudde.mute` label names the
+    /// process in front. A crossed bell after the name; left out of counts.
+    #[uniffi(default = false)]
+    pub muted: bool,
+    /// The process shown in the snapshot, for a process-scoped menu action.
+    #[uniffi(default = None)]
+    pub foreground_pid: Option<i64>,
 }
 
 impl From<attention::Row> for AgentRow {
@@ -211,6 +218,8 @@ impl From<attention::Row> for AgentRow {
             program: r.program,
             request_kind: r.request_kind,
             request: r.request,
+            muted: r.muted,
+            foreground_pid: r.foreground_pid,
         }
     }
 }
@@ -581,6 +590,18 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     drop(f);
     std::fs::rename(&tmp, path)
 }
+
+// Read the identity without the chat lookup's log scan. A missing or
+// zombie process must produce no liveness marker.
+const MUTE_PROBE: &str = r#"
+pid=$1
+stat=$(cat "/proc/$pid/stat" 2>/dev/null) || exit 1
+set -f
+set -- ${stat##*) }
+case "$1" in Z|X|x|'') exit 1 ;; esac
+kill -0 "$pid" 2>/dev/null || exit 1
+printf 'live\n%s\n' "${20}"
+"#;
 
 impl HubCore {
     /// Loads the list and seen turns from `dir` and starts suspended. Must be
@@ -984,6 +1005,85 @@ impl HubCore {
             .ok()?;
         let text = got.get("text")?.as_str()?;
         (!text.trim().is_empty()).then(|| text.to_owned())
+    }
+
+    /// Changes the label only for the process seen by the caller.
+    pub(crate) async fn set_muted(
+        self: &Arc<Self>,
+        machine: &str,
+        address: &str,
+        muted: bool,
+        pid: i64,
+        expected_start: Option<u64>,
+    ) -> Result<(), HubError> {
+        use herdr_proto::mute;
+        let listed = self.state.lock().unwrap().list.get(machine).is_some();
+        if !listed {
+            return Err(HubError::NotFound {
+                name: machine.to_owned(),
+            });
+        }
+        let invalid = |detail: String| HubError::Invalid { detail };
+        let changed = || invalid(format!("the process in {address} changed"));
+        let Some(conn) = self.live_conn(machine) else {
+            return Err(invalid(format!("{machine} is not connected")));
+        };
+        let listed_pid = self.state.lock().unwrap().live.get(machine).and_then(|l| {
+            l.terminals
+                .iter()
+                .find(|t| t["address"] == address)
+                .and_then(mute::foreground_pid)
+        });
+        if pid <= 0 || listed_pid != Some(pid) {
+            return Err(changed());
+        }
+
+        let got = conn
+            .client
+            .call(
+                "machine.exec",
+                json!({"argv": ["sh", "-c", MUTE_PROBE, "sh", pid.to_string()], "timeout": 5}),
+            )
+            .await
+            .map_err(|_| changed())?;
+        let out = chat::exec_stdout(&got).ok_or_else(changed)?;
+        let mut lines = out.lines();
+        if got["code"] != 0
+            || got["timed_out"] != false
+            || got["truncated"] != false
+            || lines.next() != Some("live")
+        {
+            return Err(changed());
+        }
+        let start = lines.next().and_then(|line| line.parse().ok());
+        if expected_start.is_some_and(|expected| start != Some(expected)) {
+            return Err(changed());
+        }
+
+        // Check the desk again after the probe. The event subscription can
+        // lag behind a foreground change or a label written by another phone.
+        // terminal.label has no conditional-write parameters.
+        let terminal = conn
+            .client
+            .call("terminal.get", json!({"terminal": address}))
+            .await
+            .map_err(|_| changed())?;
+        if terminal["state"] != "live" || mute::foreground_pid(&terminal) != Some(pid) {
+            return Err(changed());
+        }
+        let params = if muted {
+            mute::set_params(address, pid, start)
+        } else {
+            if mute::label_of(&terminal).is_none_or(|label| label.pid != pid) {
+                return Err(changed());
+            }
+            mute::clear_params(address)
+        };
+        conn.client
+            .call("terminal.label", params)
+            .await
+            .map(|_| ())
+            .map_err(|e| invalid(format!("{machine} did not take the label: {e}")))
     }
 
     pub(crate) fn mark_seen(self: &Arc<Self>, machine: &str, address: &str) {

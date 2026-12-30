@@ -282,6 +282,24 @@ impl Hub {
         self.core.send_test(&machine)
     }
 
+    /// "Mute alerts" (`muted`) or "Unmute alerts" for the agent in the
+    /// terminal `address` on `machine` (mute-session). The caller supplies
+    /// the PID it saw and the process start when known. Blocks until the
+    /// machine answers: call it off the main thread.
+    pub fn set_muted(
+        &self,
+        machine: String,
+        address: String,
+        muted: bool,
+        pid: i64,
+        start: Option<u64>,
+    ) -> Result<(), HubError> {
+        let core = self.core.clone();
+        self.core
+            .runtime()
+            .block_on(async move { core.set_muted(&machine, &address, muted, pid, start).await })
+    }
+
     pub fn mark_seen(&self, machine: String, address: String) {
         self.core.mark_seen(&machine, &address);
     }

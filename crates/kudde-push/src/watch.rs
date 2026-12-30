@@ -153,7 +153,7 @@ impl Watcher {
         }
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
         let state = json!({
             "rules": self.rules.record(),
             "tests": self.tests,
@@ -165,6 +165,8 @@ impl Watcher {
                 "cannot save {}: {e}",
                 self.settings.state_file.display()
             ));
+        } else {
+            self.rules.record_saved();
         }
     }
 
@@ -174,7 +176,15 @@ impl Watcher {
         let stream = tokio::net::UnixStream::connect(socket)
             .await
             .map_err(|e| format!("{NO_CORE} at {}: {e}", socket.display()))?;
-        let (mut r, mut w) = stream.into_split();
+        let (r, w) = stream.into_split();
+        self.connection_on(r, w).await
+    }
+
+    async fn connection_on<R, W>(&mut self, mut r: R, mut w: W) -> Result<String, String>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let hello = handshake::handshake(&mut r, &mut w)
             .await
             .map_err(|e| format!("{NO_CORE}: hello failed: {e}"))?;
@@ -199,7 +209,9 @@ impl Watcher {
         log(&format!("watching herdr-core {version}"));
         let mut lines = EventLines::new(&snapshot);
         self.read_docs(&client).await;
-        self.observe(&lines, &client).await;
+        self.observe(&lines);
+        self.notify_phones();
+        self.write_status(&client).await;
 
         loop {
             let now = now_ms();
@@ -221,7 +233,10 @@ impl Watcher {
                             self.read_docs(&client).await;
                         }
                         if pushed.docs || pushed.terminals {
-                            self.observe(&lines, &client).await;
+                            self.observe(&lines);
+                        }
+                        if pushed.docs {
+                            self.notify_phones();
                         }
                     }
                     StreamItem::Closed(_) => return Ok("herdr-core ended the event stream".into()),
@@ -257,7 +272,7 @@ impl Watcher {
             .map_or(0, |at| at + status::REFRESH_MS)
     }
 
-    async fn observe(&mut self, lines: &EventLines, client: &Client) {
+    fn observe(&mut self, lines: &EventLines) {
         let actions = self.rules.observe(lines.terminals(), now_ms());
         self.act(actions);
         let zero = lines.live()["terminals"]
@@ -267,17 +282,15 @@ impl Watcher {
             self.zero_terminals = zero;
             self.refresh_notes();
         }
-        self.write_status(client).await;
     }
 
     fn act(&mut self, actions: Vec<Action>) {
-        if actions.is_empty() {
-            return;
-        }
         for action in actions {
             self.push(&push_of(action), None);
         }
-        self.save();
+        if self.rules.record_changed() {
+            self.save();
+        }
     }
 
     /// Sends to every registered phone, or only to `only`.
@@ -347,7 +360,10 @@ impl Watcher {
             .status
             .keep_endpoints(self.phones.iter().map(|p| p.subscription.endpoint.as_str()));
         self.refresh_notes();
+    }
 
+    /// The caller has observed the terminals in the same event batch.
+    fn notify_phones(&mut self) {
         // A phone new here missed the alerts that are still open: it gets them now.
         let fresh: Vec<String> = self
             .phones
@@ -447,5 +463,198 @@ pub async fn write_doc(client: &Client, name: &str, value: Value) -> Result<(), 
             }
             other => return other.map(|_| ()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoPosts;
+
+    impl Post for NoPosts {
+        fn post(&mut self, _: &str, _: &str, _: Vec<u8>) -> Result<u16, String> {
+            panic!("unexpected push")
+        }
+    }
+
+    fn mute_settings(name: &str) -> Settings {
+        Settings {
+            socket: PathBuf::new(),
+            allow: Allowlist::parse(&["https://ntfy.example.org".into()]).unwrap(),
+            token: String::new(),
+            grace_ms: 100,
+            state_file: std::env::temp_dir()
+                .join(format!("kudde-muted-{name}-{}.json", std::process::id())),
+        }
+    }
+
+    #[test]
+    fn silent_mute_handling_survives_restart() {
+        let settings = || mute_settings("handled");
+        let path = settings().state_file;
+        let mut watcher = Watcher::new(settings(), Box::new(NoPosts));
+        let mut blocked = json!({
+            "address": "t1", "state": "live", "reported": true, "turn": 1,
+            "foreground": {"pid": 4242}, "labels": {"kudde.mute": "4242"},
+            "status": {"state": "blocked", "app": "claude"},
+        });
+        let actions = watcher.rules.observe(std::slice::from_ref(&blocked), 0);
+        assert!(actions.is_empty());
+        watcher.act(actions);
+        let actions = watcher.rules.due(100);
+        assert!(actions.is_empty());
+        watcher.act(actions);
+        drop(watcher);
+
+        let mut watcher = Watcher::new(settings(), Box::new(NoPosts));
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+        blocked["labels"] = json!({});
+        watcher.rules.observe(&[blocked], 200);
+        assert!(watcher.rules.due(300).is_empty(), "muted block came back");
+    }
+
+    #[test]
+    fn silently_clearing_an_open_alert_survives_restart() {
+        let settings = || mute_settings("cleared");
+        let path = settings().state_file;
+        let mut watcher = Watcher::new(settings(), Box::new(NoPosts));
+        let mut blocked = json!({
+            "address": "t1", "state": "live", "reported": true, "turn": 1,
+            "foreground": {"pid": 4242}, "status": {"state": "blocked", "app": "claude"},
+        });
+        watcher.rules.observe(std::slice::from_ref(&blocked), 0);
+        assert_eq!(watcher.rules.due(100).len(), 1);
+        watcher.save();
+
+        blocked["labels"] = json!({"kudde.mute": "4242"});
+        let actions = watcher.rules.observe(std::slice::from_ref(&blocked), 200);
+        assert!(actions.is_empty());
+        watcher.act(actions);
+        drop(watcher);
+
+        let mut watcher = Watcher::new(settings(), Box::new(NoPosts));
+        std::fs::remove_file(path).unwrap();
+        blocked["labels"] = json!({});
+        watcher.rules.observe(&[blocked], 300);
+        assert!(
+            watcher.rules.open_alerts().is_empty(),
+            "silently cleared alert came back"
+        );
+    }
+
+    // RFC 8291 Appendix A receiver keys, to inspect which terminal was replayed.
+    const UA_PUBLIC: &str =
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+    const UA_PRIVATE: &str = "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94";
+    const AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
+    const ENDPOINT: &str = "https://ntfy.example.org/upTEST?up=1";
+
+    #[derive(Clone, Default)]
+    struct Recorder(std::sync::Arc<std::sync::Mutex<Vec<Value>>>);
+
+    impl Post for Recorder {
+        fn post(&mut self, _: &str, _: &str, body: Vec<u8>) -> Result<u16, String> {
+            use crate::webpush::base64url;
+            let keys = ece::EcKeyComponents::new(
+                base64url(UA_PRIVATE).unwrap(),
+                base64url(UA_PUBLIC).unwrap(),
+            );
+            let plain = ece::decrypt(&keys, &base64url(AUTH).unwrap(), &body).unwrap();
+            self.0
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(&plain).unwrap());
+            Ok(200)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_phone_registering_in_the_mute_batch_gets_only_the_unmuted_alert() {
+        use herdr_proto::wire;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let settings = mute_settings("batch");
+        let path = settings.state_file.clone();
+        let recorder = Recorder::default();
+        let entry = json!({"state": "blocked", "turn": 1, "cleared": false});
+        save_state(
+            &path,
+            &json!({
+                "rules": {"terminals": {"t1": entry, "t2": entry}},
+                "canary_at": now_ms(),
+            }),
+        )
+        .unwrap();
+
+        let (stream, peer) = tokio::io::duplex(16 * 1024);
+        let recorder_for_watcher = recorder.clone();
+        let watching = tokio::spawn(async move {
+            let (r, w) = tokio::io::split(stream);
+            Watcher::new(settings, Box::new(recorder_for_watcher))
+                .connection_on(r, w)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+        let (read, mut write) = tokio::io::split(peer);
+            let mut read = BufReader::new(read);
+            let mut hello = String::new();
+            read.read_line(&mut hello).await.unwrap();
+            let hello = json!({"jsonrpc": "2.0", "id": 0, "result": {
+                "generation": 1, "version": "0.1.15", "methods": USES,
+            }});
+            write.write_all(format!("{hello}\n").as_bytes()).await.unwrap();
+
+            let agent = |address| json!({
+                "address": address, "state": "live", "reported": true, "turn": 1,
+                "foreground": {"pid": 4242}, "status": {"state": "blocked", "app": "claude"},
+            });
+            let mut sent_batch = false;
+            while let Some(frame) = wire::read_frame(&mut read).await.unwrap() {
+                if frame.channel != 0 || frame.kind != wire::DATA {
+                    continue;
+                }
+                let req: Value = serde_json::from_slice(&frame.payload).unwrap();
+                let result = match req["method"].as_str().unwrap() {
+                    "events.subscribe" => json!({"channel": 1, "seq": 0, "terminals": [agent("t1"), agent("t2")]}),
+                    "doc.get" if sent_batch && req["params"]["name"] == "kudde-push" => json!({
+                        "value": {"phones": [{"endpoint": ENDPOINT, "p256dh": UA_PUBLIC, "auth": AUTH, "machine": "workstation"}]},
+                    }),
+                    "doc.get" => json!({"version": 1, "value": null}),
+                    "doc.set" => json!({}),
+                    _ => panic!("unexpected request: {req}"),
+                };
+                let reply = json!({"jsonrpc": "2.0", "id": req["id"], "result": result});
+                write.write_all(&wire::encode(0, wire::DATA, reply.to_string().as_bytes())).await.unwrap();
+                if req["method"] != "doc.set" {
+                    continue;
+                }
+                if sent_batch {
+                    write.write_all(&wire::encode(1, wire::CLOSE, b"{}")).await.unwrap();
+                    assert!(watching.await.unwrap().is_ok());
+                    break;
+                }
+                let mut muted = agent("t1");
+                muted["labels"] = json!({"kudde.mute": "4242"});
+                let labels = json!({"method": "event", "params": {
+                    "seq": 1, "type": "labels", "terminal": "t1", "data": {"record": muted},
+                }});
+                let doc = json!({"method": "event", "params": {"seq": 2, "type": "doc"}});
+                let batch = format!("{labels}\n{doc}\n");
+                write.write_all(&wire::encode(1, wire::DATA, batch.as_bytes())).await.unwrap();
+                sent_batch = true;
+            }
+        }).await.expect("watcher processes the batch");
+        std::fs::remove_file(path).unwrap();
+        let terminals: Vec<Value> = recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|payload| payload["terminal"].clone())
+            .collect();
+        assert_eq!(terminals, vec![json!("t2")]);
     }
 }

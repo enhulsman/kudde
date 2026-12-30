@@ -43,6 +43,7 @@ fun row(
     request: String? = null,
     progress: Int? = null,
     since: Long? = 0L,
+    muted: Boolean = false,
 ) = AgentRow(
     machine = machine,
     address = address,
@@ -56,6 +57,7 @@ fun row(
     program = program,
     requestKind = kind ?: if (attention == AgentAttention.NEEDS_YOU) "Needs you" else if (attention == AgentAttention.ERROR) "Error" else null,
     request = request,
+    muted = muted,
 )
 
 fun other(

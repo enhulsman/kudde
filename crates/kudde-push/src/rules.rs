@@ -4,13 +4,14 @@
 //! Pure: fed the core's terminal list and the clock, it returns what to push.
 //! Attention comes from `herdr_proto::attention`, as on the phone; the watcher
 //! never looks at a terminal, so a finish stays unseen until the agent works
-//! again. Every alert is keyed by `(state, turn)`: the turn counter rises each
-//! time an agent leaves `working`, so the same key is never alerted twice, and
-//! the record of keys survives a restart.
+//! again. An alert is keyed by its state, turn and foreground process. The
+//! turn counter rises each time an agent leaves `working`, and the record
+//! of handled alerts survives a restart.
 
 use std::collections::BTreeMap;
 
 use herdr_proto::attention::{Attention, Tracker};
+use herdr_proto::mute::{self, Mute};
 use serde_json::{Map, Value, json};
 
 /// The tracker's name for the one machine a watcher sees.
@@ -65,17 +66,53 @@ pub enum Action {
 pub use herdr_proto::layout::Layout;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Alerted {
+struct AlertKey {
     word: Word,
     turn: u64,
+    process: Option<Mute>,
+}
+
+impl AlertKey {
+    fn same_process(self, process: Option<Mute>) -> bool {
+        // Old records have no process identity. Keep their deduplication
+        // until there is an observed identity for the same alert.
+        self.process
+            .zip(process)
+            .is_none_or(|(a, b)| a.pid == b.pid && a.start.zip(b.start).is_none_or(|(a, b)| a == b))
+    }
+
+    fn matches(self, other: Self) -> bool {
+        self.word == other.word && self.turn == other.turn && self.same_process(other.process)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Alerted {
+    key: AlertKey,
     cleared: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pending {
-    word: Word,
-    turn: u64,
+    key: AlertKey,
     due_ms: u64,
+}
+
+struct Current {
+    word: Option<Word>,
+    turn: u64,
+    process: Option<Mute>,
+    muted: bool,
+}
+
+impl Current {
+    fn key(&self) -> Option<AlertKey> {
+        Some(AlertKey {
+            word: self.word?,
+            turn: self.turn,
+            process: self.process,
+        })
+    }
 }
 
 pub struct Rules {
@@ -84,7 +121,10 @@ pub struct Rules {
     layout: Layout,
     terminals: Vec<Value>,
     record: BTreeMap<String, Alerted>,
+    record_changed: bool,
     pending: BTreeMap<String, Pending>,
+    /// A process's start time, for the `kudde.mute` label (mute-session D2).
+    start_of: fn(i64) -> Option<u64>,
 }
 
 impl Rules {
@@ -96,8 +136,11 @@ impl Rules {
             .flatten()
             .filter_map(|(address, e)| {
                 let alerted = Alerted {
-                    word: Word::parse(e["state"].as_str()?)?,
-                    turn: e["turn"].as_u64()?,
+                    key: AlertKey {
+                        word: Word::parse(e["state"].as_str()?)?,
+                        turn: e["turn"].as_u64()?,
+                        process: e["process"].as_str().and_then(mute::parse),
+                    },
                     cleared: e["cleared"] == true,
                 };
                 Some((address.clone(), alerted))
@@ -109,8 +152,15 @@ impl Rules {
             layout: Layout::Unreadable(herdr_proto::layout::NO_DOCUMENT.into()),
             terminals: Vec::new(),
             record,
+            record_changed: false,
             pending: BTreeMap::new(),
+            start_of: herdr_proto::mute::proc_start,
         }
+    }
+
+    /// How a process's start time is read (`/proc` on the desk; a table in tests).
+    pub fn set_proc_start(&mut self, start_of: fn(i64) -> Option<u64>) {
+        self.start_of = start_of;
     }
 
     pub fn set_layout(&mut self, layout: Layout) {
@@ -131,39 +181,55 @@ impl Rules {
         let now = self.current();
         let mut actions = Vec::new();
 
-        // Alerted terminals that left needs-you, or went away.
+        // Alerted terminals that left needs-you, or went away. A muted one's
+        // alert counts as cleared without a push (mute-session D2).
         self.record.retain(|address, a| {
             let here = now.get(address);
-            let still = here.is_some_and(|(w, _)| w.is_some_and(Word::needs_you));
-            if a.word.needs_you() && !a.cleared && !still {
+            let same = here.is_some_and(|t| a.key.same_process(t.process));
+            let still = same && here.and_then(|t| t.word).is_some_and(Word::needs_you);
+            let muted = here.is_some_and(|t| t.muted);
+            if a.key.word.needs_you() && !a.cleared && (!still || muted) {
                 a.cleared = true;
-                actions.push(Action::Cleared {
-                    terminal: address.clone(),
-                });
+                self.record_changed = true;
+                if !muted {
+                    actions.push(Action::Cleared {
+                        terminal: address.clone(),
+                    });
+                }
             }
-            here.is_some()
+            self.record_changed |= !same;
+            same
         });
 
         // A state not alerted yet starts its delay; one that moved on cancels it.
         self.pending.retain(|address, p| {
             now.get(address)
-                .is_some_and(|(w, turn)| *w == Some(p.word) && *turn == p.turn)
+                .and_then(Current::key)
+                .is_some_and(|key| p.key.matches(key))
         });
-        for (address, (word, turn)) in &now {
-            let Some(word) = *word else { continue };
-            let alerted = self
-                .record
-                .get(address)
-                .is_some_and(|a| a.word == word && a.turn == *turn);
-            if !alerted && !self.pending.contains_key(address) {
-                self.pending.insert(
-                    address.clone(),
-                    Pending {
-                        word,
-                        turn: *turn,
-                        due_ms: now_ms + self.grace_ms,
-                    },
-                );
+        for (address, current) in &now {
+            let Some(key) = current.key() else { continue };
+            if let Some(a) = self.record.get_mut(address).filter(|a| a.key.matches(key)) {
+                if let Some(process) = key.process
+                    && a.key
+                        .process
+                        .is_none_or(|old| old.start.is_none() && process.start.is_some())
+                {
+                    a.key.process = Some(process);
+                    self.record_changed = true;
+                }
+                continue;
+            }
+            if current.muted {
+                self.pending.remove(address);
+                self.record
+                    .insert(address.clone(), Alerted { key, cleared: true });
+                self.record_changed = true;
+            } else {
+                self.pending.entry(address.clone()).or_insert(Pending {
+                    key,
+                    due_ms: now_ms + self.grace_ms,
+                });
             }
         }
         actions
@@ -187,20 +253,24 @@ impl Rules {
             let Some((name, place)) = rows.get(&address) else {
                 continue;
             };
-            let kind = self.kind(&address, p.word);
+            let muted = self.muted(&address);
             self.record.insert(
                 address.clone(),
                 Alerted {
-                    word: p.word,
-                    turn: p.turn,
-                    cleared: false,
+                    key: p.key,
+                    cleared: muted,
                 },
             );
+            self.record_changed = true;
+            if muted {
+                continue;
+            }
+            let kind = self.kind(&address, p.key.word);
             actions.push(Action::Alert {
                 terminal: address,
                 name: name.clone(),
                 place: place.clone(),
-                state: p.word,
+                state: p.key.word,
                 kind,
             });
         }
@@ -213,15 +283,15 @@ impl Rules {
         let rows = self.names();
         self.record
             .iter()
-            .filter(|(_, a)| a.word.needs_you() && !a.cleared)
+            .filter(|(address, a)| a.key.word.needs_you() && !a.cleared && !self.muted(address))
             .filter_map(|(address, a)| {
                 let (name, place) = rows.get(address)?;
                 Some(Action::Alert {
                     terminal: address.clone(),
                     name: name.clone(),
                     place: place.clone(),
-                    state: a.word,
-                    kind: self.kind(address, a.word),
+                    state: a.key.word,
+                    kind: self.kind(address, a.key.word),
                 })
             })
             .collect()
@@ -251,13 +321,25 @@ impl Rules {
         self.pending.values().map(|p| p.due_ms).min()
     }
 
-    /// What to persist: `{"terminals": {address: {state, turn, cleared}}}`.
+    pub(crate) fn record_changed(&self) -> bool {
+        self.record_changed
+    }
+
+    pub(crate) fn record_saved(&mut self) {
+        self.record_changed = false;
+    }
+
+    /// What to persist: state, turn, cleared and, when known, the process.
     pub fn record(&self) -> Value {
         let terminals: Map<String, Value> = self
             .record
             .iter()
             .map(|(address, a)| {
-                let entry = json!({"state": a.word.as_str(), "turn": a.turn, "cleared": a.cleared});
+                let mut entry =
+                    json!({"state": a.key.word.as_str(), "turn": a.key.turn, "cleared": a.cleared});
+                if let Some(process) = a.key.process {
+                    entry["process"] = json!(mute::value(process.pid, process.start));
+                }
                 (address.clone(), entry)
             })
             .collect();
@@ -265,7 +347,7 @@ impl Rules {
     }
 
     /// Every agent the tracker lists: what it would alert as, and its turn.
-    fn current(&self) -> BTreeMap<String, (Option<Word>, u64)> {
+    fn current(&self) -> BTreeMap<String, Current> {
         self.tracker
             .rows()
             .into_iter()
@@ -276,17 +358,35 @@ impl Rules {
                     Attention::Done => Some(Word::Done),
                     Attention::Working | Attention::Idle => None,
                 };
-                let turn = self
-                    .terminal(&r.address)
-                    .and_then(|t| t["turn"].as_u64())
-                    .unwrap_or(0);
-                (r.address, (word, turn))
+                let terminal = self.terminal(&r.address);
+                let turn = terminal.and_then(|t| t["turn"].as_u64()).unwrap_or(0);
+                let process = terminal.and_then(mute::foreground_pid).map(|pid| Mute {
+                    pid,
+                    start: (self.start_of)(pid),
+                });
+                let muted =
+                    terminal.is_some_and(|t| mute::matches(t, |_| process.and_then(|p| p.start)));
+                (
+                    r.address,
+                    Current {
+                        word,
+                        turn,
+                        process,
+                        muted,
+                    },
+                )
             })
             .collect()
     }
 
     fn terminal(&self, address: &str) -> Option<&Value> {
         self.terminals.iter().find(|t| t["address"] == address)
+    }
+
+    /// Its `kudde.mute` label names the process in front (mute-session D1, D2).
+    fn muted(&self, address: &str) -> bool {
+        self.terminal(address)
+            .is_some_and(|t| herdr_proto::mute::matches(t, self.start_of))
     }
 
     /// In a pane of the layout, or labelled with a space the desk will place
@@ -656,6 +756,227 @@ mod tests {
         r.observe(&[agent("t1", "idle", 1)], 1_000);
         assert_eq!(r.observe(&[quit("t1", 1)], 2_000), vec![]);
         assert_eq!(r.due(1_000 + GRACE), vec![]);
+    }
+
+    // ---- mute-session: a terminal labelled `kudde.mute` for its agent's process.
+
+    /// Process 4242 started at 9001; every other process at 1.
+    fn starts(pid: i64) -> Option<u64> {
+        Some(if pid == 4242 { 9001 } else { 1 })
+    }
+
+    fn muting() -> Rules {
+        let mut r = rules();
+        r.set_proc_start(starts);
+        r
+    }
+
+    /// An agent whose foreground process is `pid`, its terminal labelled `label`.
+    fn agent_in(address: &str, state: &str, turn: u64, pid: i64, label: Option<&str>) -> Value {
+        let mut t = agent(address, state, turn);
+        t["foreground"] = json!({"pid": pid, "name": "claude", "argv": ["claude"], "cwd": "/w"});
+        if let Some(label) = label {
+            t["labels"] = json!({ "kudde.mute": label });
+        }
+        t
+    }
+
+    const MUTED: Option<&str> = Some("4242:9001");
+
+    #[test]
+    fn a_muted_agent_sends_no_alert_and_no_cleared() {
+        let mut r = muting();
+        let m = |state: &str, turn| agent_in("t1", state, turn, 4242, MUTED);
+        r.observe(&[m("working", 0)], 0);
+        assert_eq!(r.observe(&[m("blocked", 0)], 1_000), vec![]);
+        assert_eq!(r.due(1_000 + GRACE), vec![]);
+        assert_eq!(
+            r.open_alerts(),
+            vec![],
+            "a phone registering now gets nothing"
+        );
+        assert_eq!(r.observe(&[m("working", 0)], 50_000), vec![], "no cleared");
+        r.observe(&[m("idle", 1)], 60_000);
+        assert_eq!(r.due(60_000 + GRACE), vec![], "no finish");
+        r.observe(&[m("error", 1)], 100_000);
+        assert_eq!(r.due(100_000 + GRACE), vec![], "no error");
+        assert_eq!(r.observe(&[], 200_000), vec![], "gone: no cleared");
+    }
+
+    #[test]
+    fn muting_while_an_alert_is_shown_sends_no_cleared_for_it() {
+        let mut r = muting();
+        r.observe(&[agent_in("t1", "working", 0, 4242, None)], 0);
+        r.observe(&[agent_in("t1", "blocked", 0, 4242, None)], 0);
+        assert_eq!(r.due(GRACE), vec![alert("t1", Word::Blocked)]);
+        let muted = agent_in("t1", "blocked", 0, 4242, MUTED);
+        assert_eq!(r.observe(&[muted], 40_000), vec![], "muting pushes nothing");
+        assert_eq!(r.open_alerts(), vec![]);
+        let answered = agent_in("t1", "working", 0, 4242, MUTED);
+        assert_eq!(r.observe(&[answered], 50_000), vec![]);
+    }
+
+    #[test]
+    fn a_label_naming_another_process_alerts_as_usual() {
+        // Another id; the same id started at another time.
+        for label in ["4243:9001", "4242:9002", "4242:1", "4243"] {
+            let mut r = muting();
+            r.observe(&[agent_in("t1", "working", 0, 4242, Some(label))], 0);
+            r.observe(&[agent_in("t1", "blocked", 0, 4242, Some(label))], 0);
+            assert_eq!(r.due(GRACE), vec![alert("t1", Word::Blocked)], "{label}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_label_alerts_as_usual() {
+        for label in [
+            "",
+            "abc",
+            "4242:",
+            ":9001",
+            "4242:9001:1",
+            "-4242",
+            "4242:x",
+            " 4242:9001",
+        ] {
+            let mut r = muting();
+            r.observe(&[agent_in("t1", "working", 0, 4242, Some(label))], 0);
+            r.observe(&[agent_in("t1", "blocked", 0, 4242, Some(label))], 0);
+            assert_eq!(r.due(GRACE), vec![alert("t1", Word::Blocked)], "{label:?}");
+            let answered = agent_in("t1", "working", 0, 4242, Some(label));
+            assert_eq!(
+                r.observe(&[answered], 40_000),
+                vec![cleared("t1")],
+                "{label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_label_alerts_as_usual() {
+        let mut r = muting();
+        r.observe(&[agent_in("t1", "working", 0, 4242, None)], 0);
+        r.observe(&[agent_in("t1", "idle", 1, 4242, None)], 0);
+        assert_eq!(r.due(GRACE), vec![alert("t1", Word::Done)]);
+    }
+
+    #[test]
+    fn a_new_process_in_the_same_terminal_alerts() {
+        let mut r = muting();
+        r.observe(&[agent_in("t1", "working", 0, 4242, MUTED)], 0);
+        r.observe(&[agent_in("t1", "idle", 1, 4242, MUTED)], 1_000);
+        assert_eq!(r.due(1_000 + GRACE), vec![]);
+        // It quits to its shell; Claude Code is started again there. The label stays.
+        let mut shell = agent_in("t1", "idle", 1, 50, MUTED);
+        shell["status"] = Value::Null;
+        r.observe(&[shell], 100_000);
+        r.observe(&[agent_in("t1", "working", 1, 4300, MUTED)], 110_000);
+        r.observe(&[agent_in("t1", "blocked", 1, 4300, MUTED)], 120_000);
+        assert_eq!(r.due(120_000 + GRACE), vec![alert("t1", Word::Blocked)]);
+    }
+
+    #[test]
+    fn a_replacement_with_another_pid_alerts_without_a_shell_update() {
+        let mut r = muting();
+        r.observe(&[agent_in("t1", "blocked", 1, 4242, MUTED)], 0);
+        assert!(r.due(GRACE).is_empty());
+        r.observe(&[agent_in("t1", "blocked", 1, 4300, MUTED)], 2 * GRACE);
+        assert_eq!(r.due(3 * GRACE), vec![alert("t1", Word::Blocked)]);
+    }
+
+    #[test]
+    fn a_replacement_with_the_same_pid_and_another_start_alerts_after_restart() {
+        let mut r = muting();
+        r.observe(&[agent_in("t1", "blocked", 1, 4242, MUTED)], 0);
+        assert!(r.due(GRACE).is_empty());
+
+        let mut r = Rules::new(GRACE, &r.record());
+        r.set_proc_start(|_| Some(9002));
+        r.observe(&[agent_in("t1", "blocked", 1, 4242, MUTED)], 2 * GRACE);
+        assert_eq!(r.due(3 * GRACE), vec![alert("t1", Word::Blocked)]);
+    }
+
+    #[test]
+    fn after_unmuting_the_next_turns_end_alerts_not_the_muted_one() {
+        let mut r = muting();
+        r.observe(&[agent_in("t1", "working", 0, 4242, MUTED)], 0);
+        r.observe(&[agent_in("t1", "idle", 1, 4242, MUTED)], 1_000);
+        assert_eq!(r.due(1_000 + GRACE), vec![]);
+        // Unmuted: the label is removed.
+        r.observe(&[agent_in("t1", "idle", 1, 4242, None)], 100_000);
+        assert_eq!(
+            r.due(100_000 + GRACE),
+            vec![],
+            "the finish seen while muted"
+        );
+        r.observe(&[agent_in("t1", "working", 1, 4242, None)], 200_000);
+        r.observe(&[agent_in("t1", "idle", 2, 4242, None)], 210_000);
+        assert_eq!(r.due(210_000 + GRACE), vec![alert("t1", Word::Done)]);
+    }
+
+    #[test]
+    fn unmuting_within_the_delay_keeps_the_muted_block_handled() {
+        let mut r = muting();
+        r.observe(&[agent_in("t1", "working", 0, 4242, MUTED)], 0);
+        r.observe(&[agent_in("t1", "blocked", 0, 4242, MUTED)], 1_000);
+        r.observe(&[agent_in("t1", "blocked", 0, 4242, None)], 2_000);
+        assert!(r.due(1_000 + GRACE).is_empty());
+        // No fresh delay starts at the Unmute either.
+        assert_eq!(r.next_due(), None);
+        assert!(r.due(2_000 + GRACE).is_empty());
+    }
+
+    #[test]
+    fn unmuting_within_the_delay_keeps_the_muted_finish_handled() {
+        let mut r = muting();
+        r.observe(&[agent_in("t1", "working", 0, 4242, MUTED)], 0);
+        r.observe(&[agent_in("t1", "idle", 1, 4242, MUTED)], 1_000);
+        r.observe(&[agent_in("t1", "idle", 1, 4242, None)], 2_000);
+        assert!(r.due(1_000 + GRACE).is_empty());
+        // No fresh delay starts at the Unmute either.
+        assert_eq!(r.next_due(), None);
+        assert!(r.due(2_000 + GRACE).is_empty());
+
+        r.observe(&[agent_in("t1", "working", 1, 4242, None)], 40_000);
+        r.observe(&[agent_in("t1", "idle", 2, 4242, None)], 41_000);
+        assert_eq!(r.due(41_000 + GRACE), vec![alert("t1", Word::Done)]);
+    }
+
+    #[test]
+    fn a_label_with_the_pid_alone_mutes_that_pid() {
+        let mut r = muting();
+        r.observe(&[agent_in("t1", "working", 0, 4242, Some("4242"))], 0);
+        r.observe(&[agent_in("t1", "blocked", 0, 4242, Some("4242"))], 0);
+        assert_eq!(r.due(GRACE), vec![]);
+    }
+
+    #[test]
+    fn a_start_that_cannot_be_read_mutes_nothing() {
+        let mut r = rules();
+        r.set_proc_start(|_| None);
+        r.observe(&[agent_in("t1", "working", 0, 4242, MUTED)], 0);
+        r.observe(&[agent_in("t1", "blocked", 0, 4242, MUTED)], 0);
+        assert_eq!(r.due(GRACE), vec![alert("t1", Word::Blocked)]);
+    }
+
+    #[test]
+    fn muting_one_agent_leaves_the_others_alerting() {
+        let mut r = muting();
+        r.observe(
+            &[
+                agent_in("t1", "working", 0, 4242, MUTED),
+                agent_in("t2", "working", 0, 4300, None),
+            ],
+            0,
+        );
+        r.observe(
+            &[
+                agent_in("t1", "blocked", 0, 4242, MUTED),
+                agent_in("t2", "blocked", 0, 4300, None),
+            ],
+            0,
+        );
+        assert_eq!(r.due(GRACE), vec![alert("t2", Word::Blocked)]);
     }
 
     #[test]

@@ -69,6 +69,14 @@ import dev.kudde.android.ui.theme.KuddeType
  */
 class TitleBarMenuItem(val label: String, val icon: LineIcon?, val spoken: String? = null, val onClick: () -> Unit, val checked: Boolean? = null)
 
+/** "Mute alerts", or "Unmute alerts" while [muted] (mute-session); [onMute] gets the state asked for. */
+@Composable
+fun muteMenuItem(muted: Boolean, onMute: (Boolean) -> Unit): TitleBarMenuItem = TitleBarMenuItem(
+    stringResource(if (muted) R.string.menu_unmute_alerts else R.string.menu_mute_alerts),
+    if (muted) LineIcon.Bell else LineIcon.BellOff,
+    onClick = { onMute(!muted) },
+)
+
 /** Whether the title bar's menu is open; the screen holds it, so a test can read it without a frame. */
 class TitleBarMenuState(open: Boolean = false) {
     var open by mutableStateOf(open)
