@@ -492,6 +492,7 @@ fn outcome_table() {
         Outcome::Ok(kudde_changes::List {
             top: "/work/website".into(),
             base: Base::EmptyTree(ObjectFormat::Sha1),
+            head: None,
             entries: vec![],
             capped: false,
         })
@@ -504,7 +505,12 @@ fn outcome_table() {
     assert!(matches!(
         drive(vec![
             top.clone(),
-            ran(Some(0), "sha1\nabc\n", "", false),
+            ran(
+                Some(0),
+                "sha1\ncccccccccccccccccccccccccccccccccccccccc\n",
+                "",
+                false
+            ),
             Exec::SpawnFailed
         ]),
         Outcome::Failed(None)
@@ -515,7 +521,12 @@ fn outcome_table() {
     assert!(matches!(
         drive(vec![
             top.clone(),
-            ran(Some(0), "sha1\nabc\n", "", false),
+            ran(
+                Some(0),
+                "sha1\ncccccccccccccccccccccccccccccccccccccccc\n",
+                "",
+                false
+            ),
             status.clone(),
             ran(Some(1), "", "", false),
         ]),
@@ -524,7 +535,12 @@ fn outcome_table() {
     assert!(matches!(
         drive(vec![
             top,
-            ran(Some(0), "sha1\nabc\n", "", false),
+            ran(
+                Some(0),
+                "sha1\ncccccccccccccccccccccccccccccccccccccccc\n",
+                "",
+                false
+            ),
             status,
             ran(Some(2), "", "fatal: grep broke\n", false),
         ]),

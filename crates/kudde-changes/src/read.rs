@@ -4,7 +4,7 @@
 
 use crate::call::{Shape, build};
 use crate::parse::{Counts, StatusEntry, parse_counts, parse_grep_counts, parse_status};
-use crate::{Base, Call, ObjectFormat, Path};
+use crate::{Base, Call, ObjectFormat, Oid, Path};
 
 /// The most entries a list holds (spec: "Showing the first 1,000 changed
 /// files").
@@ -29,22 +29,33 @@ pub enum Exec {
 }
 
 impl Exec {
-    /// A `machine.exec` result (`stdout` and `stderr` in base64).
+    /// A `machine.exec` result (`stdout` and `stderr` in base64). One
+    /// outside the core's `ExecResult` schema is an error, never empty
+    /// output (Codex 287): `stdout`, `stderr`, `truncated` and `timed_out`
+    /// present and typed, `code` a 32-bit integer or null.
     pub fn from_result(result: &serde_json::Value) -> Exec {
+        Self::checked(result).unwrap_or_else(|| Exec::Error("malformed reply".to_owned()))
+    }
+
+    fn checked(result: &serde_json::Value) -> Option<Exec> {
         use base64::Engine;
         let b64 = |k: &str| {
-            result[k]
-                .as_str()
-                .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
-                .unwrap_or_default()
+            base64::engine::general_purpose::STANDARD
+                .decode(result.get(k)?.as_str()?)
+                .ok()
         };
-        Exec::Ran {
-            code: result["code"].as_i64().map(|c| c as i32),
-            stdout: b64("stdout"),
-            stderr: b64("stderr"),
-            truncated: result["truncated"] == true,
-            timed_out: result["timed_out"] == true,
-        }
+        let flag = |k: &str| result.get(k)?.as_bool();
+        let code = match result.get("code") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(c) => Some(i32::try_from(c.as_i64()?).ok()?),
+        };
+        Some(Exec::Ran {
+            code,
+            stdout: b64("stdout")?,
+            stderr: b64("stderr")?,
+            truncated: flag("truncated")?,
+            timed_out: flag("timed_out")?,
+        })
     }
 }
 
@@ -88,6 +99,7 @@ pub struct Entry {
 pub struct List {
     pub top: String,
     pub base: Base,
+    pub head: Option<Oid>,
     pub entries: Vec<Entry>,
     /// More entries than [`ENTRIES_MAX`], or the status output was cut.
     pub capped: bool,
@@ -116,6 +128,7 @@ pub struct Reader {
     stage: Stage,
     top: String,
     base: Base,
+    head: Option<Oid>,
     status: Vec<StatusEntry>,
     capped: bool,
     entries: Vec<Entry>,
@@ -180,6 +193,7 @@ impl Reader {
             stage: Stage::Top,
             top: String::new(),
             base: Base::Head,
+            head: None,
             status: Vec::new(),
             capped: false,
             entries: Vec::new(),
@@ -249,10 +263,11 @@ impl Reader {
                     Some("sha256") => ObjectFormat::Sha256,
                     _ => return Err(Outcome::Failed(None)),
                 };
-                let id = lines.next().is_some_and(|l| !l.trim().is_empty());
-                self.base = match (code, id) {
+                let id = lines.next().filter(|l| !l.trim().is_empty());
+                self.head = id.and_then(Oid::parse);
+                self.base = match (code, self.head.is_some()) {
                     (0, true) => Base::Head,
-                    (1, false) => Base::EmptyTree(format),
+                    (1, false) if id.is_none() => Base::EmptyTree(format),
                     _ => return Err(Outcome::Failed(None)),
                 };
                 Ok(self.run(Stage::Status, Shape::Status))
@@ -350,6 +365,7 @@ impl Reader {
                 Err(Outcome::Ok(List {
                     top: std::mem::take(&mut self.top),
                     base: self.base,
+                    head: self.head.take(),
                     entries: std::mem::take(&mut self.entries),
                     capped: self.capped,
                 }))

@@ -404,6 +404,8 @@ pub(crate) struct Conn {
     pub epoch: u64,
     pub client: Client,
     pub sizes: watch::Receiver<Sizes>,
+    /// The desk's Git on this connection (branch-commits design D5).
+    pub git: changes::GitProbe,
 }
 
 fn sizes_of(lines: &EventLines) -> HashMap<String, (u16, u16)> {
@@ -1412,6 +1414,7 @@ async fn attempt(hub: &Arc<HubCore>, name: &str, epoch: u64, target: Target) -> 
             epoch,
             client: client.clone(),
             sizes: sizes_rx,
+            git: Default::default(),
         },
     );
     let _guard = ConnGuard {

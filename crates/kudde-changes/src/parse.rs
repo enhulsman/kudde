@@ -18,6 +18,8 @@ pub struct Raw {
 pub struct Counts {
     pub raw: HashMap<Vec<u8>, Raw>,
     pub numstat: HashMap<Vec<u8>, Option<(u64, u64)>>,
+    /// The paths of the raw records, in git's order.
+    pub order: Vec<Vec<u8>>,
 }
 
 pub fn parse_counts(out: &[u8]) -> Counts {
@@ -33,6 +35,7 @@ pub fn parse_counts(out: &[u8]) -> Counts {
             if let [om, nm, _, _, letter, ..] = fields[..]
                 && !letter.is_empty()
             {
+                c.order.push(path.to_vec());
                 c.raw.insert(
                     path.to_vec(),
                     Raw {
