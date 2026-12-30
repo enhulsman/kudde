@@ -1,7 +1,7 @@
 //! Reading a log's new lines by byte offset. `file.read` counts lines, caps a
 //! read at 8 MB and refuses files over 64 MB; most of a big log is request
 //! records and base64 images the chat never shows. So the phone runs
-//! [`SCRIPT`] through `machine.exec`: Linux /proc, sh, stat, tail, head, wc, od and awk.
+//! [`SCRIPT`] through `machine.exec`: Linux /proc, sh, stat, tail, head, wc, od, tr and awk.
 //!
 //! `sh -c SCRIPT sh <path> <start> [<end>]`: start is a byte position (a
 //! previous [`Chunk::next`] to read on, or an earlier one to read back), or
@@ -42,7 +42,8 @@
 /// The most a read spans: 7.5 MB, under `machine.exec`'s output limit.
 pub const READ_MAX: u64 = 7_864_320;
 
-pub const SCRIPT: &str = r#"f=$1; o=$2; e=$3; max=7864320
+pub const SCRIPT: &str = concat!(
+    r#"f=$1; o=$2; e=$3; max=7864320
 [ -r "$f" ] || { echo missing; exit 0; }
 # Pin this file so a rename cannot mix one file's identity with another's bytes.
 exec 3< "$f"
@@ -60,7 +61,12 @@ id=$(stat -Lc '%d:%i' "$f" 2>/dev/null) && echo "file $id"
 n=$((e - o))
 if [ "$n" -le 0 ]; then echo "from $o"; echo "next $o"; exit 0; fi
 HC_TAIL_F=$f; export HC_TAIL_F
-tail -c +$((o + 1)) "$f" | head -c "$n" | LC_ALL=C awk -v start="$o" -v skip="$skip" -v total="$n" -v size="$s" -v nl="$nl" -v max="$max" -v omax=8000000 '
+# A NUL becomes 0x01 before awk (review 158): BusyBox awk ends a record at a
+# NUL and the others let it past the control check; 0x01 keeps every byte
+# count and is refused by strok, and no valid record holds either raw.
+tail -c +$((o + 1)) "$f" | head -c "$n" | tr '\000' '\001' | LC_ALL=C awk -v start="$o" -v skip="$skip" -v total="$n" -v size="$s" -v nl="$nl" -v max="$max" -v omax=8000000 '"#,
+    json_awk!(),
+    r#"
 # Recognize only the canonical key order at byte zero, within 400 bytes.
 # Any deviation costs bytes instead of losing a potentially relevant record,
 # except for calls and their outputs: once the envelope names one, anything
@@ -94,20 +100,6 @@ function outhead(h) {
 function hidden(h) {
   return index(h, "{\"type\":\"api-request") == 1 || codex(h) == 1
 }
-# Decode ASCII escapes in keys before deciding whether a value is an image URL.
-function keytext(s,   out,i,c,h,a,b) {
-  out = ""
-  for (i=1; i<=length(s); i++) {
-    c=substr(s,i,1)
-    if (c == "\\" && substr(s,i+1,3) == "u00") {
-      h=tolower(substr(s,i+4,2)); a=index("0123456789abcdef",substr(h,1,1))-1; b=index("0123456789abcdef",substr(h,2,1))-1
-      if (a>=0 && b>=0) { out=out sprintf("%c",a*16+b); i+=5; continue }
-    }
-    if (c == "\\") { i++; c=substr(s,i,1) }
-    out=out c
-  }
-  return out
-}
 function scrub(s,   i,j,k,c,value,key,out,last) {
   last=1; key=""; out=""
   for (i=1; i<=length(s); i++) {
@@ -122,7 +114,7 @@ function scrub(s,   i,j,k,c,value,key,out,last) {
     }
     value=substr(s,k+1,i-k-1)
     j=i+1; while (substr(s,j,1) ~ /[ \t\r\n]/) j++
-    if (substr(s,j,1) == ":") key=keytext(value)
+    if (substr(s,j,1) == ":") key=unesc(value)
     else {
       if (key == "image_url" && value !~ /^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+\/=]+$/) {
         out=out substr(s,last,k-last) "\"\""; last=i+1
@@ -131,6 +123,26 @@ function scrub(s,   i,j,k,c,value,key,out,last) {
     }
   }
   return out substr(s,last)
+}
+# Codex session header: only its working folder and version leave the desk, the
+# phone reads nothing else of it (instructions and account ids stay). Read by
+# its grammar and its decoded keys (review 133: an escaped `t\u0079pe` passed
+# the whole header). Returns the projected record, "" for a well-formed
+# record that is no session header, or "-" for one that does not parse
+# cleanly or names its type twice (dropped rather than passed on).
+function plain(v) { return v ~ /^"/ ? v : "" }
+function meta(s,   t,ts,cwd,ver,o,v) {
+  # Any key it projects named twice is ambiguous: refused (review 143).
+  if (!jwalk(s) || JN["type"] > 1 || JN["payload"] > 1 || JN["timestamp"] > 1) return "-"
+  if (JN["payload" SUBSEP "cwd"] > 1 || JN["payload" SUBSEP "cli_version"] > 1) return "-"
+  t=J["type"]
+  if (t !~ /^"/) return ""
+  v=unesc(substr(t,2,length(t)-2)); if (BAD) return "-"
+  if (v != "session_meta") return ""
+  ts=plain(J["timestamp"]); cwd=plain(J["payload" SUBSEP "cwd"]); ver=plain(J["payload" SUBSEP "cli_version"])
+  o=(cwd != "" ? "\"cwd\":" cwd : "")
+  if (ver != "") o=o (o != "" ? "," : "") "\"cli_version\":" ver
+  return "{" (ts != "" ? "\"timestamp\":" ts "," : "") "\"type\":\"session_meta\",\"payload\":{" o "}}"
 }
 BEGIN { from = -1 }
 {
@@ -146,8 +158,12 @@ BEGIN { from = -1 }
   if (kind == 3) p = at " " outhead(hd)
   else if (kind == 4) p = "drop " at
   else {
+    src = $0
+    # A header names session_meta plainly or through escapes; either way the
+    # record is read whole, and one that does not parse cleanly is dropped.
+    if (index(src, "session_meta") || index(src, "\\u")) { src = meta(src); if (src == "-") next; if (src == "") src = $0 }
     # Raw log references have no provenance, including escaped keys and values.
-    line = (index($0, "image_url") || index($0, "\\u")) ? scrub($0) : $0
+    line = (index(src, "image_url") || index(src, "\\u")) ? scrub(src) : src
     out = ""; k = 0
     while (match(line, /"(data|base64)":"[A-Za-z0-9+\/=]+"|"image_url":"data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+\/=]+"/)) {
       key = substr(line, RSTART + 1, 9) == "image_url" ? "image_url" : (substr(line, RSTART + 1, 4) == "data" ? "data" : "base64")
@@ -201,7 +217,8 @@ END {
   if (from < 0) from = start + used
   print "from " from; print "next " (start + used)
 }'
-"#;
+"#
+);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chunk {

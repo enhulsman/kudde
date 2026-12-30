@@ -75,6 +75,7 @@ import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -99,6 +100,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -137,6 +139,7 @@ import uniffi.kudde_mobile.RowKeyTap
 import uniffi.kudde_mobile.TermPhase
 import kotlin.math.floor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 // The terminal screen (renders 3, 4, 4b, 5; terminal-view and terminal-input
@@ -296,7 +299,7 @@ fun TerminalScreen(
     Box(modifier.fillMaxSize().background(c.chrome)) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             TitleBar(
-                ui.header, actions,
+                ui.header, actions, ui.key,
                 map = ui.map, onMap = onMap,
                 switch = onChat?.let { toChat -> @Composable { ViewSwitchIcon(toChat = true, toChat) } },
                 menu = listOfNotNull(
@@ -385,10 +388,15 @@ interface TerminalInputHandle {
  * out, the gauge gives way first, then the name ([titleBarFit]). Swipes step
  * through the open tab's panes and the agents that want you.
  */
+/** The title's opacity while it fades, for tests (issue 97). */
+internal val TitleOpacity = SemanticsPropertyKey<Float>("TitleOpacity")
+
 @Composable
 internal fun TitleBar(
     header: TerminalHeader,
     actions: TerminalActions,
+    /** The terminal the bar shows: the title fades only when this changes (issue 97). */
+    subject: AgentKey?,
     map: TitleMap? = null,
     onMap: (() -> Unit)? = null,
     gauge: (@Composable () -> Unit)? = null,
@@ -400,13 +408,44 @@ internal fun TitleBar(
     val view = LocalView.current
     val context = LocalContext.current
     val density = LocalDensity.current
-    var shownHeader by remember { mutableStateOf(header) }
+    // A step to another terminal fades the old title out, then shows the new one at full
+    // strength. The same terminal's new title (a spinner frame, a rename) shows at once:
+    // fading on every change kept a spinning agent's title blank most of the time (issue 97).
+    var shownSubject by remember { mutableStateOf(subject) }
+    var heldHeader by remember { mutableStateOf(header) }
+    val fading = subject != shownSubject
+    val shownHeader = if (fading) heldHeader else header
+    SideEffect { if (!fading) heldHeader = header }
     val titleOpacity = remember { Animatable(1f) }
-    LaunchedEffect(header) {
-        if (shownHeader != header) {
-            if (animationsOn(context)) titleOpacity.animateTo(0f, tween(AgentMotion.titleFadeMs))
-            shownHeader = header
+    // One outgoing fade on its original clock: a step on to a third terminal neither restarts
+    // nor extends it, and when it ends the bar shows the latest subject (review 133). It runs
+    // in a scope not keyed on the subject, so only a step back to the shown terminal cancels it.
+    val latestSubject by rememberUpdatedState(subject)
+    val fadeScope = rememberCoroutineScope()
+    val fadeJob = remember { arrayOfNulls<Job>(1) }
+    LaunchedEffect(subject) {
+        if (subject == shownSubject) {
+            // A step back mid-fade (or no step at all) leaves nothing to fade.
+            fadeJob[0]?.cancel()
+            fadeJob[0] = null
             titleOpacity.snapTo(1f)
+        } else if (!animationsOn(context)) {
+            shownSubject = subject
+            titleOpacity.snapTo(1f)
+        } else if (fadeJob[0]?.isActive != true) {
+            fadeJob[0] = fadeScope.launch {
+                titleOpacity.animateTo(0f, tween(AgentMotion.titleFadeMs))
+                // The new title composes unseen first: restoring the opacity in the same frame
+                // showed the old title at full strength for one frame. A step on during that
+                // frame finds this job still running and leaves it to the job (review 143), so
+                // the job looks again and composes the newest subject before it shows.
+                do {
+                    shownSubject = latestSubject
+                    withFrameNanos { }
+                } while (shownSubject != latestSubject)
+                titleOpacity.snapTo(1f)
+                fadeJob[0] = null
+            }
         }
     }
     val threshold = with(density) { SWIPE_STEP.toPx() }
@@ -468,6 +507,8 @@ internal fun TitleBar(
     Row(
         Modifier
             .fillMaxWidth()
+            // Read by tests only (issue 97): no screen reader speaks a custom key.
+            .semantics { this[TitleOpacity] = titleOpacity.value }
             // Grows with large font sizes, so the place line is never cut (accessibility spec).
             .heightIn(min = KuddeLayout.terminalTitleHeight)
             .background(c.chrome)

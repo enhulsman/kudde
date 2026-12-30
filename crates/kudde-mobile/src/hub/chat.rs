@@ -858,11 +858,35 @@ async fn look_up(c: &Client, t: &Term) -> (Option<Lookup>, Option<u64>) {
     let got = c
         .call_timeout(
             "machine.exec",
-            json!({"argv": ["sh", "-c", locate::SCRIPT, "sh", pid.to_string()], "timeout": 20}),
+            json!({"argv": lookup_argv(agent, pid), "timeout": 20}),
             Duration::from_secs(30),
         )
         .await;
-    match got.ok().as_ref().and_then(exec_stdout) {
+    match got {
+        Ok(got) => lookup_answer(agent, &got),
+        Err(_) => (None, None),
+    }
+}
+
+/// The lookup script's arguments: it is told which agent, so the desk sends
+/// only what that agent's lookup needs.
+fn lookup_argv(agent: kudde_chat::Agent, pid: i64) -> Vec<String> {
+    let word = match agent {
+        kudde_chat::Agent::Claude => "claude",
+        kudde_chat::Agent::Codex => "codex",
+    };
+    ["sh", "-c", locate::SCRIPT, "sh", &pid.to_string(), word]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+/// What an exec answer of the lookup script decides; `None` without one. A
+/// cut or late answer decides nothing (review 118), whatever part arrived.
+fn lookup_answer(agent: kudde_chat::Agent, got: &Value) -> (Option<Lookup>, Option<u64>) {
+    if got["truncated"] == true || got["timed_out"] == true {
+        return (Some(Lookup::Missed("the lookup was cut short")), None);
+    }
+    match exec_stdout(got) {
         Some(out) => {
             let probe = locate::parse_probe(&out);
             (Some(locate::decide_for(agent, &probe)), probe.proc_start)
@@ -2995,6 +3019,50 @@ impl Chat {
 mod tests {
     use super::*;
 
+    // Review 118 (high): a lookup answer that was cut or ran out of time
+    // decides nothing, whatever part of it arrived.
+    #[test]
+    fn a_cut_or_late_lookup_answer_decides_nothing() {
+        use base64::Engine as _;
+        let whole = "name codex\nprocstart 5\nrollout 100 /s/day/rollout-day-aaaaaaaa-1111-4111-8111-111111111111.jsonl\nend\n";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(whole);
+        let answer = |extra: Value| {
+            let mut v = json!({"stdout": b64, "code": 0, "truncated": false});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            v
+        };
+        let (got, start) = lookup_answer(kudde_chat::Agent::Codex, &answer(json!({})));
+        assert!(matches!(got, Some(Lookup::Found { .. })), "{got:?}");
+        assert_eq!(start, Some(5));
+        for extra in [json!({"truncated": true}), json!({"timed_out": true})] {
+            let (got, start) = lookup_answer(kudde_chat::Agent::Codex, &answer(extra.clone()));
+            assert_eq!(
+                got,
+                Some(Lookup::Missed("the lookup was cut short")),
+                "{extra}"
+            );
+            assert_eq!(start, None, "{extra}");
+        }
+        assert_eq!(
+            lookup_answer(kudde_chat::Agent::Codex, &json!({})),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn the_lookup_asks_the_desk_about_one_agent() {
+        assert_eq!(
+            lookup_argv(kudde_chat::Agent::Claude, 42)[4..],
+            ["42", "claude"]
+        );
+        assert_eq!(
+            lookup_argv(kudde_chat::Agent::Codex, 7)[4..],
+            ["7", "codex"]
+        );
+    }
+
     #[test]
     fn codex_copy_keeps_file_first_and_rejects_another_session() {
         let key = chat_images(
@@ -3107,14 +3175,17 @@ mod tests {
         .key
         .clone();
         assert_eq!(chat.image(key.clone()).unwrap(), b"copy");
-        std::fs::write(&file, b"file").unwrap();
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nfile").unwrap();
         assert_eq!(
             chat.image(key.clone()).unwrap(),
-            b"file",
+            b"\x89PNG\r\n\x1a\nfile",
             "recreated file wins over a cached copy"
         );
-        std::fs::write(&file, b"new-file").unwrap();
-        assert_eq!(chat.image(key.clone()).unwrap(), b"new-file");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nnew-file").unwrap();
+        assert_eq!(
+            chat.image(key.clone()).unwrap(),
+            b"\x89PNG\r\n\x1a\nnew-file"
+        );
         std::fs::remove_file(&file).unwrap();
         assert_eq!(chat.image(key.clone()).unwrap(), b"copy");
         assert!(!chat.images.lock().unwrap().contains_key(&key));
@@ -3236,14 +3307,17 @@ mod tests {
         .key
         .clone();
         assert_eq!(chat.image(key.clone()).unwrap(), b"copy");
-        std::fs::write(&file, b"file").unwrap();
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nfile").unwrap();
         assert_eq!(
             chat.image(key.clone()).unwrap(),
-            b"file",
+            b"\x89PNG\r\n\x1a\nfile",
             "recreated file wins over a cached copy"
         );
-        std::fs::write(&file, b"new-file").unwrap();
-        assert_eq!(chat.image(key.clone()).unwrap(), b"new-file");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nnew-file").unwrap();
+        assert_eq!(
+            chat.image(key.clone()).unwrap(),
+            b"\x89PNG\r\n\x1a\nnew-file"
+        );
         std::fs::remove_file(&file).unwrap();
         assert_eq!(chat.image(key.clone()).unwrap(), b"copy");
         assert!(!chat.images.lock().unwrap().contains_key(&key));
@@ -3255,8 +3329,11 @@ mod tests {
                 .unwrap(),
             b"copy"
         );
-        std::fs::write(&file, b"current-file").unwrap();
-        assert_eq!(chat.image(key.clone()).unwrap(), b"current-file");
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\ncurrent-file").unwrap();
+        assert_eq!(
+            chat.image(key.clone()).unwrap(),
+            b"\x89PNG\r\n\x1a\ncurrent-file"
+        );
         for mode in 1..=8 {
             failure.store(mode, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(chat.image(key.clone()), None, "failed recheck mode {mode}");

@@ -605,3 +605,393 @@ fn wire_a_failed_header_read_keeps_the_cursor_at_the_output() {
     assert!(chunk.text.is_empty(), "{out}");
     assert!(!out.lines().any(|l| l == "partial"), "{out}");
 }
+
+// Codex review 118 (high): the session header carries instructions and
+// account ids the phone never uses. It leaves the desk as its working folder
+// and version only, at its own offset, so later offsets do not move.
+const META: &str = concat!(
+    r#"{"timestamp":"2026-11-13T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"#,
+    r#""creator_account_id":"SENTINEL-ACCOUNT","id":"SENTINEL-ID","cwd":"/work/a\"pi","#,
+    r#""git":{"cwd":"SENTINEL-NESTED","branch":"SENTINEL-BRANCH"},"#,
+    r#""instructions":"SENTINEL-INSTRUCTIONS {\"cwd\":\"SENTINEL-QUOTED\"}","#,
+    r#""cli_version":"0.169.0","base_instructions":{"text":"SENTINEL-BASE"},"source":"cli"}}"#,
+    "\n"
+);
+
+fn json(line: &str) -> serde_json::Value {
+    serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"))
+}
+
+#[test]
+fn session_meta_leaves_the_desk_as_its_folder_and_version_only() {
+    let next = row("event_msg", "{\"type\":\"item_completed\"}");
+    let out = wire("meta", &format!("{META}{next}"));
+    assert!(!out.contains("SENTINEL"), "{out}");
+    let lines: Vec<(u64, &str)> = out
+        .lines()
+        .filter_map(|l| {
+            let (at, text) = l.split_once(' ')?;
+            Some((at.parse().ok()?, text))
+        })
+        .collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert_eq!(lines[0].0, 0);
+    let meta = json(lines[0].1);
+    assert_eq!(meta["type"], "session_meta");
+    assert_eq!(
+        meta["payload"],
+        serde_json::json!({"cwd": "/work/a\"pi", "cli_version": "0.169.0"})
+    );
+    // The next record keeps its real offset, and reading goes on after both.
+    assert_eq!(lines[1].0, META.len() as u64);
+    let chunk = tail::parse_chunk(&out).unwrap();
+    assert_eq!(chunk.offsets, vec![0, META.len() as u64]);
+    assert_eq!(chunk.next, (META.len() + next.len()) as u64);
+}
+
+#[test]
+fn session_meta_without_folder_or_version_keeps_only_what_it_has() {
+    let meta = concat!(
+        r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL","cli_version":"0.1.0"}}"#,
+        "\n"
+    );
+    let out = wire("meta-partial", meta);
+    assert!(!out.contains("SENTINEL"), "{out}");
+    let line = records(&out)[0];
+    assert_eq!(
+        json(line)["payload"],
+        serde_json::json!({"cli_version": "0.1.0"})
+    );
+}
+
+#[test]
+fn a_broken_session_meta_is_dropped_not_passed_on() {
+    for (name, meta) in [
+        // An unterminated string, then a closing brace that is not one.
+        (
+            "open",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL }}"#,
+        ),
+        // One brace short.
+        (
+            "short",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL","cwd":"/w""#,
+        ),
+    ] {
+        let next = row("event_msg", "{\"type\":\"item_completed\"}");
+        let out = wire(name, &format!("{meta}\n{next}"));
+        assert!(!out.contains("SENTINEL"), "{name}: {out}");
+        assert!(!out.contains("session_meta"), "{name}: {out}");
+        let chunk = tail::parse_chunk(&out).unwrap();
+        assert_eq!(chunk.offsets, vec![meta.len() as u64 + 1], "{name}: {out}");
+    }
+}
+
+#[test]
+fn a_record_that_only_mentions_session_meta_passes_unchanged() {
+    let line = row(
+        "response_item",
+        r#"{"type":"custom_tool_call","input":{"type":"session_meta","payload":{"cwd":"/x","note":"kept"}}}"#,
+    );
+    let out = wire("lookalike", &line);
+    assert_eq!(records(&out), vec![line.trim_end()]);
+}
+
+// ---- Review 133 (round 3): the header projection fails closed.
+
+/// A folder removed when dropped.
+struct AwkDir(std::path::PathBuf);
+
+impl Drop for AwkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The awk implementations a desk may have: the system one, and mawk and
+/// BusyBox awk where this machine has them (each put first on PATH as `awk`).
+fn awks() -> Vec<(String, Option<AwkDir>)> {
+    let mut all = vec![("system".to_owned(), None)];
+    for (name, bin) in [
+        ("mawk", "/usr/bin/mawk"),
+        ("busybox", "/usr/lib/initramfs-tools/bin/busybox"),
+    ] {
+        if std::path::Path::new(bin).exists() {
+            // One folder per call: tests run in parallel.
+            static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "tail-wire-awk-{}-{call}-{name}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let link = dir.join("awk");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(bin, &link).unwrap();
+            all.push((name.to_owned(), Some(AwkDir(dir))));
+        }
+    }
+    all
+}
+
+/// Runs the script with these arguments under one awk, as a first read or a read-back would.
+fn wire_with(awk: Option<&std::path::Path>, name: &str, text: &str, args: &[&str]) -> String {
+    let path = std::env::temp_dir().join(format!("tail-wire-{}-{name}.jsonl", std::process::id()));
+    std::fs::write(&path, text).unwrap();
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", tail::SCRIPT, "sh", path.to_str().unwrap()])
+        .args(args);
+    if let Some(dir) = awk {
+        cmd.env(
+            "PATH",
+            format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()),
+        );
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::remove_file(path).unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Every way the phone reads a file: the first open (its last bytes), a read
+/// from the start, and a read-back to an end bound.
+fn every_read(name: &str, text: &str) -> Vec<(String, String)> {
+    let len = text.len().to_string();
+    let mut outs = vec![];
+    for (awk, dir) in awks() {
+        for (how, args) in [
+            ("first", vec!["-1000000"]),
+            ("start", vec!["0"]),
+            ("back", vec!["0", len.as_str()]),
+        ] {
+            outs.push((
+                format!("{awk}/{how}"),
+                wire_with(
+                    dir.as_ref().map(|dir| dir.0.as_path()),
+                    &format!("{name}-{awk}-{how}"),
+                    text,
+                    &args,
+                ),
+            ));
+        }
+    }
+    outs
+}
+
+#[test]
+fn an_escaped_spelling_of_the_session_header_is_still_projected() {
+    // Astra (133, high): `t\u0079pe` passed the whole header, instructions included.
+    for (case, meta) in [
+        (
+            "escaped type key",
+            r#"{"timestamp":"T","t\u0079pe":"session_meta","payload":{"instructions":"SENTINEL","cwd":"/w","cli_version":"1"}}"#,
+        ),
+        (
+            "escaped type value",
+            r#"{"timestamp":"T","type":"session\u005fmeta","payload":{"instructions":"SENTINEL","cwd":"/w","cli_version":"1"}}"#,
+        ),
+        (
+            "all escaped value",
+            r#"{"timestamp":"T","type":"\u0073\u0065\u0073\u0073\u0069\u006F\u006E\u005F\u006D\u0065\u0074\u0061","payload":{"instructions":"SENTINEL","cwd":"/w","cli_version":"1"}}"#,
+        ),
+        (
+            "escaped payload keys",
+            r#"{"timestamp":"T","type":"session_meta","p\u0061yload":{"instructions":"SENTINEL","\u0063wd":"/w","cli_v\u0065rsion":"1"}}"#,
+        ),
+        (
+            "spaced",
+            "{ \"timestamp\" : \"T\" , \"type\" : \"session_meta\" , \"payload\" : { \"instructions\" : \"SENTINEL\" , \"cwd\" : \"/w\" , \"cli_version\" : \"1\" } }",
+        ),
+    ] {
+        let next = row("event_msg", "{\"type\":\"item_completed\"}");
+        for (how, out) in every_read(case, &format!("{meta}\n{next}")) {
+            assert!(!out.contains("SENTINEL"), "{case} {how}: {out}");
+            let lines = records(&out);
+            assert_eq!(lines.len(), 2, "{case} {how}: {out}");
+            let got = json(lines[0]);
+            assert_eq!(got["type"], "session_meta", "{case} {how}");
+            assert_eq!(
+                got["payload"],
+                serde_json::json!({"cwd": "/w", "cli_version": "1"}),
+                "{case} {how}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_header_that_does_not_parse_cleanly_is_dropped() {
+    for (case, meta) in [
+        // Astra (133): a missing comma was accepted and emitted as metadata.
+        (
+            "missing comma",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL" "cwd":"/w"}}"#,
+        ),
+        (
+            "missing colon",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions" "SENTINEL","cwd":"/w"}}"#,
+        ),
+        (
+            "trailing comma",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL","cwd":"/w",}}"#,
+        ),
+        (
+            "bare word",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":SENTINEL,"cwd":"/w"}}"#,
+        ),
+        (
+            "text after",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL"}} x"#,
+        ),
+        (
+            "two types",
+            r#"{"type":"event_msg","type":"session_meta","payload":{"instructions":"SENTINEL"}}"#,
+        ),
+        (
+            "escaped and broken",
+            r#"{"t\u0079pe":"session_meta","payload":{"instructions":"SENTINEL" "cwd":"/w"}}"#,
+        ),
+        (
+            "wrong closer",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL","cwd":"/w"]}"#,
+        ),
+        // Astra (143, high 1): an escape the scanners skipped without checking.
+        (
+            "bad escape",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL \q","cwd":"/w"}}"#,
+        ),
+        (
+            "bad hex",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL \u00zz","cwd":"/w"}}"#,
+        ),
+        (
+            "short hex",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"SENTINEL \u12","cwd":"/w"}}"#,
+        ),
+        (
+            "raw control",
+            "{\"timestamp\":\"T\",\"type\":\"session_meta\",\"payload\":{\"instructions\":\"SENTINEL \u{1}\",\"cwd\":\"/w\"}}",
+        ),
+        (
+            "ordinary bad escape",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"session_meta \q SENTINEL"}}"#,
+        ),
+        // Astra (143, high 2): a key that decodes to the path separator, a
+        // repeated payload, and a NUL that one awk drops from a key.
+        (
+            "separator key",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"instructions":"x"},"payload\u001ccwd":"SENTINEL"}"#,
+        ),
+        (
+            "two payloads",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"cwd":"SENTINEL"},"payload":{"instructions":"x"}}"#,
+        ),
+        (
+            "nul in key",
+            r#"{"t\u0000ype":"session_meta","payload":{"instructions":"SENTINEL","cwd":"/w"}}"#,
+        ),
+        // Astra (158, high 1): a raw NUL byte. mawk and gawk let it through
+        // the control check; BusyBox awk splits the line at it, so a well-formed
+        // header before it was projected and the rest passed as its own record.
+        (
+            "raw nul in value",
+            "{\"timestamp\":\"T\",\"type\":\"session_meta\",\"payload\":{\"instructions\":\"SENTINEL \0\",\"cwd\":\"/w\"}}",
+        ),
+        (
+            "raw nul in key",
+            "{\"timestamp\":\"T\",\"type\":\"session_meta\",\"payload\":{\"instruc\0tions\":\"SENTINEL\",\"cwd\":\"/w\"}}",
+        ),
+        (
+            "raw nul after header",
+            "{\"timestamp\":\"T\",\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/w\"}}\0 {\"instructions\":\"SENTINEL\"}",
+        ),
+        // Astra (158, high 2): every key the projection reads, named twice.
+        (
+            "two timestamps",
+            r#"{"timestamp":"T","timestamp":"SENTINEL","type":"session_meta","payload":{"cwd":"/w"}}"#,
+        ),
+        (
+            "two cwds",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"cwd":"/w","cwd":"SENTINEL"}}"#,
+        ),
+        (
+            "two versions",
+            r#"{"timestamp":"T","type":"session_meta","payload":{"cli_version":"1","cli_version":"SENTINEL"}}"#,
+        ),
+    ] {
+        let next = row("event_msg", "{\"type\":\"item_completed\"}");
+        for (how, out) in every_read(case, &format!("{meta}\n{next}")) {
+            assert!(!out.contains("SENTINEL"), "{case} {how}: {out}");
+            assert!(!out.contains("session_meta"), "{case} {how}: {out}");
+            let chunk = tail::parse_chunk(&out).unwrap();
+            assert_eq!(
+                chunk.offsets,
+                vec![meta.len() as u64 + 1],
+                "{case} {how}: {out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_raw_nul_never_splits_a_record() {
+    // Astra (158, high 1): BusyBox awk ends a record at a NUL, so one physical
+    // line became two, the second at an offset no line starts at. Every awk
+    // must keep a line whole, whatever its bytes.
+    let first =
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"a\0 b\"}}\n";
+    let next = row("event_msg", "{\"type\":\"item_completed\"}");
+    let text = format!("{first}{next}");
+    let starts = [0u64, first.len() as u64];
+    for (how, out) in every_read("raw nul", &text) {
+        for l in out.lines() {
+            if let Some(at) = l.split_once(' ').and_then(|(a, _)| a.parse::<u64>().ok()) {
+                assert!(starts.contains(&at), "{how}: line at {at}: {out:?}");
+            }
+        }
+        assert!(
+            out.contains(&format!("\nnext {}\n", text.len())),
+            "{how}: {out:?}"
+        );
+        assert!(records(&out).contains(&next.trim_end()), "{how}: {out:?}");
+    }
+}
+
+#[test]
+fn ordinary_records_with_escapes_pass_unchanged() {
+    // The header check walks every line holding an escape: valid JSON of every
+    // shape must come through byte for byte.
+    let lines = [
+        row(
+            "event_msg",
+            r#"{"type":"agent_message","message":"caf\u00e9 \u2028 \"q\" \\ \/ \b\f\n\r\t"}"#,
+        ),
+        row(
+            "event_msg",
+            r#"{"type":"x","n":[0,-1,2.5,1e9,-3.25E-7,true,false,null,[],{},[[{}]]],"o":{"a":{"b":{"c":"\u0041"}}}}"#,
+        ),
+        row(
+            "future_record",
+            " { \"k\" : [ 1 , \"\\u00e9\" ] , \"session_meta\" : \"just a key\" } ",
+        ),
+        row(
+            "response_item",
+            r#"{"type":"custom_tool_call","input":"{\"type\":\"session\\u005fmeta\"}"}"#,
+        ),
+        // Astra (143, medium 5): the key `\type` is a tab and `ype`, not a
+        // second `type`.
+        format!(
+            "{}\n",
+            r#"{"timestamp":"T","\type":"a","type":"event_msg","payload":{"type":"agent_message","message":"session_meta"}}"#
+        ),
+    ];
+    let text: String = lines.concat();
+    for (how, out) in every_read("ordinary", &text) {
+        let want: Vec<&str> = lines.iter().map(|l| l.trim_end()).collect();
+        assert_eq!(records(&out), want, "{how}: {out}");
+    }
+}
