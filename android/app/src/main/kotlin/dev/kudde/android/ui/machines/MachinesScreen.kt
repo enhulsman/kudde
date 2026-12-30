@@ -1,5 +1,6 @@
 package dev.kudde.android.ui.machines
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,23 +13,31 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
-import dev.kudde.android.ui.setup.ChoiceCard
-import dev.kudde.android.ui.setup.KeyChoice
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -37,9 +46,14 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.kudde.android.R
+import dev.kudde.android.ui.chat.VerbTheme
+import dev.kudde.android.ui.chat.WorkingLineTexts
+import dev.kudde.android.ui.chat.verbThemeName
+import dev.kudde.android.ui.chat.verbThemeSample
 import dev.kudde.android.ui.components.Chevron
 import dev.kudde.android.ui.components.ChevronIcon
 import dev.kudde.android.ui.components.DialogButton
@@ -49,6 +63,8 @@ import dev.kudde.android.ui.components.ModalDialog
 import dev.kudde.android.ui.components.OutlineButton
 import dev.kudde.android.ui.components.SubScreenTopBar
 import dev.kudde.android.ui.components.Toggle
+import dev.kudde.android.ui.setup.ChoiceCard
+import dev.kudde.android.ui.setup.KeyChoice
 import dev.kudde.android.ui.theme.KuddeBorder
 import dev.kudde.android.ui.theme.KuddeLayout
 import dev.kudde.android.ui.theme.KuddeRadius
@@ -90,6 +106,14 @@ data class MachinesActions(
     val onTextContrast: () -> Unit = {},
     /** The "Stay connected" row: turns the option on or off in place (MachinesRoute). */
     val onStayConnected: () -> Unit = {},
+    /** The "Working line" row: opens its dialog. */
+    val onWorkingLine: () -> Unit = {},
+    /** A theme tapped in that dialog: saved at once. */
+    val onPickWorkingLine: (VerbTheme) -> Unit = {},
+    /** The "Your own" text box changed: saved at once. */
+    val onWorkingLineWords: (String) -> Unit = {},
+    /** The dialog's Done, or a tap on the scrim. */
+    val onCloseWorkingLine: () -> Unit = {},
     /** The card's "Remove machine", by machine name: opens the confirm. */
     val onRemove: (String) -> Unit = {},
     /** The confirm's Remove. */
@@ -133,6 +157,11 @@ fun MachinesScreen(ui: MachinesUi, actions: MachinesActions, modifier: Modifier 
                     DialogButton(stringResource(R.string.remove_confirm), actions.onConfirmRemove, solid = true)
                 }
             }
+        }
+        if (ui.workingLineOpen) {
+            // System Back closes the dialog in place, as the Remove dialog does (check 225 M3).
+            BackHandler(onBack = actions.onCloseWorkingLine)
+            WorkingLineDialog(ui.workingLine, ui.workingLineWords, actions)
         }
     }
 }
@@ -204,6 +233,8 @@ private fun MachinesList(ui: MachinesUi, actions: MachinesActions) {
                 trailing = { Toggle(ui.stayConnectedOn) },
                 onClick = actions.onStayConnected,
             )
+            // A pasted phrase can be thousands of characters long (check 237 M1).
+            CardRow(WorkingLineTexts.ROW, ui.workingLineDetail, detailMaxLines = 2, onClick = actions.onWorkingLine)
             // Shown even with no machines (the spec makes export unconditional), but dim and inert until one exists.
             CardRow(
                 stringResource(R.string.machines_export),
@@ -389,6 +420,8 @@ private fun CardRow(
     toggled: Boolean? = null,
     /** At the row's end: a button or a toggle. */
     trailing: (@Composable () -> Unit)? = null,
+    /** The detail's lines at most, the rest cut with an ellipsis. */
+    detailMaxLines: Int = Int.MAX_VALUE,
     onClick: (() -> Unit)? = null,
 ) {
     val c = KuddeTheme.colors
@@ -413,10 +446,101 @@ private fun CardRow(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s2)) {
                 BasicText(label, style = KuddeType.settingRow.copy(color = if (enabled) c.fg else c.dimText))
-                detail?.let { BasicText(it, style = rowDetail.copy(color = c.dimText)) }
+                detail?.let {
+                    BasicText(it, style = rowDetail.copy(color = c.dimText), overflow = TextOverflow.Ellipsis, maxLines = detailMaxLines)
+                }
             }
             trailing?.invoke()
             if (chevron ?: (onClick != null)) ChevronIcon(Chevron.Right, 14.dp, c.fg)
         }
+    }
+}
+
+/**
+ * The "Working line" dialog: the note, one radio row per theme with its first
+ * three words beneath, and Done. A tap on a theme saves it at once (the row
+ * behind follows); Done or the scrim closes the dialog.
+ */
+@Composable
+private fun WorkingLineDialog(chosen: VerbTheme, words: List<String>, actions: MachinesActions) {
+    // The text box's text as typed, kept while the dialog is open, also
+    // across a switch to another choice and back (check 237 L3).
+    var draft by remember { mutableStateOf(words.joinToString("\n")) }
+    ModalDialog(WorkingLineTexts.DIALOG_TITLE, onDismiss = actions.onCloseWorkingLine) {
+        DialogText(WorkingLineTexts.DIALOG_NOTE)
+        Column(Modifier.selectableGroup()) {
+            for (theme in VerbTheme.entries) ThemeChoice(theme, words, theme == chosen) { actions.onPickWorkingLine(theme) }
+        }
+        if (chosen == VerbTheme.Own) {
+            OwnWordsBox(draft) {
+                draft = it
+                actions.onWorkingLineWords(it)
+            }
+        }
+        DialogButtons {
+            DialogButton(WorkingLineTexts.DONE, actions.onCloseWorkingLine, solid = true)
+        }
+    }
+}
+
+/** A radio row: the theme's name over its sample, the chosen one on the selected background. */
+@Composable
+private fun ThemeChoice(theme: VerbTheme, own: List<String>, selected: Boolean, onClick: () -> Unit) {
+    val c = KuddeTheme.colors
+    val shape = RoundedCornerShape(KuddeRadius.row)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(shape)
+            .then(if (selected) Modifier.background(c.selected) else Modifier)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = KuddeSpacing.s12, vertical = KuddeSpacing.s6),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(KuddeSpacing.s12),
+    ) {
+        Box(
+            Modifier
+                .size(18.dp)
+                .border(if (selected) 5.dp else 1.5.dp, if (selected) c.fg else c.input, CircleShape),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s2)) {
+            BasicText(verbThemeName(theme), style = KuddeType.rowName.copy(color = c.fg))
+            BasicText(verbThemeSample(theme, own), style = rowDetail.copy(color = c.dimText), overflow = TextOverflow.Ellipsis, maxLines = 2)
+        }
+    }
+}
+
+/**
+ * "Your own" words: a text box, one phrase per line, pasting many at once
+ * included. The dialog keeps [text] as typed while it is open; each change
+ * saves [ownWords] of it at once.
+ */
+@Composable
+private fun OwnWordsBox(text: String, onWords: (String) -> Unit) {
+    val c = KuddeTheme.colors
+    val shape = RoundedCornerShape(KuddeRadius.field)
+    val style = KuddeType.rowName.copy(color = c.fg)
+    Column(verticalArrangement = Arrangement.spacedBy(KuddeSpacing.s4)) {
+        BasicTextField(
+            value = text,
+            onValueChange = onWords,
+            textStyle = style,
+            cursorBrush = SolidColor(c.fg),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 96.dp, max = 160.dp)
+                .clip(shape)
+                .background(c.hover)
+                .border(KuddeBorder.thin, c.border, shape)
+                .semantics { contentDescription = WorkingLineTexts.OWN_LABEL },
+            decorationBox = { inner ->
+                Box(Modifier.padding(horizontal = KuddeSpacing.s12, vertical = KuddeSpacing.s8)) {
+                    if (text.isEmpty()) BasicText(WorkingLineTexts.OWN_LABEL, style = style.copy(color = c.dimText))
+                    inner()
+                }
+            },
+        )
+        BasicText(WorkingLineTexts.OWN_NOTE, style = rowDetail.copy(color = c.dimText))
     }
 }
