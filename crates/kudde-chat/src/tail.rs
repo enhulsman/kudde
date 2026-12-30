@@ -10,9 +10,11 @@
 //! (the offsets make short records longer; the read stops early). A first line cut by start
 //! (the byte before it is not a newline) is left out. Prints `size S`, each
 //! kept line as `<its byte offset> <line>`, then `skip <offset> <length>` when
-//! a record was skipped, `from F` (where the first whole line read starts)
-//! and `next N` (the byte after the last whole line read). A partial last
-//! line (the agent mid-write) waits.
+//! a record was skipped, `drop <offset>` where a Codex call or output in
+//! another layout was left out, `partial` when the read stopped at a last
+//! record still being written, `from F` (where the first whole line read
+//! starts) and `next N` (the byte after the last whole line read). A partial
+//! last line (the agent mid-write) waits.
 //!
 //! A base64 `data` or `base64` field over 300 characters (an image) is
 //! replaced by `"@<line>:<k>"`: the byte offset of its line and its index among
@@ -48,21 +50,41 @@ if [ "$o" -lt 0 ]; then o=$((s + o)); [ "$o" -lt 0 ] && o=0; fi
 skip=0
 if [ "$o" -gt 0 ] && [ "$(tail -c +$o "$f" | head -c 1 | od -An -c | tr -d ' ')" != '\n' ]; then skip=1; fi
 nl=0
-if [ "$s" -gt 0 ] && [ "$(tail -c 1 "$f" | od -An -c | tr -d ' ')" = '\n' ]; then nl=1; fi
+if [ "$s" -gt 0 ] && [ "$(tail -c +$s "$f" | head -c 1 | od -An -c | tr -d ' ')" = '\n' ]; then nl=1; fi
 echo "size $s"
 n=$((e - o))
 if [ "$n" -le 0 ]; then echo "from $o"; echo "next $o"; exit 0; fi
 HC_TAIL_F=$f; export HC_TAIL_F
 tail -c +$((o + 1)) "$f" | head -c "$n" | LC_ALL=C awk -v start="$o" -v skip="$skip" -v total="$n" -v size="$s" -v nl="$nl" -v max="$max" -v omax=8000000 '
-# Recognize only the canonical key order at byte zero, within 200 bytes.
-# Any deviation costs bytes instead of losing a potentially relevant record.
+# Recognize only the canonical key order at byte zero, within 400 bytes.
+# Any deviation costs bytes instead of losing a potentially relevant record,
+# except for calls and their outputs: once the envelope names one, anything
+# but the exact shapes below is dropped here, never sent (it may hold the
+# text of an output or the arguments of another call).
+# 0 keep, 1 drop, 2 token count, 3 call output reduced to its call_id,
+# 4 a call or output dropped in another layout: it may be a newer question
+# or an answer, so a drop line says where (no question stays open past it).
+# A type string counts once its closing quote is read, whatever follows.
 function codex(h,   p) {
   if (!match(h, /^\{"timestamp":"[^"\\]*","ordinal":(0|[1-9][0-9]*),"type":/)) return 0
   p=substr(h,RLENGTH+1)
   if (p ~ /^"(world_state|token_usage_record)","payload":\{/) return 1
-  if (p ~ /^"response_item","payload":\{"type":"(message|reasoning|additional_tools|function_call|function_call_output|configuration_update)"[,}]/) return 1
+  if (p ~ /^"response_item","payload":\{"type":"(message|reasoning|additional_tools|configuration_update)"[,}]/) return 1
+  # A question call (codex-questions D1) crosses whole; every other call is dropped.
+  if (p ~ /^"response_item","payload":\{"type":"function_call"/) {
+    if (p ~ /^"response_item","payload":\{"type":"function_call",("status":"[^"\\]*",)?("id":"[^"\\]*",)?"name":"request_user_input","arguments":"/) return 0
+    return p ~ /^"response_item","payload":\{"type":"function_call",("status":"[^"\\]*",)?("id":"[^"\\]*",)?"name":"[^"\\]*","arguments":"/ ? 1 : 4
+  }
+  # An output crosses as its call_id only, or not at all.
+  if (p ~ /^"response_item","payload":\{"type":"function_call_output"/)
+    return p ~ /^"response_item","payload":\{"type":"function_call_output",("id":"[^"\\]*",)?"call_id":"[^"\\]*"[,}]/ ? 3 : 4
   if (p ~ /^"event_msg","payload":\{"type":"token_count"[,}]/) return 2
   return 0
+}
+# The output of a call, without its text: only whether a question was answered matters.
+function outhead(h) {
+  match(h, /"call_id":"[^"\\]*"/)
+  return "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\"," substr(h, RSTART, RLENGTH) "}}"
 }
 function hidden(h) {
   return index(h, "{\"type\":\"api-request") == 1 || codex(h) == 1
@@ -109,23 +131,27 @@ BEGIN { from = -1 }
 {
   len = length($0) + 1
   at = start + used
-  if (used + len > total) { full = 1; cut = (skip && NR == 1); hd = substr($0, 1, 200); exit }
+  if (used + len > total) { full = 1; cut = (skip && NR == 1); hd = substr($0, 1, 400); exit }
   used += len
   if (skip && NR == 1) next
   if (from < 0) from = at
-  hd = substr($0, 1, 200)
+  hd = substr($0, 1, 400)
   if (hidden(hd)) next
   kind = codex(hd)
-  # Raw log references have no provenance, including escaped keys and values.
-  line = (index($0, "image_url") || index($0, "\\u")) ? scrub($0) : $0
-  out = ""; k = 0
-  while (match(line, /"(data|base64)":"[A-Za-z0-9+\/=]+"|"image_url":"data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+\/=]+"/)) {
-    key = substr(line, RSTART + 1, 9) == "image_url" ? "image_url" : (substr(line, RSTART + 1, 4) == "data" ? "data" : "base64")
-    if (RLENGTH > 300 || key == "image_url") out = out substr(line, 1, RSTART - 1) "\"" key "\":\"@" at ":" k "\""
-    else out = out substr(line, 1, RSTART + RLENGTH - 1)
-    line = substr(line, RSTART + RLENGTH); k++
+  if (kind == 3) p = at " " outhead(hd)
+  else if (kind == 4) p = "drop " at
+  else {
+    # Raw log references have no provenance, including escaped keys and values.
+    line = (index($0, "image_url") || index($0, "\\u")) ? scrub($0) : $0
+    out = ""; k = 0
+    while (match(line, /"(data|base64)":"[A-Za-z0-9+\/=]+"|"image_url":"data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+\/=]+"/)) {
+      key = substr(line, RSTART + 1, 9) == "image_url" ? "image_url" : (substr(line, RSTART + 1, 4) == "data" ? "data" : "base64")
+      if (RLENGTH > 300 || key == "image_url") out = out substr(line, 1, RSTART - 1) "\"" key "\":\"@" at ":" k "\""
+      else out = out substr(line, 1, RSTART + RLENGTH - 1)
+      line = substr(line, RSTART + RLENGTH); k++
+    }
+    p = at " " out line
   }
-  p = at " " out line
   # Reserve the pending count inside the same output budget.
   # What is printed stays under what exec keeps: offsets make it longer than what was read.
   if (outb - (kind == 2 ? tcb : 0) + length(p) + 1 > omax) {
@@ -146,11 +172,25 @@ END {
     cmd = "tail -c +" (at + 1) " \"$HC_TAIL_F\" | head -n 1 | wc -c"
     cmd | getline whole; close(cmd); whole += 0
     done = (at + whole < size) || (at + whole == size && nl)
+    # Only this says the record at the cursor is still being written.
+    if (!done) print "partial"
     if (done && cut) used += whole
     else if (done && whole > max) {
-      if (!hidden(hd)) print "skip " at " " whole
-      if (from < 0) from = at
-      used += whole
+      # Classified by its own first bytes: only a few may have fallen inside this read.
+      cmd = "tail -c +" (at + 1) " \"$HC_TAIL_F\" | head -c 400"
+      # A failed read is retried from here next time, as when over budget.
+      head = ""; go = ((cmd | getline head) > 0); close(cmd)
+      if (go && codex(head) == 3) {
+        p = at " " outhead(head)
+        # Within the output budget, or read again from here next time.
+        if (outb + length(p) + 1 > omax) go = 0
+        else print p
+      }
+      else if (go && !hidden(head)) print "skip " at " " whole
+      if (go) {
+        if (from < 0) from = at
+        used += whole
+      }
     }
   }
   if (from < 0) from = start + used
@@ -166,6 +206,10 @@ pub struct Chunk {
     pub offsets: Vec<u64>,
     /// A record too large to read: its offset and length.
     pub skipped: Option<(u64, u64)>,
+    /// The last Codex call or output left out in another layout: its offset.
+    pub dropped: Option<u64>,
+    /// The read stopped at a last record still being written.
+    pub partial: bool,
     /// Where the first whole line read starts: the end bound for reading back.
     pub from: u64,
     pub next: u64,
@@ -177,6 +221,7 @@ pub fn parse_chunk(out: &str) -> Option<Chunk> {
     let size = lines.next()?.strip_prefix("size ")?.trim().parse().ok()?;
     let (mut text, mut offsets, mut skipped, mut from, mut next) =
         (String::new(), Vec::new(), None, None, None);
+    let (mut dropped, mut partial) = (None, false);
     let mut token_count = None;
     for l in lines {
         if let Some(r) = l.strip_prefix("from ") {
@@ -186,6 +231,10 @@ pub fn parse_chunk(out: &str) -> Option<Chunk> {
         } else if let Some(r) = l.strip_prefix("skip ") {
             let (at, len) = r.trim().split_once(' ')?;
             skipped = Some((at.parse().ok()?, len.parse().ok()?));
+        } else if let Some(r) = l.strip_prefix("drop ") {
+            dropped = Some(r.trim().parse().ok()?);
+        } else if l == "partial" {
+            partial = true;
         } else {
             let (at, line) = l.split_once(' ')?;
             let at = at.parse().ok()?;
@@ -209,6 +258,27 @@ pub fn parse_chunk(out: &str) -> Option<Chunk> {
                                 }
                             }
                         }).to_string());
+                    }
+                    // Codex questions (codex-questions D1): the call whole,
+                    // its output only as the call it answers.
+                    "response_item"
+                        if p["type"] == "function_call"
+                            && p["name"] == crate::codex_question::TOOL => {}
+                    "response_item" if p["type"] == "function_call_output" => {
+                        // The call it answers, as a string, or nothing.
+                        let Some(id) = p["call_id"].as_str() else {
+                            continue;
+                        };
+                        header = Some(
+                            serde_json::json!({
+                                "type": "response_item",
+                                "payload": {
+                                    "type": "function_call_output",
+                                    "call_id": id
+                                }
+                            })
+                            .to_string(),
+                        );
                     }
                     "response_item" if p["type"] != "custom_tool_call_output" => continue,
                     "world_state" | "token_usage_record" => continue,
@@ -237,6 +307,8 @@ pub fn parse_chunk(out: &str) -> Option<Chunk> {
         text,
         offsets,
         skipped,
+        dropped,
+        partial,
         from: from?,
         next: next?,
         size,
@@ -246,6 +318,15 @@ pub fn parse_chunk(out: &str) -> Option<Chunk> {
 /// Retain uncertainty as a parser record, including when held history is reparsed.
 /// Kept separate from the filtered chunk so raw reads need no synthetic rows.
 pub fn with_barrier(mut chunk: Chunk) -> Chunk {
+    if let Some(at) = chunk.dropped {
+        // In its place: a question asked after it stays open.
+        let i = chunk.offsets.iter().take_while(|o| **o < at).count();
+        let pos: usize = chunk.text.split_inclusive('\n').take(i).map(str::len).sum();
+        chunk.offsets.insert(i, at);
+        chunk
+            .text
+            .insert_str(pos, "{\"type\":\"kudde_dropped\",\"payload\":{}}\n");
+    }
     if let Some((at, _)) = chunk.skipped {
         chunk.offsets.push(at);
         chunk
