@@ -13,7 +13,7 @@
 
 - [x] 3.1 The panel under the waiting line, fed from the chat's screen text.
 - [x] 3.2 Disk guard, then `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`. (3 December: 1547 tests passed, goldens verified, debug APK built. No Rust change.)
-- [ ] 3.3 Phone check with a throwaway Claude Code session: `/model` from the chat.
+- [x] 3.3 Phone check with a throwaway Claude Code session: `/model` from the chat. (10 December, on the owner's phone: the terminal's menu rows show live; pass.)
 
 ## Fix round (Codex 257)
 

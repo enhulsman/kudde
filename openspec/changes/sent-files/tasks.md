@@ -26,4 +26,4 @@
 - [x] 3.2 Ranged fetch and cache.
 - [x] 3.3 Rows, the player route, the Markdown view, Save through the save dialog, the file provider and "Open with".
 - [x] 3.4 Disk guard, then the Rust tests (kudde-mobile with and without `--features vt`) and `./gradlew :app:testDebugUnitTest :app:verifyRoborazziDebug :app:assembleDebug`. (3 December: Gradle green, 1585 tests, 0 failures; Rust untouched since 3.2, its runs above stand.)
-- [ ] 3.5 Phone check on the test phone with a fake agent's log: an image, a 20 MB video, a Markdown file, a PDF, a deleted file; save one of each into Downloads.
+- [x] 3.5 Phone check on the test phone with a fake agent's log: an image, a 20 MB video, a Markdown file, a PDF, a deleted file; save one of each into Downloads. (10 December, on the owner's phone, files sent by a throwaway agent: each opened and saved, the deleted one says it is gone; pass.)
