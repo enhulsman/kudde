@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -184,6 +185,8 @@ fun ChatScreen(
     onSwitchSession: (ChatSession, ULong) -> Unit = { _, _ -> },
     /** The cancel button on the newest queued Claude Code bubble: takes every queued message back. */
     onTakeBack: () -> Unit = {},
+    /** The terminal's screen copy is live: the waiting line's rows show only then (waiting-rows D3). */
+    screenAttachment: Any? = standaloneWaitScreen,
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
@@ -214,7 +217,7 @@ fun ChatScreen(
                 when {
                     chatLooking(poll) -> Centered(LOOKING)
                     !found -> Centered(NO_CONVERSATION, onTerminal)
-                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal, files, verbTheme, ownWords, onTakeBack)
+                    else -> Messages(poll, state, images, now, animate, onOlder, onTerminal, files, verbTheme, ownWords, onTakeBack, screenAttachment)
                 }
                 if (hint != null && map != null) {
                     dev.kudde.android.ui.hint.TitleBarHintCard(
@@ -393,6 +396,7 @@ private fun Messages(
     verbTheme: VerbTheme = VerbTheme.Default,
     ownWords: List<String> = emptyList(),
     onTakeBack: () -> Unit = {},
+    screenAttachment: Any?,
 ) {
     // The list indexes these rows (kept places, following the bottom): the drawn ones, not the poll's.
     val rows = remember(poll.rows, poll.question) { shownRows(poll.rows, poll.question) }
@@ -453,7 +457,9 @@ private fun Messages(
     val atTop by remember { derivedStateOf { !list.canScrollBackward } }
     // Keyed on the loads as well: while the top stays in view (a short list), each load asks for the next.
     LaunchedEffect(atTop, poll.cut, settled, state.olderLoads) { if (atTop && poll.cut && settled && !state.loadingOlder) onOlder() }
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // The waiting line's rows take at most this share of the chat's height (waiting-rows).
+        val rowsMax = maxHeight * WAIT_ROWS_HEIGHT
         LazyColumn(
             state = list,
             modifier = Modifier.fillMaxSize(),
@@ -470,6 +476,7 @@ private fun Messages(
                 PendingBubble(
                     p, now, onTerminal, onDismiss = { state.drop(p.id) }, onDismissWait = { state.update(p.id) { it.dismissWait() } },
                     dimmed = queued.any { it.id == p.id }, takeBack = back,
+                    rows = if (screenAttachment != null && p.waitAttachment === screenAttachment) p.waitRows else emptyList(), rowsMax = rowsMax,
                 )
             }
             // For the whole turn, thinking or running a command alike, until the turn ends.
@@ -565,6 +572,9 @@ private fun PendingBubble(
     onDismissWait: () -> Unit,
     dimmed: Boolean = false,
     takeBack: TakeBack? = null,
+    /** The terminal's bottom rows under the waiting line; empty while the screen copy is not live. */
+    rows: List<WaitRow> = emptyList(),
+    rowsMax: Dp = Dp.Infinity,
 ) {
     val c = KuddeTheme.colors
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -595,6 +605,7 @@ private fun PendingBubble(
         if (waits) {
             BasicText(p.waitingText, style = KuddeType.secondary.copy(color = c.dimText, textAlign = TextAlign.End), modifier = Modifier.widthIn(max = BUBBLE_MAX))
             Actions(onTerminal, onDismissWait)
+            if (rows.isNotEmpty()) WaitRows(rows, rowsMax)
         }
     }
 }
