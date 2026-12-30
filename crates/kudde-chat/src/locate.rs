@@ -6,7 +6,9 @@
 //!   process with its current `sessionId` (it follows /clear, --resume,
 //!   --continue and --fork-session) and `procStart` (the process start time,
 //!   field 22 of /proc/<pid>/stat), and removes it on a clean exit. The log is
-//!   `~/.claude/projects/<folder>/<sessionId>.jsonl`.
+//!   `~/.claude/projects/<folder>/<sessionId>.jsonl`. Since 2.1.341 the file
+//!   also holds `formerNames`, the names it had before, each with the
+//!   `sessionId` it belonged to: only the top-level key is the session.
 //! - Codex holds its rollout file and a per-thread lock file open while it
 //!   runs; after /new it also keeps the old thread's files open, and /resume
 //!   touches the resumed thread's lock without writing to its rollout.
@@ -18,8 +20,9 @@
 /// lookup needs leaves the desk.
 ///
 /// - `name <comm>` and `procstart <n>` (field 22 of /proc/<pid>/stat).
-/// - Claude: `session <id>` and `sessionstart <n>` read from the pid file
-///   (`session ?` when it holds no usable id; nothing else of it is sent), and
+/// - Claude: `session <id>` and `sessionstart <n>`, the pid file's top-level
+///   keys read by the JSON grammar (`session ?` when it is not one well-formed
+///   object with exactly one top-level id; nothing else of it is sent), and
 ///   `log <path>` for each log of that session.
 /// - Codex: `rollout <mtime> <path>` for each rollout held open whose first
 ///   record is a main thread's session header, and `lock <mtime> <path>` for
@@ -37,13 +40,30 @@ pub const SCRIPT: &str = concat!(
     r#"p=$1; a=$2
 nl='
 '
+jw='"#,
+    json_awk!(),
+    r#"'
 n=$(cat /proc/$p/comm 2>/dev/null) || { echo "name ?"; echo end; exit 0; }
 printf 'name %s\n' "$n"
 printf 'procstart %s\n' "$(sed 's/.*) //' /proc/$p/stat | cut -d' ' -f20)"
 f=$HOME/.claude/sessions/$p.json
 if [ "$a" != codex ] && [ -r "$f" ]; then
-  sid=$(sed -n 's/.*"sessionId"[ ]*:[ ]*"\([A-Za-z0-9-]*\)".*/\1/p' "$f" | head -n 1)
-  st=$(sed -n 's/.*"procStart"[ ]*:[ ]*"\{0,1\}\([0-9][0-9]*\)"\{0,1\}[ ]*[,}].*/\1/p' "$f" | head -n 1)
+  # The top-level keys only, read by the JSON grammar: since 2.1.341 the file
+  # also lists the sessions it named before (formerNames), each with its own
+  # sessionId, after the current one on the same line.
+  r=$(head -c 1048576 "$f" | tr '\000\n' '\001 ' | LC_ALL=C awk "$jw"'
+  {
+    if (!jwalk($0) || JN["sessionId"] != 1) { print "? "; exit }
+    s=J["sessionId"]; t=J["procStart"]
+    if (s !~ /^"[A-Za-z0-9-]+"$/) { print "? "; exit }
+    if (t ~ /^"[0-9]+"$/) t=substr(t,2,length(t)-2)
+    if (JN["procStart"] != 1 || t !~ /^[0-9]+$/) t=""
+    print substr(s,2,length(s)-2) " " t
+    exit
+  }
+  END { if (!NR) print "? " }')
+  sid=${r%% *}; st=${r#* }
+  [ "$sid" = '?' ] && sid=
   if [ -n "$sid" ]; then
     printf 'session %s\n' "$sid"
     [ -n "$st" ] && printf 'sessionstart %s\n' "$st"
@@ -60,9 +80,7 @@ kind() {
   [ "$(head -c 1048576 "$1" 2>/dev/null | head -n 1 | tail -c 1 | od -An -c | tr -d ' ')" = '\n' ] || { echo unknown; return; }
   # A NUL becomes 0x01, which strok refuses, before awk can split or pass it
   # (review 158).
-  head -c 1048576 "$1" | tr '\000' '\001' | head -n 1 | LC_ALL=C awk '"#,
-    json_awk!(),
-    r#"
+  head -c 1048576 "$1" | tr '\000' '\001' | head -n 1 | LC_ALL=C awk "$jw"'
   # Main only on a clean parse with a non-empty string source (review 133);
   # a source object holding a subagent key is a subagent; all else unknown.
   # A key tail projects, named twice, is unknown as tail refuses it (review 158).

@@ -701,6 +701,66 @@ fn the_terminal_view_looks_up_on_each_event_while_empty_or_missed_with_an_agent_
     assert!(!c.needs_watch(&shell, true), "no agent in front");
 }
 
+/// The foreground of a terminal where `claude` was typed, as herdr-core
+/// reported it (2026-12-14): one pid, first the launcher script, then the
+/// agent it execs. Seen live as `bash .../guard/claude`, then `claude`.
+fn launcher(pid: i64) -> Term {
+    Term {
+        agent: None,
+        pid: Some(pid),
+        status: None,
+    }
+}
+fn agent_at(pid: i64) -> Term {
+    Term {
+        agent: Some(Agent::Claude),
+        pid: Some(pid),
+        status: Some("idle".into()),
+    }
+}
+
+#[test]
+fn the_terminal_view_looks_up_again_when_its_launcher_execs_the_agent_under_the_same_pid() {
+    // The fault: the switch never appeared for a session started in the
+    // terminal, as the lookup made while the launcher was in front (None)
+    // stood for the agent that then ran under the same pid.
+    let t0 = Instant::now();
+    let mut c = ChatCore::new();
+    c.take_watch_lookup(&launcher(4300), Some(Lookup::None), t0);
+    assert!(
+        c.needs_watch(&agent_at(4300), true),
+        "the agent replaced its launcher: an event looks it up"
+    );
+    assert!(
+        c.needs_watch(&agent_at(4300), false),
+        "the agent replaced its launcher: a timed-out wait looks it up too"
+    );
+    c.take_watch_lookup(
+        &agent_at(4300),
+        Some(Lookup::Empty { session: S1.into() }),
+        t0,
+    );
+    assert_eq!(c.view().found, Kind::Empty, "the switch is offered");
+    assert!(!c.needs_watch(&agent_at(4300), false), "and then it rests");
+    // A Codex started from a Claude terminal's launcher pid is another agent.
+    let codex = Term {
+        agent: Some(Agent::Codex),
+        ..agent_at(4300)
+    };
+    assert!(c.needs_watch(&codex, false));
+}
+
+#[test]
+fn the_chat_looks_up_at_once_when_its_launcher_execs_the_agent_under_the_same_pid() {
+    let t0 = Instant::now();
+    let mut c = ChatCore::new();
+    c.take_lookup(&launcher(4300), Some(Lookup::None), t0);
+    assert!(
+        c.needs_lookup(&agent_at(4300), false, t0 + Duration::from_secs(1)),
+        "not only after the 10 s relocate"
+    );
+}
+
 #[test]
 fn empty_turns_missed_when_its_first_turn_ends_in_the_terminal_view() {
     let t0 = Instant::now();
