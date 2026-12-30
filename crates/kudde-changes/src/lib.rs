@@ -4,11 +4,16 @@
 //! through herdr-core's `machine.exec`.
 
 pub mod call;
+pub mod commits;
 pub mod diff;
 pub mod parse;
 pub mod read;
 
 pub use call::{Call, Shape, build};
+pub use commits::{
+    Commit, CommitFiles, Commits, CommitsReader, CommitsStep, GitVersion, Oid, RefName,
+    commit_diff_call, commit_files_call, full_repository, parse_commit_files, parse_log,
+};
 pub use diff::{Diff, Line, parse_diff};
 pub use parse::{StatusEntry, parse_status};
 pub use read::{Entry, Exec, Kind, List, Outcome, Reader, Step, diff_call};

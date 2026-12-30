@@ -8,6 +8,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import uniffi.kudde_mobile.ChangesCommit
+import uniffi.kudde_mobile.ChangesCommitFiles
+import uniffi.kudde_mobile.ChangesCommits
 import uniffi.kudde_mobile.ChangesDiff
 import uniffi.kudde_mobile.ChangesEntry
 import uniffi.kudde_mobile.ChangesLine
@@ -72,7 +75,7 @@ class ChangesScreenshotTest {
             captureRoboImage("src/test/snapshots/changes-$scene-${if (dark) "graphite" else "paper"}.png") {
                 KuddeTheme(dark = dark) {
                     val at = LazyListState(firstVisibleItemIndex = from)
-                    ChangesScreen(agent, space, view, whole, onBack = {}, onOpen = {}, onRetry = {}, onWhole = {}, listScroll = at, diffScroll = at)
+                    ChangesScreen(agent, space, view, whole, onBack = {}, onOpen = {}, onRetry = {}, onWhole = {}, listScroll = at, diffScroll = at, nowMs = NOW, filesScroll = at)
                 }
             }
         }
@@ -205,4 +208,73 @@ class ChangesScreenshotTest {
         themes = listOf(true),
         from = 70,
     )
+
+    // --- branch-commits (#52): the section and a commit's files ---
+
+    private fun commit(subject: String, id: String, minutesAgo: Long, files: Long, merge: Boolean = false) =
+        ChangesCommit(id.padEnd(40, '0'), id.take(7), subject, (NOW - minutesAgo * 60_000) / 1000, files.toULong(), merge)
+
+    private val three = listOf(
+        commit("Merge branch 'docs-search' into docs-nav", "e41c09a", 4, 3, merge = true),
+        commit("Mark the current page in the docs nav", "9b2f7d1", 26, 2),
+        commit("Add the docs nav component", "c07a3e5", 135, 4),
+    )
+    private val section = ChangesCommits.Listed("origin/main", 3uL, three)
+    private val clean = ChangesList.Listed(emptyList(), false)
+
+    @Test
+    fun commitsUnderNoChanges() = capture("commits", ChangesView(clean, null, null, commits = section))
+
+    @Test
+    fun commitsBelowTheFiles() = capture("commits-below", ChangesView(six, null, null, commits = section))
+
+    @Test
+    fun commitsCapped() {
+        val fifty = List(50) { commit("Regenerate fixtures, batch ${300 - it}", "%07x".format(0xa000 + it * 37), 3L + it * 11, 12) }
+        capture("commits-cap", ChangesView(clean, null, null, commits = ChangesCommits.Listed("origin/main", 300uL, fifty)), from = 46)
+    }
+
+    @Test
+    fun noBaseFound() = capture("commits-nobase", ChangesView(clean, null, null, commits = ChangesCommits.NoBase), agent = "scratch", space = "")
+
+    @Test
+    fun shallowClone() = capture("commits-shallow", ChangesView(clean, null, null, commits = ChangesCommits.NoMergeBase("origin/main")))
+
+    @Test
+    fun noCommitsBeyond() = capture("commits-none", ChangesView(clean, null, null, commits = ChangesCommits.Listed("origin/main", 0uL, emptyList())))
+
+    private val commitFiles = ChangesCommitFiles.Listed(
+        listOf(
+            e("src/components/DocsNav.astro", "changed", 3, 1),
+            e("src/components/DocsSearch.astro", "added", 41, 0),
+            e("src/styles/nav.css", "deleted", 0, 22),
+        ),
+        false,
+    )
+
+    /** The plain commit's own two files, matching its "2 files". */
+    private val twoFiles = ChangesCommitFiles.Listed(
+        listOf(
+            e("src/components/DocsNav.astro", "changed", 3, 1),
+            e("src/styles/nav.css", "changed", 4, 2),
+        ),
+        false,
+    )
+
+    @Test
+    fun aCommitsFiles() = capture("commit-files", ChangesView(clean, null, null, commits = section, commit = three[1].id, files = twoFiles))
+
+    @Test
+    fun aMergeCommitsFiles() = capture("commit-merge", ChangesView(clean, null, null, commits = section, commit = three[0].id, files = commitFiles))
+
+    @Test
+    fun aDiffInACommit() = capture(
+        "commit-diff",
+        ChangesView(clean, "src/components/DocsNav.astro", lines(4, docsNav), commits = section, commit = three[1].id, files = twoFiles),
+    )
+
+    private companion object {
+        /** The goldens' clock: the commits' ages are taken from it. */
+        const val NOW = 1_800_000_000_000L
+    }
 }

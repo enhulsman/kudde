@@ -228,3 +228,161 @@ fn a_clean_filter() {
     );
     assert!(!r.dir.join(".git/index.lock").exists());
 }
+
+// --- branch-commits (#52): the section, a commit's files and its diffs ---
+
+use kudde_changes::{Commits, commit_diff_call, commit_files_call, parse_commit_files};
+
+/// Opens every listed commit's files and every file's diff.
+fn open_every_commit(top: &str, c: &Commits) -> usize {
+    let Commits::Listed { commits, .. } = c else {
+        panic!("{c:?}")
+    };
+    let mut opened = 0;
+    for c in commits {
+        let Outcome::Ok(f) = parse_commit_files(run(&commit_files_call(top, c))) else {
+            panic!("files of {}", c.subject)
+        };
+        for e in &f.entries {
+            let call = commit_diff_call(top, c, e).expect("a diff call");
+            match parse_diff(e.kind, run(&call)) {
+                Outcome::Ok(d) => assert!(!d.is_empty(), "{}", e.path.display()),
+                other => panic!("{}: {other:?}", e.path.display()),
+            }
+            opened += 1;
+        }
+    }
+    opened
+}
+
+/// The owner's rule: the section never runs a driver, conversion, monitor
+/// or signature program, and writes nothing under `.git`.
+#[test]
+fn branch_commits_in_a_hostile_repository() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("hostile-commits");
+    let bin = s.dir.join("bin");
+    let marks = s.dir.join("marks");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&marks).unwrap();
+    let r = s.repo("website", &[]);
+    r.write("--output=x", "one\n");
+    r.write("notes.md", "one\n");
+    r.write("a.txt", "one\n");
+    r.commit_all("first");
+    r.git(&["checkout", "-q", "-b", "feature"]);
+    let ext = script(&bin, "ext", &marks.join("external"), "exit 0");
+    let attr = script(&bin, "attr", &marks.join("attr-driver"), "exit 0");
+    let conv = script(&bin, "conv", &marks.join("textconv"), "cat \"$1\"");
+    let mon = script(&bin, "mon", &marks.join("fsmonitor"), "exit 1");
+    let gpg = script(&bin, "gpg", &marks.join("gpg"), "exit 1");
+    r.write(".gitattributes", "*.md diff=drv\n*.txt diff=conv\n");
+    for f in ["--output=x", "notes.md", "a.txt"] {
+        r.write(f, "one\ntwo\n");
+    }
+    r.commit_all("agent work");
+    // A commit with a signature header, which log.showSignature would check.
+    r.raw_commit(
+        "feature",
+        b"gpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n",
+        b"signed\n",
+    );
+    r.git(&["config", "diff.external", &ext]);
+    r.git(&["config", "diff.drv.command", &attr]);
+    r.git(&["config", "diff.conv.textconv", &conv]);
+    r.git(&["config", "core.fsmonitor", &mon]);
+    r.git(&["config", "log.showSignature", "true"]);
+    r.git(&["config", "gpg.program", &gpg]);
+    for m in std::fs::read_dir(&marks).unwrap() {
+        std::fs::remove_file(m.unwrap().path()).unwrap();
+    }
+    let lock = r.dir.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let before = snapshot(&r.dir.join(".git"));
+
+    let (o, _) = commits_with(&r.dir, &[]);
+    let Outcome::Ok(c) = o else { panic!("{o:?}") };
+    assert_eq!(open_every_commit(&r.top(), &c), 4);
+    assert!(!r.dir.join("x").exists());
+    let marked: Vec<_> = std::fs::read_dir(&marks)
+        .unwrap()
+        .map(|m| m.unwrap().file_name())
+        .collect();
+    assert!(marked.is_empty(), "ran: {marked:?}");
+    assert_same(&before, &r.dir.join(".git"));
+
+    // Not vacuous: plain git checks the signature.
+    std::fs::remove_file(&lock).unwrap();
+    r.git(&["log", "-1", "--format=%s"]);
+    assert!(marks.join("gpg").exists());
+}
+
+/// Never a fetch: in a partial clone missing the commits' file contents, the
+/// section and a commit's files read without fetching them, and nothing is
+/// written under `.git`; plain git would fetch.
+#[test]
+fn a_partial_clone_is_never_fetched_from() {
+    if !has_git() {
+        return;
+    }
+    let s = Scratch::new("partial");
+    let up = s.repo("upstream", &[]);
+    up.git(&["config", "uploadpack.allowFilter", "true"]);
+    up.git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    up.write("f.txt", "0\n");
+    up.commit_all("first");
+    up.git(&["checkout", "-q", "-b", "side"]);
+    for i in 1..=3 {
+        up.write("f.txt", format!("{i}\n"));
+        up.write(&format!("g{i}.txt"), "x\n");
+        up.commit_all(&format!("side {i}"));
+    }
+    up.git(&["checkout", "-q", "main"]);
+    let url = format!("file://{}", up.dir.display());
+    Repo { dir: s.dir.clone() }.git(&[
+        "clone",
+        "-q",
+        "--filter=blob:none",
+        "--no-checkout",
+        &url,
+        "website",
+    ]);
+    let r = Repo {
+        dir: s.dir.join("website"),
+    };
+    r.git(&["checkout", "-q", "--detach", "origin/side"]);
+    let before = snapshot(&r.dir.join(".git"));
+
+    let (o, _) = commits_with(&r.dir, &[]);
+    // The counts need contents the clone does not hold: git says so.
+    assert!(matches!(o, Outcome::Failed(Some(_))), "{o:?}");
+    let first = r.git(&["rev-parse", "HEAD~2"]).trim().to_owned();
+    let parent = r.git(&["rev-parse", "HEAD~3"]).trim().to_owned();
+    let c = kudde_changes::Commit {
+        id: kudde_changes::Oid::parse(&first).unwrap(),
+        parents: vec![kudde_changes::Oid::parse(&parent).unwrap()],
+        time: 0,
+        subject: "side 1".into(),
+        files: 2,
+    };
+    let _ = parse_commit_files(run(&commit_files_call(&r.top(), &c)));
+    let p = kudde_changes::parse_status(b"?? f.txt\0").remove(0).path;
+    let e = kudde_changes::Entry {
+        path: p,
+        kind: Kind::Changed,
+        counts: None,
+        modes: None,
+    };
+    let _ = parse_diff(
+        Kind::Changed,
+        run(&commit_diff_call(&r.top(), &c, &e).unwrap()),
+    );
+    assert_same(&before, &r.dir.join(".git"));
+
+    // Not vacuous: plain git fetches the missing contents.
+    r.git(&["log", "--shortstat", "-3", "--format=%s"]);
+    let after = snapshot(&r.dir.join(".git"));
+    assert_ne!(before.len(), after.len(), "plain git fetched nothing");
+}

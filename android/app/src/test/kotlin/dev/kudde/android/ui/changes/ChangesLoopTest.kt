@@ -27,11 +27,13 @@ class ChangesLoopTest {
         private var at = 0
         override fun read(): ChangesView { calls += "read"; return view }
         override fun open(path: String?): ChangesView { calls += "open $path"; return view }
+        override fun openCommit(id: String?): ChangesView { calls += "openCommit $id"; return view }
         override fun waitChange(timeoutMs: UInt): Boolean {
             calls += "wait"
             if (at == waits.size) { job?.cancel(); return false }
             return waits[at++]
         }
+        override fun resume() = Unit
         override fun leave() { calls += "leave" }
     }
 
@@ -95,7 +97,9 @@ class ChangesLoopTest {
                 return listed
             }
             override fun open(path: String?): ChangesView = listed
+            override fun openCommit(id: String?): ChangesView = listed
             override fun waitChange(timeoutMs: UInt): Boolean = false
+            override fun resume() = Unit
             override fun leave() { calls += "leave" }
         }
         runBlocking {
