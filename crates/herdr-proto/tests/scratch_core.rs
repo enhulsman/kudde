@@ -954,16 +954,22 @@ fn on_macos_the_check_and_the_agent_use_a_login_shell() {
     let home = core.home();
     let stubs = home.join("stubs");
     write_exe(&stubs.join("uname"), "#!/bin/sh\necho Darwin\n");
-    // A shell that notes its first flag, then is bash.
+    // A shell that notes its first flag, then is bash. Newer cores first run
+    // `$SHELL -l -c ...` themselves to read the login environment: not noted.
     let shell = stubs.join("loginsh");
     write_exe(
         &shell,
-        &format!("#!/bin/sh\necho \"$1\" >> \"$HOME/flags\"\nexec {BASH} \"$@\"\n"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = -l ] || echo \"$1\" >> \"$HOME/flags\"\nexec {BASH} \"$@\"\n"
+        ),
     );
     core.shell = shell.display().to_string();
     core.path_first = Some(stubs);
-    // A login bash reads .bash_profile, not .bashrc.
-    std::fs::copy(home.join(".bashrc"), home.join(".bash_profile")).unwrap();
+    // A login bash reads .bash_profile, not .bashrc. The stubs go first there
+    // too: a core that takes its PATH from the login shell must still find them.
+    let mut profile = std::fs::read_to_string(home.join(".bashrc")).unwrap();
+    profile.push_str("export PATH=\"$HOME/stubs:$PATH\"\n");
+    std::fs::write(home.join(".bash_profile"), profile).unwrap();
     let folder = home.join("src/website").display().to_string();
     let flags = home.join("flags");
     runtime().block_on(async {
