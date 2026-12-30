@@ -76,6 +76,17 @@ fn two_logs_with_the_same_session_id_are_refused() {
 /// Runs the desk script for a shell standing in for the agent, with `home` as
 /// its home folder, asking for `agent`; returns what the desk printed.
 fn probe_claude_home(case: &str, pidfile: Option<&str>, logs: &[&str], agent: &str) -> String {
+    probe_claude_home_with(case, pidfile, logs, agent, None)
+}
+
+/// As [`probe_claude_home`], with the folder `awk` holding an `awk` put first on PATH.
+fn probe_claude_home_with(
+    case: &str,
+    pidfile: Option<&str>,
+    logs: &[&str],
+    agent: &str,
+    awk: Option<&std::path::Path>,
+) -> String {
     let dir = ProbeDir(
         std::env::temp_dir().join(format!("kudde locate claude {} {case}", std::process::id())),
     );
@@ -89,20 +100,140 @@ fn probe_claude_home(case: &str, pidfile: Option<&str>, logs: &[&str], agent: &s
         [ -n "$2" ] && printf '%s' "$2" > "$HOME/.claude/sessions/$$.json"
         exec sh -c "$1" sh "$$" "$3"
     "#;
-    let out = Command::new("sh")
-        .env("HOME", &dir.0)
-        .args([
-            "-c",
-            script,
-            "sh",
-            locate::SCRIPT,
-            pidfile.unwrap_or(""),
-            agent,
-        ])
-        .output()
-        .unwrap();
+    let mut cmd = Command::new("sh");
+    cmd.env("HOME", &dir.0).args([
+        "-c",
+        script,
+        "sh",
+        locate::SCRIPT,
+        pidfile.unwrap_or(""),
+        agent,
+    ]);
+    if let Some(awk) = awk {
+        cmd.env(
+            "PATH",
+            format!("{}:{}", awk.display(), std::env::var("PATH").unwrap()),
+        );
+    }
+    let out = cmd.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     String::from_utf8(out.stdout).unwrap()
+}
+
+// --- Claude Code 2.1.341 and later: the pid file keeps the sessions it named before ---
+
+const OLD_SID: &str = "aaaaaaaa-1111-4111-8111-111111111111";
+const NEW_SID: &str = "eeeeeeee-6666-4666-8666-666666666666";
+
+/// A pid file as Claude Code 2.1.347 writes it after `/clear` and the new
+/// session's first answer (observed 2026-12-14; values made neutral): one
+/// line, no newline, and a `formerNames` list whose entries carry the
+/// `sessionId` of the session each name belonged to. The current session is
+/// the top-level `sessionId`.
+fn pidfile_after_clear(former: &[&str]) -> String {
+    let names: Vec<String> = former
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            format!(r#"{{"name":"Earlier work {i}","until":179728013103{i},"sessionId":"{s}"}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"pid":4242,"sessionId":"{NEW_SID}","cwd":"/work/website","startedAt":1797280065059,"procStart":"9001","version":"2.1.347","peerProtocol":1,"peerFeatures":["notify_idle","reply_across_default_dirs"],"kind":"interactive","entrypoint":"cli","messagingSocketPath":"/run/user/1000/cc-socks/4242.sock","name":"Later work","nameSource":"auto","nameSince":1797280131036,"sessionSince":1797280126991,"status":"idle","updatedAt":1797280142000,"statusUpdatedAt":1797280142000,"bridgeSessionId":"session_0000example","formerNames":[{}]}}"#,
+        names.join(",")
+    )
+}
+
+#[test]
+fn after_clear_the_log_is_the_current_sessions_not_a_former_names() {
+    // The fault: the chat kept showing the conversation before /clear, as the
+    // desk read the last "sessionId" on the line (formerNames' own).
+    for (case, former) in [
+        ("one", vec![OLD_SID]),
+        ("two", vec!["cccccccc-3333-4333-8333-333333333333", OLD_SID]),
+    ] {
+        let logs = [format!("{OLD_SID}.jsonl"), format!("{NEW_SID}.jsonl")];
+        let logs: Vec<&str> = logs.iter().map(String::as_str).collect();
+        let out = probe_claude_home(case, Some(&pidfile_after_clear(&former)), &logs, "claude");
+        let p = locate::parse_probe(&out);
+        assert_eq!(p.claude_session.as_deref(), Some(NEW_SID), "{case}: {out}");
+        assert_eq!(p.claude_start, Some(9001), "{case}: {out}");
+        assert_eq!(p.claude_logs.len(), 1, "{case}: {out}");
+        assert!(
+            p.claude_logs[0].ends_with(&format!("/{NEW_SID}.jsonl")),
+            "{case}: {out}"
+        );
+        assert!(
+            !out.contains(OLD_SID),
+            "a former session never leaves the desk: {out}"
+        );
+    }
+}
+
+#[test]
+fn after_clear_before_the_first_answer_the_new_session_is_empty() {
+    // /resume or /clear, then nothing written yet: the old log exists, the new
+    // one not. The chat is the new, empty conversation, not the old one.
+    let out = probe_claude_home(
+        "empty",
+        Some(&pidfile_after_clear(&[OLD_SID])),
+        &[&format!("{OLD_SID}.jsonl")],
+        "claude",
+    );
+    let p = locate::parse_probe(&out);
+    assert_eq!(p.claude_session.as_deref(), Some(NEW_SID), "{out}");
+    assert!(p.claude_logs.is_empty(), "{out}");
+}
+
+#[test]
+fn the_session_is_the_top_level_one_wherever_its_key_stands() {
+    // Key order is Claude Code's to change; nesting decides, not position.
+    let reordered = format!(
+        r#"{{"formerNames":[{{"name":"Earlier","sessionId":"{OLD_SID}"}}],"pid":4242,"procStart":9001,"sessionId":"{NEW_SID}"}}"#
+    );
+    let pretty = format!(
+        "{{\n  \"pid\": 4242,\n  \"sessionId\": \"{NEW_SID}\",\n  \"procStart\": \"9001\",\n  \"formerNames\": [\n    {{\"sessionId\": \"{OLD_SID}\"}}\n  ]\n}}\n"
+    );
+    for (case, file) in [("reordered", reordered), ("pretty", pretty)] {
+        for (awk, dir) in awks(&format!("top {case}")) {
+            let out = probe_claude_home_with(
+                &format!("{case} {awk}"),
+                Some(&file),
+                &[],
+                "claude",
+                dir.as_ref().map(|d| d.0.as_path()),
+            );
+            let p = locate::parse_probe(&out);
+            assert_eq!(
+                p.claude_session.as_deref(),
+                Some(NEW_SID),
+                "{case} {awk}: {out}"
+            );
+            assert_eq!(p.claude_start, Some(9001), "{case} {awk}: {out}");
+        }
+    }
+}
+
+#[test]
+fn a_session_id_only_inside_former_names_or_twice_at_the_top_is_unreadable() {
+    let only_former = format!(
+        r#"{{"pid":4242,"procStart":9001,"formerNames":[{{"name":"Earlier","sessionId":"{OLD_SID}"}}]}}"#
+    );
+    let twice = format!(r#"{{"sessionId":"{OLD_SID}","procStart":9001,"sessionId":"{NEW_SID}"}}"#);
+    let nested = format!(r#"{{"procStart":9001,"bridge":{{"sessionId":"{OLD_SID}"}}}}"#);
+    for (case, file) in [
+        ("former", only_former),
+        ("twice", twice),
+        ("nested", nested),
+    ] {
+        let out = probe_claude_home(case, Some(&file), &[&format!("{OLD_SID}.jsonl")], "claude");
+        assert_eq!(
+            locate::lookup(Some(Agent::Claude), Some(&out)),
+            Lookup::Missed("session file unreadable"),
+            "{case}: {out}"
+        );
+        assert!(!out.contains(OLD_SID), "{case}: {out}");
+    }
 }
 
 #[test]
