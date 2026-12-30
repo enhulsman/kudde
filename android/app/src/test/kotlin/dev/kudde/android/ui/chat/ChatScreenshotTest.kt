@@ -115,6 +115,7 @@ class ChatScreenshotTest {
         poll: ChatPoll?,
         changes: (() -> Unit)? = null,
         keys: List<TextKey> = emptyList(),
+        readAloud: ReadAloudControls? = null,
         themes: List<Boolean> = listOf(false, true),
         state: () -> ChatState = { ChatState() },
     ) {
@@ -122,7 +123,7 @@ class ChatScreenshotTest {
             val s = state()
             captureRoboImage("src/test/snapshots/chat-$scene-${if (dark) "graphite" else "paper"}.png") {
                 KuddeTheme(dark = dark) {
-                    ChatScreen(header, actions, poll, s, source, { now }, onTerminal = {}, onPick = {}, onSend = {}, animate = false, onChanges = changes, textKeys = keys)
+                    ChatScreen(header, actions, poll, s, source, { now }, onTerminal = {}, onPick = {}, onSend = {}, animate = false, onChanges = changes, textKeys = keys, readAloud = readAloud)
                 }
             }
         }
@@ -162,10 +163,32 @@ class ChatScreenshotTest {
     @Test
     fun menuOpen() = bar("chat-menu-open", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, poll(), font = 1.3f, menuOpen = true)
 
+    // --- Read answers aloud (read-aloud task 2.3): the menu item off and on, the bar while
+    // speaking, the note on a phone with no voice. ---
+
+    @Test
+    fun readAloudMenu() = bar("chat-read-aloud-menu", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, poll(), font = 1.3f, menuOpen = true,
+        readAloud = ReadAloudControls(on = false, speaking = false, onToggle = {}, onStop = {}))
+
+    @Test
+    fun readAloudMenuOn() = bar("chat-read-aloud-menu-on", TitleBarFixtures.pricingHeader, TitleBarFixtures.pricingMap, poll(), font = 1.3f, menuOpen = true,
+        readAloud = ReadAloudControls(on = true, speaking = false, onToggle = {}, onStop = {}))
+
+    @Test
+    fun readingAloud() = capture("reading-aloud", poll(), readAloud = ReadAloudControls(on = true, speaking = true, onToggle = {}, onStop = {}))
+
+    @Test
+    fun noVoice() = capture("no-voice", poll()) { ChatState().apply { noVoice = true } }
+
     private val codex get() = poll(agent = "codex", used = 223_000u, window = 475_000u, percent = 47u)
 
-    /** As TerminalScreenshotTest's bars: with [menuOpen] the menu is drawn where its window puts it. */
-    private fun bar(scene: String, header: TerminalHeader, map: TitleMap, poll: ChatPoll, font: Float, widthDp: Int = 412, menuOpen: Boolean = false) {
+    /** As TerminalScreenshotTest's bars: with [menuOpen] the menu is drawn where its window puts it, holding [items]. */
+    private fun bar(
+        scene: String, header: TerminalHeader, map: TitleMap, poll: ChatPoll, font: Float, widthDp: Int = 412, menuOpen: Boolean = false,
+        readAloud: ReadAloudControls? = null,
+    ) {
+        // The panel drawn where the menu's window puts it holds what the screen's own menu holds.
+        val items = listOfNotNull(dev.kudde.android.ui.changes.changesMenuItem {}, readAloud?.let { readAloudMenuItem(it.on) {} })
         RuntimeEnvironment.setQualifiers("w${widthDp}dp-h260dp-xhdpi")
         RuntimeEnvironment.setFontScale(font)
         try {
@@ -175,10 +198,10 @@ class ChatScreenshotTest {
                     KuddeTheme(dark = dark) {
                         Box {
                             ChatScreen(header, actions, poll, ChatState(), source, { now }, onTerminal = {}, onPick = {}, onSend = {},
-                                animate = false, onChanges = {}, map = map, onMap = {}, menuState = TitleBarMenuState(open = menuOpen))
+                                animate = false, onChanges = {}, map = map, onMap = {}, menuState = TitleBarMenuState(open = menuOpen), readAloud = readAloud)
                             if (menuOpen) {
                                 Box(Modifier.align(Alignment.TopEnd).padding(top = 62.dp, end = 8.dp)) {
-                                    TitleBarMenuPanel(listOf(dev.kudde.android.ui.changes.changesMenuItem {})) {}
+                                    TitleBarMenuPanel(items) {}
                                 }
                             }
                         }

@@ -1,14 +1,15 @@
 //! Reading a log's new lines by byte offset. `file.read` counts lines, caps a
 //! read at 8 MB and refuses files over 64 MB; most of a big log is request
 //! records and base64 images the chat never shows. So the phone runs
-//! [`SCRIPT`] through `machine.exec`: POSIX sh, tail, head, wc, od and awk only.
+//! [`SCRIPT`] through `machine.exec`: Linux /proc, sh, stat, tail, head, wc, od and awk.
 //!
 //! `sh -c SCRIPT sh <path> <start> [<end>]`: start is a byte position (a
 //! previous [`Chunk::next`] to read on, or an earlier one to read back), or
 //! `-N` for "the last N bytes" on the first open; end defaults to the file's
 //! size. A read spans at most [`READ_MAX`] bytes, and prints at most 8 MB
 //! (the offsets make short records longer; the read stops early). A first line cut by start
-//! (the byte before it is not a newline) is left out. Prints `size S`, each
+//! (the byte before it is not a newline) is left out. Prints `size S`,
+//! `file device:inode` when available, each
 //! kept line as `<its byte offset> <line>`, then `skip <offset> <length>` when
 //! a record was skipped, `drop <offset>` where a Codex call or output in
 //! another layout was left out, `partial` when the read stopped at a last
@@ -43,6 +44,9 @@ pub const READ_MAX: u64 = 7_864_320;
 
 pub const SCRIPT: &str = r#"f=$1; o=$2; e=$3; max=7864320
 [ -r "$f" ] || { echo missing; exit 0; }
+# Pin this file so a rename cannot mix one file's identity with another's bytes.
+exec 3< "$f"
+f=/proc/$$/fd/3
 s=$(wc -c < "$f" | tr -d ' ')
 if [ "$o" -lt 0 ]; then o=$((s + o)); [ "$o" -lt 0 ] && o=0; fi
 [ -n "$e" ] && [ "$e" -lt "$s" ] || e=$s
@@ -52,6 +56,7 @@ if [ "$o" -gt 0 ] && [ "$(tail -c +$o "$f" | head -c 1 | od -An -c | tr -d ' ')"
 nl=0
 if [ "$s" -gt 0 ] && [ "$(tail -c +$s "$f" | head -c 1 | od -An -c | tr -d ' ')" = '\n' ]; then nl=1; fi
 echo "size $s"
+id=$(stat -Lc '%d:%i' "$f" 2>/dev/null) && echo "file $id"
 n=$((e - o))
 if [ "$n" -le 0 ]; then echo "from $o"; echo "next $o"; exit 0; fi
 HC_TAIL_F=$f; export HC_TAIL_F
@@ -214,6 +219,8 @@ pub struct Chunk {
     pub from: u64,
     pub next: u64,
     pub size: u64,
+    /// Device and inode of the file actually read, when reported by the desk.
+    pub file: Option<(u64, u64)>,
 }
 
 pub fn parse_chunk(out: &str) -> Option<Chunk> {
@@ -223,8 +230,12 @@ pub fn parse_chunk(out: &str) -> Option<Chunk> {
         (String::new(), Vec::new(), None, None, None);
     let (mut dropped, mut partial) = (None, false);
     let mut token_count = None;
+    let mut file = None;
     for l in lines {
-        if let Some(r) = l.strip_prefix("from ") {
+        if let Some(r) = l.strip_prefix("file ") {
+            let (device, inode) = r.split_once(':')?;
+            file = Some((device.parse().ok()?, inode.parse().ok()?));
+        } else if let Some(r) = l.strip_prefix("from ") {
             from = Some(r.trim().parse().ok()?);
         } else if let Some(r) = l.strip_prefix("next ") {
             next = Some(r.trim().parse().ok()?);
@@ -312,6 +323,7 @@ pub fn parse_chunk(out: &str) -> Option<Chunk> {
         from: from?,
         next: next?,
         size,
+        file,
     })
 }
 

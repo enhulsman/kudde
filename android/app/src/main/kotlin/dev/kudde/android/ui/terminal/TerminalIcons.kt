@@ -83,6 +83,17 @@ enum class LineIcon(val strokeWidth: Float, val paths: List<String>) {
         1.8f,
         listOf("M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "m7 11 2-2-2-2", "M11 13h4"),
     ),
+    // Read answers aloud in the chat's menu (lucide volume-2, ISC), and the check of a menu item that is on (lucide check).
+    Speaker(
+        2f,
+        listOf(
+            "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416" +
+                "a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z",
+            "M16 9a5 5 0 0 1 0 6",
+            "M19.364 18.364a9 9 0 0 0 0-12.728",
+        ),
+    ),
+    Check(2f, listOf("M20 6 9 17l-5-5")),
     Tasks(2f, listOf("m3 7 2 2 4-4", "M8 17a2 2 0 1 1-4 0a2 2 0 1 1 4 0z", "M13 7h8", "M13 17h8")),
     Wrench(
         2f,

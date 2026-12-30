@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,8 +62,8 @@ import dev.kudde.android.ui.theme.KuddeType
 // view switch as an icon, the tab's map as a button, and where the bar gives
 // way when it is too narrow.
 
-/** One option of the title bar's menu: shown and spoken as [label]. */
-class TitleBarMenuItem(val label: String, val icon: LineIcon?, val onClick: () -> Unit)
+/** One option of the title bar's menu: shown and spoken as [label]; [checked] non-null makes it a check box. */
+class TitleBarMenuItem(val label: String, val icon: LineIcon?, val onClick: () -> Unit, val checked: Boolean? = null)
 
 /** Whether the title bar's menu is open; the screen holds it, so a test can read it without a frame. */
 class TitleBarMenuState(open: Boolean = false) {
@@ -156,6 +159,7 @@ internal fun TitleBarMenuPanel(items: List<TitleBarMenuItem>, progress: Float = 
             .padding(vertical = 4.dp),
     ) {
         for ((index, item) in items.withIndex()) {
+            val checked = item.checked
             Row(
                 Modifier
                     .graphicsLayer {
@@ -163,9 +167,13 @@ internal fun TitleBarMenuPanel(items: List<TitleBarMenuItem>, progress: Float = 
                         alpha = frame.alpha
                         translationY = frame.y * density.density
                     }
+                    .fillMaxWidth()
                     .widthIn(min = 184.dp)
                     .heightIn(min = 48.dp)
-                    .clickable(role = Role.Button) { onChoose(item) }
+                    .then(
+                        if (checked != null) Modifier.toggleable(checked, role = Role.Checkbox) { onChoose(item) }
+                        else Modifier.clickable(role = Role.Button) { onChoose(item) },
+                    )
                     .semantics(mergeDescendants = true) {}
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -173,6 +181,11 @@ internal fun TitleBarMenuPanel(items: List<TitleBarMenuItem>, progress: Float = 
             ) {
                 item.icon?.let { LineIconImage(it, c.muted, 20.dp) }
                 BasicText(item.label, style = KuddeType.rowName.copy(color = c.fg), maxLines = 1)
+                // A check box item keeps the check's place while off, so the menu keeps its width.
+                if (checked != null) {
+                    Spacer(Modifier.weight(1f))
+                    LineIconImage(LineIcon.Check, if (checked) c.fg else Color.Transparent, 20.dp)
+                }
             }
         }
     }

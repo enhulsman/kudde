@@ -19,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -158,6 +160,10 @@ fun ChatScreen(
     textKeys: List<TextKey> = emptyList(),
     /** Brings a file the agent sent into the cache (sent-files); none in screenshots. */
     sent: SentFiles = SentFiles.None,
+    /** Read answers aloud: the menu item and the bar above the message box; null leaves both out. */
+    readAloud: ReadAloudControls? = null,
+    /** A tap in the message box (read-aloud stops). */
+    onBoxTap: () -> Unit = {},
 ) {
     val c = KuddeTheme.colors
     // An exited agent's conversation stays, read-only (its lookup reads None).
@@ -173,7 +179,7 @@ fun ChatScreen(
                 map = map, onMap = onMap,
                 gauge = gauge?.let { p -> @Composable { Gauge(p, state) } },
                 switch = { ViewSwitchIcon(toChat = false, onTerminal) },
-                menu = listOfNotNull(onChanges?.let(::changesMenuItem)),
+                menu = listOfNotNull(onChanges?.let(::changesMenuItem), readAloud?.let { readAloudMenuItem(it.on, it.onToggle) }),
                 menuState = menuState,
             )
             if (state.gaugeOpen && poll != null) gaugeDetail(poll.gaugeUsed, poll.gaugeWindow)?.let { Strip(it) }
@@ -192,6 +198,8 @@ fun ChatScreen(
                     )
                 }
             }
+            if (found && readAloud?.speaking == true) ReadingBar(readAloud.onStop)
+            if (state.noVoice) Bottom(NO_VOICE, null)
             when {
                 !found -> Unit
                 broken -> Bottom(BROKEN, onTerminal)
@@ -215,7 +223,7 @@ fun ChatScreen(
                         QuestionCard(q, state.card, onAnswer, onTerminal, Modifier.heightIn(max = half), focusOther)
                     } else {
                         state.refusal?.let { r -> Bottom(r.text, if (r.terminal) onTerminal else null) }
-                        MessageBox(state, onPick, onSend, textKeys)
+                        MessageBox(state, onPick, onSend, onBoxTap, textKeys)
                     }
                 }
             }
@@ -327,6 +335,20 @@ private fun Bottom(text: String, onTerminal: (() -> Unit)?) {
     ) {
         BasicText(text, style = KuddeType.secondary.copy(color = c.fg), modifier = Modifier.weight(1f))
         if (onTerminal != null) ViewSwitch(SHOW_TERMINAL, onTerminal)
+    }
+}
+
+/** Read answers aloud, while it speaks: "Reading aloud" with "Stop", above the message box. */
+@Composable
+private fun ReadingBar(onStop: () -> Unit) {
+    val c = KuddeTheme.colors
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        BasicText(READING_ALOUD, style = KuddeType.secondary.copy(color = c.fg), modifier = Modifier.weight(1f))
+        ViewSwitch(STOP_READING, onStop)
     }
 }
 
@@ -675,8 +697,14 @@ private fun Note(text: String) {
 }
 
 @Composable
-private fun MessageBox(state: ChatState, onPick: () -> Unit, onSend: () -> Unit, textKeys: List<TextKey> = emptyList()) {
+private fun MessageBox(state: ChatState, onPick: () -> Unit, onSend: () -> Unit, onTap: () -> Unit, textKeys: List<TextKey> = emptyList()) {
     val c = KuddeTheme.colors
+    // A tap in the box (to type or dictate) stops read-aloud; focus covers a tap that only focuses.
+    val taps = remember { MutableInteractionSource() }
+    val tapped by rememberUpdatedState(onTap)
+    LaunchedEffect(taps) {
+        taps.interactions.collect { if (it is PressInteraction.Press || it is FocusInteraction.Focus) tapped() }
+    }
     // With text keys, the keys and the box sit on the chrome band (render chat-text-keys,
     // .chat-render-compose); without, the chat looks as it always did.
     Column(Modifier.fillMaxWidth().then(if (textKeys.isNotEmpty()) Modifier.background(c.chrome) else Modifier)) {
@@ -701,6 +729,7 @@ private fun MessageBox(state: ChatState, onPick: () -> Unit, onSend: () -> Unit,
                     textStyle = KuddeType.body.copy(color = c.fg),
                     cursorBrush = SolidColor(c.fg),
                     maxLines = 6,
+                    interactionSource = taps,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
