@@ -127,7 +127,8 @@ core_fetch_runs_rust_and_core() {
 }
 
 ghostty_build_runs_rust_and_android() {
-  expect "rust android" scripts/build-ghostty.sh
+  expect_each "rust android" scripts/build-ghostty.sh scripts/ghostty-cache-key.sh \
+    scripts/test-ghostty-cache-key.sh
 }
 
 android_scripts_run_android() {

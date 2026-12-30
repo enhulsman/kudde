@@ -57,7 +57,8 @@ while IFS= read -r path || [[ -n $path ]]; do
       scripts/grid-golden.c | scripts/record-grid-goldens.sh)
       run rust ;;
     scripts/fetch-herdr-core.sh | scripts/herdr-core-pins.txt) run rust core ;;
-    scripts/build-ghostty.sh) run rust android ;;
+    scripts/build-ghostty.sh | scripts/ghostty-cache-key.sh | scripts/test-ghostty-cache-key.sh)
+      run rust android ;;
     scripts/build-rust-android.sh | scripts/uniffi-kotlin.toml) run android ;;
 
     .github/workflows/core-tests.yml) run core ;;
