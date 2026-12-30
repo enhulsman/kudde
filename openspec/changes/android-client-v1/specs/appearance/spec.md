@@ -2,9 +2,10 @@
 
 ## ADDED Requirements
 
-### Requirement: Mac colours, following light and dark mode
-The app SHALL use graphite in dark mode and paper in light mode, switching with the
-system setting, with colours and derived chrome and status colours taken from
+### Requirement: Desk colours, in the chosen pair
+The app SHALL use the theme chosen for the mode it is in, from the pair and the
+Appearance setting specified in the change `theme-pairs` (capability
+`appearance`), with colours and derived chrome and status colours taken from
 herdr-app (`settings.rs` presets, derivation `resolve()`).
 
 #### Scenario: Same colours as the Mac
@@ -12,13 +13,14 @@ herdr-app (`settings.rs` presets, derivation `resolve()`).
 - **THEN** the terminal background, foreground and 16 ANSI colours are identical
 
 #### Scenario: Evening switch
-- **WHEN** the phone switches to dark mode
-- **THEN** the app switches to graphite without restarting the open terminal
+- **WHEN** Appearance is Follow the phone and the phone switches to dark mode
+- **THEN** the app switches to its dark theme without restarting the open terminal; under Always dark or Always light nothing changes
 
-### Requirement: All six themes (v1.1)
-The app SHALL offer graphite, ink, moss, paper, atom-one-dark and win98 (from
-`settings.rs` and `defaults/themes/*.json`), with a choice per light and dark mode.
-Custom theme files are not supported.
+### Requirement: The themes (v1.1)
+The app SHALL offer the owner-approved themes specified in the change
+`theme-pairs`: the desk's graphite, ink, moss, paper and atom-one-dark, and the
+terminal palettes of its second step. win98 is left out there (Ezra,
+2026-11-20). Custom theme files are not supported.
 
 #### Scenario: Choosing moss for dark mode
 - **WHEN** Ezra picks moss for dark mode

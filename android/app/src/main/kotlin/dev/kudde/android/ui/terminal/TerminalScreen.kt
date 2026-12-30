@@ -68,6 +68,7 @@ import dev.kudde.android.ui.hint.hintAtTop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -780,7 +781,7 @@ private fun TerminalArea(
         if (screen.selecting && shape != null) {
             // The screen as it was when the long press opened the layer.
             val text = remember(grid) { grid.text() }
-            SelectionLayer(text, grid) { screen.selecting = false }
+            SelectionLayer(text, session) { screen.selecting = false }
         }
     }
 }
@@ -904,10 +905,17 @@ private fun LiveControl(modifier: Modifier, onClick: () -> Unit) {
  * and Copy action.
  */
 @Composable
-private fun SelectionLayer(text: String, grid: TerminalGrid, onDone: () -> Unit) {
+private fun SelectionLayer(text: String, session: TerminalSession, onDone: () -> Unit) {
     val c = KuddeTheme.colors
-    val bg = Color(0xFF000000 or grid.defaultBg.toLong())
-    val fg = Color(0xFF000000 or grid.defaultFg.toLong())
+    // Read the frame's colours together, without recomposing for ordinary output.
+    val colors by remember(session) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            session.version.let { session.grid.defaultBg to session.grid.defaultFg }
+        }
+    }
+    val (background, foreground) = colors
+    val bg = Color(0xFF000000 or background.toLong())
+    val fg = Color(0xFF000000 or foreground.toLong())
     Column(Modifier.fillMaxSize().background(bg).clickable(remember { MutableInteractionSource() }, null) {}) {
         Row(
             Modifier
@@ -1144,7 +1152,7 @@ class TerminalOpener(
     private val session: TerminalSession,
     arrivalMs: Long = 0,
     dwellMs: Long = 0,
-    private val open: (GridSize) -> TerminalViewInterface?,
+    private val open: (GridSize, uniffi.kudde_mobile.TerminalTheme, uniffi.kudde_mobile.TerminalListener) -> TerminalViewInterface?,
 ) {
     private var settler: SizeSettler? = null
     private var grid: GridSize? = null
@@ -1187,8 +1195,7 @@ class TerminalOpener(
     private fun openAt(size: GridSize) {
         if (disposed) return
         // Without a running hub there is nothing to open yet; the next layout or input tries again.
-        val view = open(size) ?: return
-        session.attach(view)
+        session.open { theme, listener -> open(size, theme, listener) } ?: return
         settler = SizeSettler(TerminalMetrics.SETTLE_MS, opened = size, send = session::phoneSize)
     }
 

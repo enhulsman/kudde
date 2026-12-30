@@ -11,7 +11,11 @@ import dev.kudde.android.ui.terminal.TerminalReopen
 import dev.kudde.android.ui.terminal.TerminalScreenState
 import dev.kudde.android.ui.terminal.TerminalRenderer
 import dev.kudde.android.ui.terminal.TerminalSession
+import dev.kudde.android.ui.terminal.terminalTheme
+import dev.kudde.android.ui.theme.ThemeName
+import dev.kudde.android.ui.theme.kuddeColors
 import java.util.concurrent.Executor
+import uniffi.kudde_mobile.TerminalTheme
 
 /**
  * One agent visit, independent of composition. The route owns effects and delays.
@@ -27,6 +31,7 @@ class AgentKeeper(
     private val estimate: GridSize? = null,
     private val lastPhoneGrid: () -> GridSize? = { null },
     private val rememberPhoneGrid: (GridSize) -> Unit = {},
+    initialTheme: TerminalTheme = kuddeColors(ThemeName.Graphite).terminalTheme(),
     private val changed: () -> Unit = {},
 ) {
     val reopen = TerminalReopen()
@@ -78,16 +83,24 @@ class AgentKeeper(
         internal var settler: SizeSettler? = null
     }
 
+    private var theme = initialTheme
     private var current = makeGeneration(ports.now())
+
+    fun setTheme(theme: TerminalTheme) {
+        if (released || this.theme == theme) return
+        this.theme = theme
+        current.session.setTheme(theme)
+    }
 
     init {
         if (chat.switch.chat) seed(current, ports.now())
     }
 
     /** Called after observing [TerminalReopen.generation]; reopening never dwells. */
-    fun generation(nowMs: Long): Generation {
+    fun generation(nowMs: Long, showingTheme: TerminalTheme = theme): Generation {
         if (!released && current.number != reopen.generation) {
             closeGeneration(current)
+            theme = showingTheme
             current = makeGeneration(nowMs)
             if (phone != null || chat.switch.chat) seed(current, nowMs)
         }
@@ -95,12 +108,12 @@ class AgentKeeper(
     }
 
     private fun makeGeneration(nowMs: Long): Generation {
-        val session = TerminalSession(key, main)
+        val session = TerminalSession(key, main, theme)
         val dwell = if (reopen.generation == 0 && arrivedByStep) TerminalOpener.STEP_DWELL_MS else 0L
         lateinit var next: Generation
-        val opener = TerminalOpener(session, arrivalMs = nowMs, dwellMs = dwell) { size ->
+        val opener = TerminalOpener(session, arrivalMs = nowMs, dwellMs = dwell) { size, openingTheme, listener ->
             val lead = top == AgentScreen.Terminal && next.measured
-            ports.openTerminal(key, size.cols.toUShort(), size.rows.toUShort(), lead, session.listener)?.also {
+            ports.openTerminal(key, size.cols.toUShort(), size.rows.toUShort(), lead, listener, openingTheme)?.also {
                 next.opened = true
                 next.leading = lead
                 next.sent = if (lead) size else null

@@ -32,6 +32,9 @@ import dev.kudde.android.ui.chat.trimsChats
 import dev.kudde.android.ui.terminal.TerminalCache
 import dev.kudde.android.ui.terminal.ZoomMemory
 import dev.kudde.android.ui.theme.ContrastSetting
+import dev.kudde.android.ui.theme.AndroidNightModePlatform
+import dev.kudde.android.ui.theme.NightModeAdapter
+import dev.kudde.android.ui.theme.ThemeSetting
 import dev.kudde.android.ui.transfer.ContentResolverStore
 import dev.kudde.android.ui.transfer.MachineTransfer
 import java.io.File
@@ -79,6 +82,10 @@ class KuddeApp : Application() {
 
     /** The "Text contrast" setting the theme follows, in its own preferences file. */
     lateinit var contrast: ContrastSetting
+        private set
+
+    /** The theme pair and the Appearance choice the theme follows, next to the contrast setting. */
+    lateinit var theme: ThemeSetting
         private set
 
     /** The "Stay connected" option, in its own preferences file. */
@@ -137,6 +144,8 @@ class KuddeApp : Application() {
     override fun onCreate() {
         super.onCreate()
         contrast = ContrastSetting.open(this)
+        theme = ThemeSetting.open(this)
+        NightModeAdapter(AndroidNightModePlatform(this), theme).start()
         stayConnected = StayConnectedSetting.open(this)
         chatView = ChatViewSetting.open(this)
         titleBarHint = dev.kudde.android.ui.hint.TitleBarHintSetting.open(this)

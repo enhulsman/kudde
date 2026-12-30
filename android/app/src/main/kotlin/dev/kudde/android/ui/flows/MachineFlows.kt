@@ -49,6 +49,9 @@ enum class Screen {
 
     /** The restricted authorized_keys line with its Copy button. */
     KeyCommand,
+
+    /** Appearance and the theme chosen for each mode. */
+    Theme,
 }
 
 /**
@@ -143,6 +146,7 @@ class MachineFlows(
             changeAddress()
         },
         onPhoneKey = { show(Screen.KeyCommand, null) },
+        onTheme = { show(Screen.Theme, null) },
         onAddMachine = ::openAddMachine,
         onRemove = ::askRemove,
         onConfirmRemove = ::remove,

@@ -6,11 +6,12 @@ import dev.kudde.android.ui.agents.AgentKey
 import uniffi.kudde_mobile.ChangesInterface
 import uniffi.kudde_mobile.ChatInterface
 import uniffi.kudde_mobile.TerminalListener
+import uniffi.kudde_mobile.TerminalTheme
 import uniffi.kudde_mobile.TerminalViewInterface
 
 /** The native objects and monotonic time used by one visit to an agent. */
 interface AgentPorts {
-    fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener): TerminalViewInterface?
+    fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface?
     fun openChat(key: AgentKey): ChatInterface?
     fun openChanges(key: AgentKey): ChangesInterface?
     fun now(): Long
@@ -24,8 +25,8 @@ interface AgentPorts {
 
 /** Reads the current hub on each open, including after a failed start or a reconnect. */
 class HubPorts(private val app: KuddeApp) : AgentPorts {
-    override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener): TerminalViewInterface? =
-        app.hubHost.hub?.openTerminal(key.machine, key.address, cols, rows, lead, listener)
+    override fun openTerminal(key: AgentKey, cols: UShort, rows: UShort, lead: Boolean, listener: TerminalListener, theme: TerminalTheme?): TerminalViewInterface? =
+        app.hubHost.hub?.openTerminal(key.machine, key.address, cols, rows, lead, listener, theme)
 
     override fun openChat(key: AgentKey): ChatInterface? =
         app.hubHost.hub?.openChat(key.machine, key.address)
