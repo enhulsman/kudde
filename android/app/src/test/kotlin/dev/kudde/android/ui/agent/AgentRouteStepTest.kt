@@ -69,18 +69,40 @@ class AgentRouteScenario : AutoCloseable {
         try {
             controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         } finally { PopupSafeClock.paused() }
-        activity.setContent {
-            val snapshot by rig.app.hubHost.snapshot.collectAsState()
-            LaunchedEffect(snapshot) { rig.home.onSnapshot(snapshot) }
-            val flows = remember { MachineFlows(rig.app.hubHost) }
-            KuddeTheme(dark = dark) {
-                Box(Modifier.fillMaxWidth().height(heightDp.dp).onSizeChanged { measuredHost = it }) {
-                    AgentsRoute(rig.app, flows, rig.home, ports = routePorts)
-                }
-            }
-        }
+        setRoute()
         rig.await("the real route attaches") { rig.ports.opens.size == 1 }
         if (settle) rig.advance(TerminalMetrics.SETTLE_MS * 2)
+        draw()
+    }
+
+    private fun setRoute() = activity.setContent {
+        val snapshot by rig.app.hubHost.snapshot.collectAsState()
+        LaunchedEffect(snapshot) { rig.home.onSnapshot(snapshot) }
+        val flows = remember { MachineFlows(rig.app.hubHost) }
+        KuddeTheme(dark = dark) {
+            Box(Modifier.fillMaxWidth().height(heightDp.dp).onSizeChanged { measuredHost = it }) {
+                AgentsRoute(rig.app, flows, rig.home, ports = routePorts)
+            }
+        }
+    }
+
+    /**
+     * A configuration change the activity does not handle (a rotation): the activity and its
+     * composition are rebuilt, as MainActivity sets its content again in onCreate; what the
+     * app holds (chat states, the hub's chats) stays.
+     */
+    fun recreate() {
+        val attached = rig.ports.opens.size
+        // Android destroys the old activity before it creates the new one.
+        controller!!.pause().stop().destroy()
+        rig.frames()
+        ShadowChoreographer.setPaused(false)
+        try {
+            controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        } finally { PopupSafeClock.paused() }
+        setRoute()
+        rig.await("the rebuilt route attaches") { rig.ports.opens.size > attached }
+        rig.advance(TerminalMetrics.SETTLE_MS * 2)
         draw()
     }
 

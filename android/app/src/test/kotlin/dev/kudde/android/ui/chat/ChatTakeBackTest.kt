@@ -71,7 +71,7 @@ class ChatTakeBackTest {
     private fun poll(agent: String = "claude", queued: List<String> = emptyList()) = ChatPoll(
         found = ChatFound.FOUND, answered = true, agent = agent, title = "", version = "", status = "working",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = true, cut = false, rows = rows,
-        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = queued, timings = "",
+        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = queued, timings = "",
     )
 
     /** [texts] sent while the agent worked, oldest first, each shown queued when [queued]. */

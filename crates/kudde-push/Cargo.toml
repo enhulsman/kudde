@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+usage-test-faults = []
+
 [dependencies]
 base64 = "0.22"
 ece = { version = "2.4.2", default-features = false, features = ["backend-openssl"] }

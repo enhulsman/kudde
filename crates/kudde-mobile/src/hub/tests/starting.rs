@@ -22,7 +22,7 @@ pub(super) fn quiet_answer(req: &Value) -> Value {
     }
 }
 
-fn exec_out(stdout: &str, code: Option<i32>) -> Value {
+pub(super) fn exec_out(stdout: &str, code: Option<i32>) -> Value {
     let b64 = base64::engine::general_purpose::STANDARD.encode(stdout);
     json!({"stdout": b64, "stderr": "", "code": code, "timed_out": code.is_none(),
            "truncated": false, "ms": 30})

@@ -79,7 +79,7 @@ class ChatTextKeysTest {
     private fun poll(exited: Boolean = false, question: ChatQuestion? = null) = ChatPoll(
         found = ChatFound.FOUND, answered = true, agent = "claude", title = "Upload retry fix", version = "2.1.325", status = "idle",
         health = ChatHealth.Ok, problem = "", exited = exited, canSend = !exited, cut = false, rows = rows,
-        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "", question = question,
+        gaugeUsed = null, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "", question = question,
     )
 
     private val threeBar = KeyBar.standard

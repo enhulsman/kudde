@@ -20,6 +20,7 @@ class ChatSwitchTest {
     ) = ChatPoll(
         found = found, answered = answered, agent = "claude", title = "", version = "", status = "idle", health = health, problem = "",
         exited = exited, canSend = !exited, cut = false, rows = emptyList(), gaugeUsed = null, gaugeWindow = null,
+        limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false,
         gaugePercent = null, queued = emptyList(), timings = "",
     )
 

@@ -63,7 +63,7 @@ class ChatQuestionScreenshotTest {
     private fun poll(q: ChatQuestion) = ChatPoll(
         found = ChatFound.FOUND, answered = true, agent = "claude", title = "Todo app", version = "2.1.330", status = "blocked",
         health = ChatHealth.Ok, problem = "", exited = false, canSend = false, cut = false, rows = rows,
-        gaugeUsed = 41_000u, gaugeWindow = null, gaugePercent = null, queued = emptyList(), timings = "", question = q,
+        gaugeUsed = 41_000u, gaugeWindow = null, gaugePercent = null, limits = emptyList(), limitsAt = null, limitsName = null, usageNote = null, sensorWindowMissing = false, queued = emptyList(), timings = "", question = q,
     )
 
     private fun capture(scene: String, q: ChatQuestion, fontScale: Float = 1f, state: () -> ChatState = { ChatState() }) {
