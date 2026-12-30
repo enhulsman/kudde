@@ -10,6 +10,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import dev.kudde.android.testing.windowRoots
+import dev.kudde.android.testing.composeRoots
 import dev.kudde.android.testing.KuddeTestRunner
 import dev.kudde.android.testing.click
 import dev.kudde.android.testing.clickable
@@ -20,6 +24,7 @@ import dev.kudde.android.testing.semanticsNodes
 import dev.kudde.android.testing.texts
 import dev.kudde.android.ui.agent.AgentRouteScenario
 import dev.kudde.android.ui.agents.ProgramIcon
+import dev.kudde.android.ui.agents.SPINNER_TAG
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalHeader
 import dev.kudde.android.ui.theme.KuddeTheme
@@ -427,6 +432,23 @@ class ChatTakeBackTest {
         s.tookBack(ChatTakeBack.Returned(listOf("First", "Second")))
         assertEquals(emptyList<Pending>(), s.pending)
         assertEquals("First\nSecond", s.draft)
+    }
+
+    @Test
+    fun theButtonTurnsIntoTheSpinnerFromTheTapToTheAnswer() {
+        val s = show(poll(queued = listOf("Then push it")), sent("Then push it"))
+        // The button merges its contents, so the spinner's tag is only in the unmerged tree.
+        fun count(n: SemanticsNode): Int =
+            (if (n.config.getOrNull(SemanticsProperties.TestTag) == SPINNER_TAG) 1 else 0) + n.children.sumOf(::count)
+        fun spinners() = windowRoots().flatMap(::composeRoots).sumOf { count(it.semanticsOwner.unmergedRootSemanticsNode) }
+        assertEquals(0, spinners())
+        assertTrue(s.takeBackStarted())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, spinners())
+        assertEquals("TalkBack still names it", listOf("Take back"), buttons().single().descriptions())
+        s.tookBack(ChatTakeBack.Refused(ChatTakeBackRefusal.NotOnScreen))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(0, spinners())
     }
 
     @Test
