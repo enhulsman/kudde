@@ -4,6 +4,7 @@
 //! Both formats are private and change; [`Parser::health`] is the guard the
 //! view uses to fall back to the terminal.
 
+pub mod codex_question;
 pub mod image;
 pub mod locate;
 pub mod question;
@@ -352,6 +353,11 @@ impl Parser {
         let a = self.asks.last()?;
         if a.state != question::State::Pending {
             return None;
+        }
+        // Codex (codex-questions D1): the last `request_user_input` call
+        // with no output.
+        if self.agent == Agent::Codex {
+            return Some(a);
         }
         let (row, _) = *self.calls.get(&a.id)?;
         self.items[row + 1..]
@@ -990,6 +996,14 @@ impl Parser {
         }
         self.recognised += 1;
         let p = &v["payload"];
+        // A record the chat cannot see may be a newer question or the
+        // answer: no question stays open past it (codex-questions D1).
+        if kind == "kudde_skipped" || kind == "kudde_dropped" {
+            self.asks.retain(|a| a.state != question::State::Pending);
+        }
+        if kind == "kudde_dropped" {
+            return;
+        }
         if kind == "kudde_skipped" {
             let views: Vec<_> = self
                 .codex_calls
@@ -1028,6 +1042,29 @@ impl Parser {
         }
         if kind == "response_item" && p["type"] == "custom_tool_call_output" {
             self.codex_image_output(p);
+            return;
+        }
+        // A question (codex-questions D1): the call, then its output.
+        if kind == "response_item"
+            && p["type"] == "function_call"
+            && p["name"] == codex_question::TOOL
+        {
+            if let Some(id) = p["call_id"].as_str().filter(|s| !s.is_empty()) {
+                self.asks.push(question::Asked {
+                    id: id.to_owned(),
+                    shape: codex_question::read_arguments(p["arguments"].as_str().unwrap_or("")),
+                    state: question::State::Pending,
+                });
+            }
+            return;
+        }
+        if kind == "response_item" && p["type"] == "function_call_output" {
+            if let Some(a) = p["call_id"]
+                .as_str()
+                .and_then(|id| self.asks.iter_mut().find(|a| a.id == id))
+            {
+                a.state = question::State::Answered;
+            }
             return;
         }
         match kind {
