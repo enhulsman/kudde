@@ -1044,6 +1044,21 @@ async fn a_note_where_the_dialog_takes_none_sends_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn chat_replies_identify_empty_conversations_in_the_same_terminal() {
+    let r = rig("conversation-id");
+    let chat = Chat::new(r.hub.clone(), WS.into(), ADDR.into());
+
+    for session in ["session-a", "session-b"] {
+        chat.seed(LOG, session, PID, &tail(0, &[]));
+        let reply = chat.poll_for_test().await;
+        assert!(reply.rows.is_empty());
+        assert_eq!(reply.status, "");
+        assert_eq!(reply.conversation_id.as_deref(), Some(session));
+        assert_eq!(chat.held().unwrap().conversation_id, reply.conversation_id);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn no_connection_sends_nothing_and_says_so() {
     let r = rig("q-offline");
     let chat = Arc::new(Chat::new(r.hub.clone(), WS.into(), ADDR.into()));

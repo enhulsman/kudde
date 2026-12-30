@@ -404,7 +404,7 @@ class ChatTextKeysTest {
         kudde.keyBar.save(threeBar)
         val state = ChatState().apply { poll = poll() }
         val visit = ChatVisit(AgentKey("workstation", "t1"), null, state, ChatSwitch(true, null))
-        host { ChatRoute(visit, kudde, header, actions, onTerminal = {}) }
+        host { ChatRoute(visit, kudde, header, actions, screenAttachment = standaloneWaitScreen, onTerminal = {}) }
         assertEquals(three.map(::spoken), keyNodes().map { it.descriptions().single() })
         kudde.keyBar.save(threeBar.saveText(1, "clr", "/clear", true)!!)
         idle()

@@ -29,6 +29,7 @@ import dev.kudde.android.ui.components.rememberStarted
 import dev.kudde.android.ui.components.rememberUptimeTicker
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalHeader
+import dev.kudde.android.ui.terminal.TerminalSession
 import dev.kudde.android.ui.terminal.TitleMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,12 +100,11 @@ private fun queuedBy(poll: ChatPoll, screen: () -> List<String>): (Pending) -> B
 /**
  * Polls while the chat shows (after each event of the terminal, 0.5 s while
  * the agent works, a message waits or an answer is due, else 5 s) and watches while the
- * terminal shows, to decide the switch. [screen] is the terminal's text, for
- * Codex's queued messages and the agent's input box (a message whose Enter
- * the agent dropped gets one more, through the hub's checks).
+ * terminal shows, to decide the switch. The current [terminal] supplies
+ * Codex's queued messages, the input box and the waiting panel's rows.
  */
 @Composable
-fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
+fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession) {
     val chat = visit.chat ?: return
     val state = visit.state
     val switch = visit.switch
@@ -137,22 +137,35 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
             var event = false
             try {
                 while (switch.chat == showing) {
+                    val attachment = terminal().attachmentId
                     val p = visit.lock.withLock { withContext(Dispatchers.IO) { if (showing) chat.poll(event) else chat.watch(event) } }
                     val now = SystemClock.uptimeMillis()
+                    val before = state.poll
                     if (showing) {
-                        state.pending = followPending(state.pending, p.rows, p.status, now, queuedBy(p, screen))
-                        if (state.pending.any { it.waitOpen }) state.sawScreen(p.agent, screen(), now)
-                        // Under the lock a take-back holds: decided and pressed never in the middle of one.
-                        val lines = screen()
-                        visit.lock.withLock {
-                            if (state.enterAgain(p.agent, lines, now, canSend = p.canSend && !p.exited) != null) {
-                                withContext(Dispatchers.IO) { chat.enterAgain() }
+                        val session = terminal()
+                        // A poll that crossed a detach cannot decide a wait for the next attachment.
+                        val status = if (session.attachmentId === attachment) p.status else ""
+                        val attached = session.liveAttachment?.takeIf { status.isNotEmpty() }
+                        val grid = session.grid
+                        val lines by lazy { (0 until grid.rows).map(grid::rowText) }
+                        state.pending = followPending(state.pending, p.rows, status, now, queuedBy(p) {
+                            if (attached == null) emptyList() else lines
+                        })
+                        if (attached != null && state.pending.isNotEmpty()) {
+                            if (state.pending.any { it.waitOpen }) {
+                                state.sawScreen(p.agent, lines, now, attached) { grid.waitRows(lines) }
+                            }
+                            // Under the lock a take-back holds: decided and pressed never in the middle of one.
+                            visit.lock.withLock {
+                                if (state.enterAgain(p.agent, lines, now, canSend = p.canSend && !p.exited) != null) {
+                                    withContext(Dispatchers.IO) { chat.enterAgain() }
+                                }
                             }
                         }
-                        val replaced = p.generation != state.poll?.generation
+                        val replaced = p.generation != before?.generation
                         val live = !replaced && p.generation != null && !visit.awaitingForegroundPoll
                         state.live.saw(p.rows, now, live)
-                        if (replaced && state.poll?.generation != null) visit.readAloud.stop()
+                        if (replaced && before?.generation != null) visit.readAloud.stop()
                         if (live) {
                             val heard = state.announced.next(p.rows, state.live)
                             if (readerOn) visit.readAloud.announce(heard) { text ->
@@ -166,7 +179,7 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, screen: () -> List<String>) {
                     } else {
                         state.live.saw(p.rows, now, live = false)
                     }
-                    state.turnEnd = nextTurnEnd(state.turnEnd, state.poll?.status, state.poll?.rows.orEmpty(), p.status, p.rows, now)
+                    state.turnEnd = nextTurnEnd(state.turnEnd, before?.status, before?.rows.orEmpty(), p.status, p.rows, now)
                     state.poll = p
                     if (showing) state.card.follow(p.question)
                     switch.onPoll(p)
@@ -202,6 +215,8 @@ fun ChatRoute(
     paneRename: dev.kudde.android.ui.rename.RenameAsk? = null,
     rename: dev.kudde.android.ui.rename.RenameDialogState = remember { dev.kudde.android.ui.rename.RenameDialogState() },
     active: Boolean = true,
+    /** The current painted terminal attachment, if any. */
+    screenAttachment: Any?,
     onTerminal: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -383,6 +398,7 @@ fun ChatRoute(
         hint = hint,
         paneRename = paneRename,
         rename = rename,
+        screenAttachment = screenAttachment,
         onAnswer = { choice ->
             // The card has started the step (QuestionCard.start) for the call and step it was
             // tapped on, never the latest poll's (5.4 review); the hub checks and sends it.

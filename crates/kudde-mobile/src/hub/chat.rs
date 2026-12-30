@@ -265,6 +265,9 @@ pub struct ChatPoll {
     /// The foreground process observed by the chat lookup.
     #[uniffi(default = None)]
     pub process: Option<AgentProcess>,
+    /// The session whose conversation is shown, even before it has rows.
+    #[uniffi(default = None)]
+    pub conversation_id: Option<String>,
 }
 
 /// Why a send typed nothing; the draft stays.
@@ -2809,7 +2812,7 @@ impl Chat {
         let st = self.state.lock().unwrap();
         let v = st.view();
         let generation = st.generation();
-        let session = st.shown().map(|(_, s)| s).unwrap_or_default();
+        let conversation_id = st.shown().map(|(_, session)| session);
         let found = match v.found {
             Kind::Found => ChatFound::Found,
             Kind::Empty => ChatFound::Empty,
@@ -2847,7 +2850,13 @@ impl Chat {
             rows: v
                 .rows
                 .iter()
-                .map(|r| chat_row(r, &session, generation.unwrap_or_default()))
+                .map(|r| {
+                    chat_row(
+                        r,
+                        conversation_id.as_deref().unwrap_or_default(),
+                        generation.unwrap_or_default(),
+                    )
+                })
                 .collect(),
             generation,
             refreshed: false,
@@ -2858,6 +2867,7 @@ impl Chat {
             timings: times.0,
             question,
             process: *self.process.lock().unwrap(),
+            conversation_id,
         }
     }
 
