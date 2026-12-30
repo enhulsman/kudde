@@ -11,6 +11,7 @@ import uniffi.kudde_mobile.ChatCall
 import uniffi.kudde_mobile.ChatPoll
 import uniffi.kudde_mobile.ChatRefusal
 import uniffi.kudde_mobile.ChatRow
+import uniffi.kudde_mobile.ChatPull
 import uniffi.kudde_mobile.ChatTakeBack
 import uniffi.kudde_mobile.ChatWindow
 import uniffi.kudde_mobile.UsageNote
@@ -220,7 +221,9 @@ class ChatState {
     fun enterAgain(agent: String, lines: List<String>, now: Long, canSend: Boolean): Long? {
         // Not into a dialog, a shell or another session: the send's own checks. Nor into a take-back.
         if (!canSend || takingBack) return null
-        val p = pending.firstOrNull { it.needsEnter(now, boxHolds(agent, lines, it.text, it.images)) } ?: return null
+        // Claude Code queues only what was entered: in the box again, an Up at the desk put it there to edit.
+        val due = pending.filterNot { agent == "claude" && it.wasQueued }
+        val p = due.firstOrNull { it.needsEnter(now, boxHolds(agent, lines, it.text, it.images)) } ?: return null
         update(p.id) { it.enteredAgain() }
         return p.id
     }
@@ -249,6 +252,16 @@ class ChatState {
     /** A take-back is on its way to the desk: the cancel button does nothing meanwhile. */
     var takingBack by mutableStateOf(false)
 
+    /** The serial of the last pull followed. */
+    private var lastPull = 0uL
+
+    /** The texts an Up at the desk moved into the agent's box since the last poll. */
+    fun newPulls(pulls: List<ChatPull>): List<String> {
+        val fresh = pulls.filter { it.serial > lastPull }
+        lastPull = maxOf(lastPull, fresh.maxOfOrNull { it.serial } ?: 0uL)
+        return fresh.map { it.text }
+    }
+
     /** The cancel button: false while a take-back already runs, or a send is still on its way (its paste could land mid-way). */
     fun takeBackStarted(): Boolean {
         if (takingBack || pending.any { it.typedAt == null }) return false
@@ -271,6 +284,8 @@ class ChatState {
             is ChatTakeBack.Returned -> {
                 val left = result.messages.toMutableList()
                 pending = pending.filterNot { it.queued && it.takeOne(left) }
+                // One queued since the last poll came back as well: typed, not shown queued yet.
+                pending = pending.filterNot { it.typedAt != null && it.takeOne(left) }
                 draft = (result.messages + draft).filter { it.isNotBlank() }.joinToString("\n")
                 refusal = null
             }

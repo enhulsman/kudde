@@ -761,6 +761,62 @@ fn the_chat_looks_up_at_once_when_its_launcher_execs_the_agent_under_the_same_pi
     );
 }
 
+fn queue(op: &str, text: &str) -> String {
+    format!(
+        "{{\"type\":\"queue-operation\",\"operation\":\"{op}\",\"sessionId\":\"s\",\"content\":\"{text}\"}}"
+    )
+}
+
+#[test]
+fn only_pulls_after_the_first_read_are_told_each_with_one_serial() {
+    let t0 = Instant::now();
+    let texts = |c: &ChatCore| {
+        let v = c.view().pulled;
+        v.into_iter().map(|p| p.text).collect::<Vec<_>>()
+    };
+    // A tail that starts after an older pull and holds another.
+    let mut c = ChatCore::new();
+    c.take_lookup(&term("working"), Some(found(S1)), t0);
+    let tail = chunk(&[queue("popAll", "yes"), asked("Hi")], 1000, 0);
+    c.take_read(Ok(tail.clone()), t0);
+    assert!(texts(&c).is_empty(), "history");
+    let more = chunk(
+        &[queue("enqueue", "yes"), queue("popAll", "yes")],
+        end_of(&tail),
+        0,
+    );
+    c.take_read(Ok(more.clone()), t0);
+    assert_eq!(texts(&c), ["yes"]);
+    let before = c.view().pulled;
+    // Reading back across the older one parses all again: nothing new.
+    let line = queue("popAll", "yes");
+    let at = 1000 - line.len() as u64 - 1;
+    c.take_older(Ok(chunk(&[line], at, end_of(&more))));
+    assert_eq!(c.view().pulled, before);
+    let last = chunk(&[queue("popAll", "yes")], end_of(&more), 0);
+    c.take_read(Ok(last), t0);
+    let after = c.view().pulled;
+    assert_eq!(after.len(), 2);
+    assert!(after[1].serial > after[0].serial);
+    c.settle_pulls();
+    assert!(texts(&c).is_empty(), "a take-back's own");
+}
+
+#[test]
+fn a_failed_lookup_of_another_agent_under_the_same_pid_is_made_again() {
+    let t0 = Instant::now();
+    let mut c = ChatCore::new();
+    c.take_watch_lookup(&agent_at(4300), Some(found(S1)), t0);
+    let codex = Term {
+        agent: Some(Agent::Codex),
+        ..agent_at(4300)
+    };
+    c.take_watch_lookup(&codex, None, t0);
+    assert!(c.needs_watch(&codex, true), "Claude's log is still held");
+    c.take_watch_lookup(&codex, Some(found(S2)), t0);
+    assert!(!c.needs_watch(&codex, true));
+}
+
 #[test]
 fn empty_turns_missed_when_its_first_turn_ends_in_the_terminal_view() {
     let t0 = Instant::now();

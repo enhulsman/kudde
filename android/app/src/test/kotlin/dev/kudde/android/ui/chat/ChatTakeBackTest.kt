@@ -40,6 +40,7 @@ import org.robolectric.annotation.GraphicsMode
 import uniffi.kudde_mobile.ChatFound
 import uniffi.kudde_mobile.ChatHealth
 import uniffi.kudde_mobile.ChatPoll
+import uniffi.kudde_mobile.ChatPull
 import uniffi.kudde_mobile.ChatRow
 import uniffi.kudde_mobile.ChatTakeBack
 import uniffi.kudde_mobile.ChatTakeBackRefusal
@@ -310,7 +311,8 @@ class ChatTakeBackTest {
 
     @Test
     fun aRefusedTakeBackLeavesTheEnterAsBefore() {
-        val s = sent("Then push it")
+        // Never queued, so its Enter may have been dropped.
+        val s = sent("Then push it", queued = false)
         s.takeBackStarted()
         s.tookBack(ChatTakeBack.Refused(ChatTakeBackRefusal.NotOnScreen))
         assertNotNull("nothing was pressed: the dropped Enter is still due", s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
@@ -324,7 +326,7 @@ class ChatTakeBackTest {
         val second = s.sent("Then push it", 0, rows, "working", now = 0)
         s.typed(first.id, now = 0)
         s.typed(second.id, now = 0)
-        s.pending = followPending(s.pending, rows, "working", now = 1_000, claudeQueued(listOf("Then push it")))
+        s.pending = followPending(s.pending, rows, "working", now = 1_000, queued = claudeQueued(listOf("Then push it")))
         assertTrue(s.takeBackStarted())
         s.tookBack(ChatTakeBack.Unclean)
         assertNull(s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
@@ -337,7 +339,7 @@ class ChatTakeBackTest {
         val second = s.sent("Then push it", 0, rows, "working", now = 0)
         s.typed(first.id, now = 0)
         s.typed(second.id, now = 0)
-        s.pending = followPending(s.pending, rows, "working", now = 1_000, claudeQueued(listOf("Then push it")))
+        s.pending = followPending(s.pending, rows, "working", now = 1_000, queued = claudeQueued(listOf("Then push it")))
         s.takeBackStarted()
         s.tookBack(ChatTakeBack.AlreadyTaken)
         assertNull(s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
@@ -375,9 +377,9 @@ class ChatTakeBackTest {
         val second = s.sent("Run the tests", 0, rows, "working", now = 0)
         s.typed(first.id, now = 0)
         s.typed(second.id, now = 0)
-        s.pending = followPending(s.pending, rows, "working", now = 1_000, claudeQueued(listOf("Run the tests")))
+        s.pending = followPending(s.pending, rows, "working", now = 1_000, queued = claudeQueued(listOf("Run the tests")))
         assertEquals("only the oldest holds the one queue entry", listOf(first.id), takeBackable("claude", s.pending).map { it.id })
-        s.pending = followPending(s.pending, rows, "working", now = 2_000, claudeQueued(listOf("Run the tests", "Run the tests")))
+        s.pending = followPending(s.pending, rows, "working", now = 2_000, queued = claudeQueued(listOf("Run the tests", "Run the tests")))
         assertEquals(listOf(first.id, second.id), takeBackable("claude", s.pending).map { it.id })
     }
 
@@ -387,7 +389,7 @@ class ChatTakeBackTest {
         val first = s.sent("Run the tests", 0, rows, "working", now = 0)
         s.sent("Run the tests", 0, rows, "working", now = 0)
         s.typed(first.id, now = 0)
-        s.pending = followPending(s.pending, rows, "working", now = 1_000, claudeQueued(listOf("Run the tests")))
+        s.pending = followPending(s.pending, rows, "working", now = 1_000, queued = claudeQueued(listOf("Run the tests")))
         show(poll(queued = listOf("Run the tests")), s)
         assertEquals(listOf("Take back"), buttons().single().descriptions())
         val b = buttons().single().boundsInRoot
@@ -416,6 +418,15 @@ class ChatTakeBackTest {
         val sending = s.sent("Run the tests", 0, rows, "working", now = 0)
         s.tookBack(ChatTakeBack.Returned(listOf("Run the tests")))
         assertEquals(listOf(sending.id), s.pending.map { it.id })
+    }
+
+    @Test
+    fun aMessageQueuedSinceTheLastPollLosesItsBubbleToo() {
+        val s = sent("First")
+        s.typed(s.sent("Second", 0, rows, "working", now = 1_100).id, now = 1_200)
+        s.tookBack(ChatTakeBack.Returned(listOf("First", "Second")))
+        assertEquals(emptyList<Pending>(), s.pending)
+        assertEquals("First\nSecond", s.draft)
     }
 
     @Test
@@ -474,5 +485,84 @@ class ChatTakeBackTest {
         assertTrue(it.rig.ports.chat(it.rig.key).takeBacks.isEmpty())
         assertEquals(1, it.state.pending.size)
         assertEquals("", it.state.draft)
+    }
+
+    // ---- an Up at the desk (sitting, 10 December): the message is in the agent's box
+
+    private fun pull(serial: Int, text: String) = ChatPull(serial.toULong(), text)
+
+    private fun ChatState.polled(pulls: List<ChatPull>, queue: List<String> = emptyList()) {
+        pending = followPending(pending, rows, "working", now = 2_000, pulled = newPulls(pulls), queued = claudeQueued(queue))
+    }
+
+    private fun ChatState.shown() = pending.map { it.text to it.queued }
+
+    @Test
+    fun aMessagePulledBackAtTheDeskLeavesNoBubble() {
+        val s = sent("First", "Second")
+        s.polled(listOf(pull(1, "First")), queue = listOf("Second"))
+        assertEquals(listOf("Second" to true), s.shown())
+    }
+
+    @Test
+    fun aMessageQueuedAndPulledBetweenTwoPollsGoesToo() {
+        // Else the phone finds its text in the desk box and presses Enter for it.
+        val s = sent("First", queued = false)
+        s.polled(listOf(pull(1, "First")))
+        assertEquals(emptyList<Pair<String, Boolean>>(), s.shown())
+        val box = listOf("────", "❯ First", "────")
+        assertNull(s.enterAgain("claude", box, now = 5_000, canSend = true))
+    }
+
+    @Test
+    fun aPullIsFollowedOnce() {
+        val s = ChatState().apply { newPulls(listOf(pull(1, "Yes"))) }
+        s.typed(s.sent("Yes", 0, rows, "working", now = 0).id, now = 0)
+        s.polled(listOf(pull(1, "Yes")))
+        assertEquals("sent after that pull", listOf("Yes" to false), s.shown())
+        s.polled(listOf(pull(1, "Yes"), pull(2, "Yes")))
+        assertEquals(emptyList<Pair<String, Boolean>>(), s.shown())
+    }
+
+    @Test
+    fun ofTwoEqualMessagesPulledTheOneQueuedAgainStays() {
+        val s = sent("Yes", "Yes")
+        s.polled(listOf(pull(1, "Yes"), pull(2, "Yes")), queue = listOf("Yes"))
+        assertEquals(listOf("Yes" to true), s.shown())
+    }
+
+    @Test
+    fun aPullBeforeTheSendsReplyTakesTheMessageToo() {
+        val s = ChatState()
+        val p = s.sent("Then push it", 0, rows, "working", now = 0)
+        s.polled(listOf(pull(1, "Then push it")))
+        s.typed(p.id, now = 2_500)
+        assertNull(s.enterAgain("claude", boxHolding, now = 9_000, canSend = true))
+    }
+
+    @Test
+    fun noEnterGoesForAMessageOnceShownQueued() {
+        // The Up came after the poll read the log: the screen already shows the text in the box.
+        val s = sent("Then push it")
+        assertNull(s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
+        s.polled(emptyList())
+        assertNull(s.enterAgain("claude", boxHolding, now = 5_000, canSend = true))
+    }
+
+    @Test
+    fun aPhotoWithoutTextGoesOnlyWithItsOwnPull() {
+        val s = ChatState()
+        s.typed(s.sent("", 1, rows, "working", now = 0).id, now = 0)
+        s.polled(listOf(pull(1, "Yes")))
+        assertEquals(1, s.pending.size)
+        s.polled(listOf(pull(2, "/work/files/photo.jpg")))
+        assertEquals(0, s.pending.size)
+    }
+
+    @Test
+    fun aMessageTheAgentTookInKeepsItsBubbleUntilItsRow() {
+        val s = sent("First")
+        s.polled(emptyList())
+        assertEquals(PendingState.Sending, s.pending.single().state(2_000))
     }
 }

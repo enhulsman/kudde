@@ -303,6 +303,9 @@ pub struct Parser {
     /// Claude Code: the texts queued while the agent works, oldest first
     /// (`queue-operation` records; an enqueue without text holds a place).
     queue: VecDeque<String>,
+    /// Claude Code: the texts an Up moved out of the queue into the agent's
+    /// input box (`popAll` records), in the log's order.
+    pulled: Vec<String>,
     codex_calls: HashMap<String, ImageCall>,
     image_reasons: std::collections::BTreeMap<u64, String>,
     /// Claude Code: its AskUserQuestion calls, in the log's order.
@@ -400,6 +403,7 @@ impl Parser {
             gauge: None,
             limits: None,
             queue: VecDeque::new(),
+            pulled: Vec::new(),
             codex_calls: HashMap::new(),
             image_reasons: std::collections::BTreeMap::new(),
             asks: Vec::new(),
@@ -480,6 +484,12 @@ impl Parser {
             .filter(|t| !t.is_empty())
             .cloned()
             .collect()
+    }
+
+    /// Claude Code: the queued texts an Up moved into the agent's input box,
+    /// oldest first.
+    pub fn pulled(&self) -> &[String] {
+        &self.pulled
     }
 
     pub fn limits(&self) -> Option<Limits> {
@@ -751,10 +761,14 @@ impl Parser {
                     // Up writes one `popAll` per message: each takes its own
                     // text (or the oldest ones it joins), never the rest.
                     Some(QueueOp::PopAll(t)) => {
-                        if let Some(r) = take_back::popped_entries(self.queue.make_contiguous(), &t)
-                        {
-                            self.queue.drain(r);
-                        }
+                        let queue = self.queue.make_contiguous();
+                        let texts = match take_back::popped_entries(queue, &t) {
+                            Some(r) => self.queue.drain(r).collect(),
+                            // Its enqueue may be cut off the log read.
+                            None => vec![unwrap_sent(&t)],
+                        };
+                        self.pulled
+                            .extend(texts.into_iter().filter(|t| !t.is_empty()));
                     }
                     None => {}
                 }

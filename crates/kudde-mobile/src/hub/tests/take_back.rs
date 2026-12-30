@@ -211,6 +211,8 @@ async fn one_queued_message_comes_back_after_up_and_a_checked_empty_box() {
     nothing_more(&mut core).await;
     // The chat's own log now holds the queue empty: no bubble reads Queued.
     assert!(chat.held().unwrap().queued.is_empty());
+    // Its own Up is no pull at the desk: the same text sent again keeps its bubble.
+    assert!(chat.held().unwrap().pulled.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

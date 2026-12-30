@@ -160,7 +160,7 @@ fun ChatPolling(visit: ChatVisit, app: KuddeApp, terminal: () -> TerminalSession
                         val attached = session.liveAttachment?.takeIf { status.isNotEmpty() }
                         val grid = session.grid
                         val lines by lazy { (0 until grid.rows).map(grid::rowText) }
-                        state.pending = followPending(state.pending, p.rows, status, now, queuedBy(p) {
+                        state.pending = followPending(state.pending, p.rows, status, now, state.newPulls(p.pulled), queuedBy(p) {
                             if (attached == null) emptyList() else lines
                         })
                         if (attached != null && state.pending.isNotEmpty()) {
