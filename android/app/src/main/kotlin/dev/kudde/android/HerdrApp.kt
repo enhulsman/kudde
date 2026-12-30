@@ -29,6 +29,7 @@ import dev.kudde.android.ui.chat.ChatStates
 import dev.kudde.android.ui.chat.ChatViewSetting
 import dev.kudde.android.ui.spaces.HomeViewSetting
 import dev.kudde.android.ui.chat.trimsChats
+import dev.kudde.android.ui.terminal.LastScreens
 import dev.kudde.android.ui.terminal.TerminalCache
 import dev.kudde.android.ui.terminal.ZoomMemory
 import dev.kudde.android.ui.keys.KeyBarSetting
@@ -108,6 +109,9 @@ class KuddeApp : Application() {
 
     /** Bumped each time the app has spent 60 s in the background with Stay connected on; an open terminal detaches. */
     val terminalIdle: StateFlow<Int> = idle.asStateFlow()
+
+    /** Last live terminal screens for this process, owned by the main thread. */
+    val lastScreens = LastScreens()
 
     /** The instant-open cache of each terminal's last screen; used on [terminalCacheExecutor] only. */
     lateinit var terminalCache: TerminalCache

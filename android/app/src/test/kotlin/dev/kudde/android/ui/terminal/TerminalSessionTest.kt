@@ -147,6 +147,25 @@ class TerminalSessionTest {
     }
 
     @Test
+    fun onlyAValidLivePaintReplacesTheSeedAndIsReturnedOnClose() {
+        val cached = frameOf(6, 2, mapOf(0 to cellsOf("cached"), 1 to cellsOf("old")))
+        assertTrue(session.showCached(cached))
+        session.listener.onFrame(byteArrayOf(1, 2, 3))
+        runMain()
+        assertFalse(session.painted)
+        assertEquals("cached\nold", session.grid.text())
+
+        val live = frameOf(6, 2, mapOf(0 to cellsOf("live"), 1 to cellsOf("")))
+        session.listener.onFrame(live)
+        assertEquals("cached\nold", session.grid.text())
+        runMain()
+        assertTrue(session.painted)
+        assertEquals("live", session.grid.text())
+        assertFalse(session.showCached(cached))
+        assertArrayEquals(live, session.close())
+    }
+
+    @Test
     fun aMalformedFrameIsDroppedAndTheScreenKept() {
         session.listener.onFrame(frameOf(6, 2, mapOf(0 to cellsOf("ok"))))
         session.listener.onFrame(byteArrayOf(1, 2, 3))

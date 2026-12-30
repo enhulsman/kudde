@@ -3,6 +3,7 @@ package dev.kudde.android.ui.agent
 import dev.kudde.android.ui.agents.AgentKey
 import dev.kudde.android.ui.chat.ChatVisit
 import dev.kudde.android.ui.terminal.GridSize
+import dev.kudde.android.ui.terminal.LastScreens
 import dev.kudde.android.ui.terminal.SizeSettler
 import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalMetrics
@@ -26,6 +27,7 @@ class AgentKeeper(
     private val ports: AgentPorts,
     private val main: Executor,
     var chat: ChatVisit,
+    private val lastScreens: LastScreens,
     private val arrivedByStep: Boolean = false,
     zoom: Float? = null,
     private val estimate: GridSize? = null,
@@ -109,6 +111,7 @@ class AgentKeeper(
 
     private fun makeGeneration(nowMs: Long): Generation {
         val session = TerminalSession(key, main, theme)
+        (reopen.takeSeed() ?: lastScreens[key])?.let(session::showCached)
         val dwell = if (reopen.generation == 0 && arrivedByStep) TerminalOpener.STEP_DWELL_MS else 0L
         lateinit var next: Generation
         val opener = TerminalOpener(session, arrivalMs = nowMs, dwellMs = dwell) { size, openingTheme, listener ->
@@ -222,10 +225,10 @@ class AgentKeeper(
         if (generation.closed) return null
         generation.closed = true
         disposeOpener(generation)
-        return generation.session.close()
+        return generation.session.close()?.also { lastScreens.save(key, it) }
     }
 
-    /** Leaving the agent, from any destination. The caller stores the returned frame. */
+    /** Leaving the agent, from any destination. The caller can persist the returned frame. */
     fun release(): ByteArray? {
         if (released) return null
         released = true
