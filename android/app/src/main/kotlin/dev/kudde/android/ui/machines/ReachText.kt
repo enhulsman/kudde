@@ -7,7 +7,7 @@ import uniffi.kudde_mobile.MachineView
 import uniffi.kudde_mobile.ReachKind
 
 /** F1-F5. F5 supplies only a reason; there is no invented recovery sentence. */
-data class ReachText(val reason: String, val recovery: String?)
+data class ReachText(val reason: String, val recovery: String?, val showFullReason: Boolean = false)
 
 /** Shared by the card model and setup, independently of retry countdowns. */
 fun reachText(machine: MachineView, res: Resources): ReachText? {
@@ -18,8 +18,16 @@ fun reachText(machine: MachineView, res: Resources): ReachText? {
         ReachKind.REFUSED -> text(R.string.setup_reach_refused, R.string.setup_reach_refused_help)
         ReachKind.NAME_NOT_FOUND -> text(R.string.setup_reach_name_not_found, R.string.setup_reach_name_not_found_help)
         ReachKind.NO_ROUTE -> text(R.string.setup_reach_no_route, R.string.setup_reach_no_route_help)
-        ReachKind.OTHER, ReachKind.CORE_STARTUP_CLOSED ->
-            ReachText(res.getString(R.string.setup_reach_other, machine.host, failure.detail), null)
+        ReachKind.OTHER, ReachKind.CORE_STARTUP_CLOSED -> {
+            val keyLost = res.getString(R.string.phone_key_invalidated)
+            // The hub sends the signer message as a generic reach error, with this prefix.
+            // The approved sentence is shown alone, never inside the connection error.
+            if (failure.kind == ReachKind.OTHER && failure.detail == "signing failed: $keyLost") {
+                ReachText(keyLost, recovery = null, showFullReason = true)
+            } else {
+                ReachText(res.getString(R.string.setup_reach_other, machine.host, failure.detail), null)
+            }
+        }
     }
 }
 

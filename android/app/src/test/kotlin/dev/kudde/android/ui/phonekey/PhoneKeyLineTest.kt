@@ -1,7 +1,7 @@
 package dev.kudde.android.ui.phonekey
 
 import dev.kudde.android.key.FakeBackend
-import dev.kudde.android.key.KeyManager
+import dev.kudde.android.key.testKeyManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -14,7 +14,7 @@ import uniffi.kudde_mobile.authorizedKeysLine
 class PhoneKeyLineTest {
     @Test
     fun theShownLineIsRestrictedToTheHerdrCoreCommand() {
-        val key = phoneKeyLine(KeyManager(FakeBackend()))
+        val key = phoneKeyLine(testKeyManager(FakeBackend()))
         val line = key.line!!
         assertNull(key.error)
         assertTrue(line, line.startsWith("restrict,command=\"sh -c '"))
@@ -26,13 +26,13 @@ class PhoneKeyLineTest {
 
     @Test
     fun theLineIsTheKeyManagersLine() {
-        val manager = KeyManager(FakeBackend())
+        val manager = testKeyManager(FakeBackend())
         assertEquals(manager.authorizedKeysLine(), phoneKeyLine(manager).line)
     }
 
     @Test
     fun theCommandIsThePhoneKeyVariantWithoutAHostKeyPart() {
-        val manager = KeyManager(FakeBackend())
+        val manager = testKeyManager(FakeBackend())
         val key = phoneKeyLine(manager)
         assertEquals(uniffi.kudde_mobile.setupCommand(manager.publicKey(), "kudde", null), key.command)
         assertTrue(key.command!!, !key.command!!.contains("ssh-keygen"))
@@ -41,7 +41,7 @@ class PhoneKeyLineTest {
 
     @Test
     fun aKeyThatCannotBeCreatedShowsWhyInsteadOfALine() {
-        val key = phoneKeyLine(KeyManager(FakeBackend().apply { generateFails = true }))
+        val key = phoneKeyLine(testKeyManager(FakeBackend().apply { generateFails = true }))
         assertNull(key.line)
         assertTrue(key.error!!, key.error!!.contains("could not be created"))
     }

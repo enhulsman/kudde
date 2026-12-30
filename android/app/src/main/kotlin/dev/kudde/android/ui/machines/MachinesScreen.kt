@@ -302,7 +302,11 @@ private fun MachineCard(machine: MachineCardUi, actions: MachinesActions) {
                 StatusLine(machine)
                 val reach = machine.reach
                 if (reach != null) {
-                    BasicText(reach.reason, style = KuddeType.secondary.copy(color = c.dimText), maxLines = 3)
+                    BasicText(
+                        reach.reason,
+                        style = KuddeType.secondary.copy(color = c.dimText),
+                        maxLines = if (reach.showFullReason) Int.MAX_VALUE else 3,
+                    )
                     reach.recovery?.let { BasicText(it, style = KuddeType.secondary.copy(color = c.dimText), maxLines = 3) }
                 } else {
                     machine.detail?.let {
