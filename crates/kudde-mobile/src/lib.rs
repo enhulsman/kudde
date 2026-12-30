@@ -26,6 +26,7 @@ pub use ssh::{
 pub use hub::push::{AlertsRegistration, AlertsView, PushRegistration, PushStatusView};
 pub use hub::{
     AgentAttention, AgentRow, HubError, HubSnapshot, MachineState, MachineView, OtherTerminal,
+    SubAgent,
 };
 
 use std::sync::{Arc, Mutex};
@@ -941,6 +942,14 @@ impl TerminalView {
     pub fn scroll(&self, rows: i32) {
         #[cfg(feature = "vt")]
         self.send(term::Cmd::Scroll(rows));
+        #[cfg(not(feature = "vt"))]
+        let _ = rows;
+    }
+
+    /// Scrolls local history without sending input to the program.
+    pub fn scroll_local(&self, rows: i32) {
+        #[cfg(feature = "vt")]
+        self.send(term::Cmd::ScrollLocal(rows));
         #[cfg(not(feature = "vt"))]
         let _ = rows;
     }

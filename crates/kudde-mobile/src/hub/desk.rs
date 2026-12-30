@@ -61,31 +61,131 @@ pub enum DeskNoteView {
     Unreadable,
 }
 
-use herdr_proto::layout::{self, Desk, DeskNote, DeskPane};
+use std::collections::BTreeSet;
+
+use herdr_proto::layout::{self, Desk, DeskNote, DeskPane, Layout};
 use serde_json::Value;
+
+// Counts placement checks while a snapshot is built, for the regression test.
+#[cfg(test)]
+thread_local! {
+    pub(super) static PLACEMENT_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every terminal the document gives a pane, in any tab, including tabs the
+/// phone cannot draw; None when the document could not be read, so no
+/// terminal is known to be without one. No document assigns no panes.
+pub(super) fn assigned(doc: &Value) -> Option<BTreeSet<String>> {
+    if doc.is_null() {
+        return Some(BTreeSet::new());
+    }
+    match layout::placed(doc) {
+        Layout::Placed(placed) => Some(placed),
+        Layout::Unreadable(_) => None,
+    }
+}
+
+/// A machine's desk reads by the order they were asked: a failed read newer
+/// than the held index leaves child placement unknown (review 141), and an
+/// answer older than that failure proves nothing about now.
+#[derive(Default)]
+pub(super) struct DeskReads {
+    asked: u64,
+    failed: u64,
+    /// The machine's current link; each connection starts a new one.
+    link: u64,
+}
+impl DeskReads {
+    /// A connection starts, before its terminals are published: nothing read
+    /// over an earlier link proves placement now (review 164: a suspend ends
+    /// a link without the machine task's cleanup). The new link's id.
+    pub fn begin_link(&mut self, held: Option<&mut HeldDesk>) -> u64 {
+        self.link += 1;
+        self.lost(held);
+        self.link
+    }
+    /// The current link's id.
+    #[cfg(test)]
+    pub fn link(&self) -> u64 {
+        self.link
+    }
+    /// A read asked on `link` was lost with it. Only the current link's end
+    /// matters: a later link's reads stand (review 164).
+    pub fn lost_on(&mut self, link: u64, held: Option<&mut HeldDesk>) {
+        if link == self.link {
+            self.lost(held);
+        }
+    }
+    /// The next read's ticket.
+    pub fn ask(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+    /// A read failed: placement held from an older read is unknown now.
+    pub fn failed(&mut self, ticket: u64, held: Option<&mut HeldDesk>) {
+        self.failed = self.failed.max(ticket);
+        if let Some(held) = held
+            && held.proof < ticket
+        {
+            held.placement_known = false;
+        }
+    }
+    /// The link ended: no read asked so far proves placement any more, also
+    /// one whose answer is still being parsed after a reconnect (review 147:
+    /// an automatic reconnect keeps the task epoch).
+    pub fn lost(&mut self, held: Option<&mut HeldDesk>) {
+        self.failed = self.asked;
+        if let Some(held) = held {
+            held.placement_known = false;
+        }
+    }
+    /// Whether an answer to this read still proves placement.
+    pub fn current(&self, ticket: u64) -> bool {
+        ticket > self.failed
+    }
+}
 
 /// Kept outside Live so a lost connection keeps the last seated view.
 pub(super) struct HeldDesk {
     pub version: u64,
+    /// The read it came from, which orders later answers.
+    pub ticket: u64,
+    /// Whether no read newer than `proof` failed since; `proof` is the
+    /// newest read behind the placement, which an inherited proof keeps
+    /// (review 200 R3).
+    pub placement_known: bool,
+    pub proof: u64,
     pub read: Result<Desk, DeskNote>,
     pub seated: DeskView,
     /// Read on the connection there is now, and no read failed since: only
     /// then is Rename offered (rename-from-phone D4).
     pub fresh: bool,
+    /// Read once per document, so snapshots look children up instead of
+    /// walking the desk for each.
+    assigned: Option<BTreeSet<String>>,
 }
 impl HeldDesk {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         version: u64,
         read: Result<Desk, DeskNote>,
+        assigned: Option<BTreeSet<String>>,
         terminals: &[Value],
         fresh: bool,
+        ticket: u64,
+        placement_known: bool,
+        proof: u64,
     ) -> Self {
         let seated = seated(&read, terminals);
         Self {
             version,
+            ticket,
+            placement_known,
+            proof,
             read,
             seated,
             fresh,
+            assigned,
         }
     }
     pub fn reseat(&mut self, terminals: &[Value]) {
@@ -107,6 +207,17 @@ impl HeldDesk {
             }
         }
         view
+    }
+
+    /// Whether the document assigns this terminal a pane, before seating
+    /// (which empties child panes for Spaces); None when that is unknown.
+    pub fn has_pane(&self, address: &str) -> Option<bool> {
+        #[cfg(test)]
+        PLACEMENT_WORK.with(|w| w.set(w.get() + 1));
+        self.assigned
+            .as_ref()
+            .filter(|_| self.placement_known)
+            .map(|set| set.contains(address))
     }
 }
 fn seated(read: &Result<Desk, DeskNote>, terminals: &[Value]) -> DeskView {

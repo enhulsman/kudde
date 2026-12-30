@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -105,6 +106,7 @@ data class AgentsActions(
     val onNewTerminal: () -> Unit = {},
     /** "Set a screen lock": Android's settings. */
     val onScreenLock: () -> Unit = {},
+    val onShowSheet: ((AgentKey) -> Unit)? = null,
 ) {
     companion object {
         /** Does nothing; for screenshots. */
@@ -184,7 +186,7 @@ fun AgentsScreen(
                     if (othersExpanded) {
                         for (other in ui.others) {
                             item(key = "other/${other.key.machine}/${other.key.address}") {
-                                OtherRow(other, slide(spin)) { actions.onOpen(other.key) }
+                                OtherRow(other, slide(spin), actions.onShowSheet?.let { { it(other.key) } }) { actions.onOpen(other.key) }
                             }
                         }
                     }
@@ -207,7 +209,8 @@ private fun LazyListScope.agentSections(ui: AgentsUi, clock: State<Long>, spin: 
         for (r in rows) {
             item(key = "agent/${r.key.machine}/${r.key.address}") {
                 val open = { actions.onOpen(r.key) }
-                if (card) NeedsYouCard(r, clock, open, slide(spin)) else AgentRow(r, clock, spin, open, slide(spin))
+                val showSheet = actions.onShowSheet?.let { { it(r.key) } }
+                if (card) NeedsYouCard(r, clock, open, slide(spin), showSheet) else AgentRow(r, clock, spin, open, slide(spin), showSheet)
             }
         }
     }
@@ -420,7 +423,7 @@ internal fun Section(
 
 /** The signature card (components.needsYouCard): 3 dp red left edge, the kind above the request. */
 @Composable
-internal fun NeedsYouCard(row: AgentRowUi, clock: State<Long>, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun NeedsYouCard(row: AgentRowUi, clock: State<Long>, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) {
     val c = KuddeTheme.colors
     val shape = RoundedCornerShape(KuddeRadius.card)
     Column(
@@ -429,7 +432,7 @@ internal fun NeedsYouCard(row: AgentRowUi, clock: State<Long>, onClick: () -> Un
             .fillMaxWidth()
             .clip(shape)
             .cardEdge(c.popover, c.border, c.blocked)
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
             .semantics(mergeDescendants = true) { stateDescription = row.label }
             // The CSS borders take room: 3 left, 1 elsewhere, then padding 12 14 13 13.
             .padding(start = 3.dp + 13.dp, top = 1.dp + 12.dp, end = 1.dp + 14.dp, bottom = 1.dp + 13.dp),
@@ -495,9 +498,9 @@ private fun Modifier.cardEdge(fill: Color, border: Color, edge: Color): Modifier
 
 /** components.agentRow: mark, name over "folder · machine" (and a progress bar), age, state mark. */
 @Composable
-internal fun AgentRow(row: AgentRowUi, clock: State<Long>, spin: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun AgentRow(row: AgentRowUi, clock: State<Long>, spin: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) {
     val c = KuddeTheme.colors
-    ListRow(onClick, row.label, modifier) {
+    ListRow(onClick, onLongClick, row.label, modifier) {
         ProgramMark(row.icon, size = MarkSize)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             NameWithMark(
@@ -523,9 +526,9 @@ internal fun AgentRow(row: AgentRowUi, clock: State<Long>, spin: Boolean, onClic
 
 /** A terminal that never reported status: no age and no state mark. */
 @Composable
-internal fun OtherRow(row: OtherRowUi, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun OtherRow(row: OtherRowUi, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val c = KuddeTheme.colors
-    ListRow(onClick, null, modifier) {
+    ListRow(onClick, onLongClick, null, modifier) {
         ProgramMark(row.icon, size = MarkSize)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             BasicText(row.name, style = KuddeType.rowName.copy(color = c.fg), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -536,14 +539,14 @@ internal fun OtherRow(row: OtherRowUi, modifier: Modifier = Modifier, onClick: (
 }
 
 @Composable
-private fun ListRow(onClick: () -> Unit, state: String?, modifier: Modifier, content: @Composable RowScope.() -> Unit) {
+private fun ListRow(onClick: () -> Unit, onLongClick: (() -> Unit)?, state: String?, modifier: Modifier, content: @Composable RowScope.() -> Unit) {
     Row(
         modifier
             .padding(horizontal = KuddeLayout.listPaddingX)
             .fillMaxWidth()
             .heightIn(min = KuddeLayout.rowMinHeight)
             .clip(RoundedCornerShape(KuddeRadius.row))
-            .clickable(role = Role.Button, onClick = onClick)
+            .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
             .semantics(mergeDescendants = true) { state?.let { stateDescription = it } }
             .padding(horizontal = KuddeLayout.rowPaddingX, vertical = KuddeSpacing.s8),
         verticalAlignment = Alignment.CenterVertically,

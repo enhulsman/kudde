@@ -175,8 +175,15 @@ fn words() -> Vec<&'static str> {
 }
 
 /// Reads the desk's layout for the sheet's spaces.
-pub(crate) async fn read_layout(hub: Arc<HubCore>, name: String, epoch: u64, client: Client) {
-    read_layout_with(hub, name, epoch, client, layout::desk).await;
+/// `link` is the desk link `client` belongs to.
+pub(crate) async fn read_layout(
+    hub: Arc<HubCore>,
+    name: String,
+    epoch: u64,
+    client: Client,
+    link: u64,
+) {
+    read_layout_with(hub, name, epoch, client, link, layout::desk).await;
 }
 
 /// Keep parsing separate from publication so neither the tree walk nor its
@@ -187,8 +194,10 @@ pub(super) async fn read_layout_with(
     name: String,
     epoch: u64,
     client: Client,
+    link: u64,
     parse: impl FnOnce(&serde_json::Value) -> Result<layout::Desk, layout::DeskNote>,
 ) {
+    let ticket = hub.with(|_, st| st.desk_reads.entry(name.clone()).or_default().ask());
     let (spaces, read) = match client.call("doc.get", json!({"name": LAYOUT_DOC})).await {
         Ok(got) => {
             let spaces = layout::spaces(&got["value"]);
@@ -197,9 +206,18 @@ pub(super) async fn read_layout_with(
             let read = parse(&got["value"]);
             // The pane names follow the layout read (rename-from-phone D3).
             let titles = read.as_ref().map(layout::pane_titles).unwrap_or_default();
-            (spaces, Some((version, read, titles)))
+            let assigned = super::desk::assigned(&got["value"]);
+            (spaces, Some((version, read, titles, assigned)))
         }
-        Err(CallError::Lost) => return,
+        Err(CallError::Lost) => {
+            hub.with(|_, st| {
+                st.desk_reads
+                    .entry(name.clone())
+                    .or_default()
+                    .lost_on(link, st.desks.get_mut(&name));
+            });
+            return;
+        }
         Err(e) => {
             hub.note(&format!("{name}: reading {LAYOUT_DOC}: {e}"));
             (Vec::new(), None)
@@ -211,9 +229,17 @@ pub(super) async fn read_layout_with(
         };
         // The start sheet retains its existing behavior even for a late read.
         live.places.spaces = Some(spaces);
+        let reads = st.desk_reads.entry(name.clone()).or_default();
+        if read.is_none() {
+            // The drawn desk stays; which children have a pane is unknown now.
+            reads.failed(ticket, st.desks.get_mut(&name));
+        }
+        let proven = reads.current(ticket);
         let (newer, keep) = match (&read, st.desks.get(&name)) {
-            (Some((version, read, _)), held) => (
-                held.is_none_or(|h| version.unwrap_or(0) >= h.version),
+            (Some((version, read, ..)), held) => (
+                // At the same version only a newer read replaces the held one
+                // (review 147: a late answer would bring back an older ticket).
+                held.is_none_or(|h| (version.unwrap_or(0), ticket) > (h.version, h.ticket)),
                 // An unreadable document does not replace a readable desk.
                 matches!(read, Err(layout::DeskNote::Unreadable))
                     && held.is_some_and(|h| h.read.is_ok()),
@@ -221,21 +247,47 @@ pub(super) async fn read_layout_with(
             (None, _) => (false, true),
         };
         match read {
-            Some((version, read, titles)) if newer && !keep => {
+            Some((version, read, titles, assigned)) if newer && !keep => {
                 st.tracker.set_pane_titles(&name, titles);
                 // A read whose connection has since gone is not this
                 // connection's (rename-from-phone D4).
                 let fresh = version.is_some() && !client.is_ended();
+                // A document at least as new as a read that proved placement
+                // proves it too, whatever its ticket (review 164). Review 200
+                // R3: it keeps that read's ticket as its proof, so a failure
+                // asked before the proving read does not clear it.
+                let version = version.unwrap_or(0);
+                let inherited = st
+                    .desks
+                    .get(&name)
+                    .filter(|h| h.placement_known && version >= h.version)
+                    .map(|h| h.proof);
+                let known = proven || inherited.is_some();
+                let proof = inherited.map_or(ticket, |p| p.max(ticket));
                 st.desks.insert(
                     name,
-                    super::desk::HeldDesk::new(version.unwrap_or(0), read, &live.terminals, fresh),
+                    super::desk::HeldDesk::new(
+                        version,
+                        read,
+                        assigned,
+                        &live.terminals,
+                        fresh,
+                        ticket,
+                        known,
+                        proof,
+                    ),
                 );
             }
             // An earlier version, overtaken by a later read.
-            Some((Some(_), _, _)) if !newer => {}
+            Some((Some(_), ..)) if !newer => {}
             // The read failed, was unreadable or had no version: the held
             // layout stays, Rename is not offered.
             _ => {
+                // Which children have a pane is unknown now (sub-agent peek).
+                st.desk_reads
+                    .entry(name.clone())
+                    .or_default()
+                    .failed(ticket, st.desks.get_mut(&name));
                 if let Some(held) = st.desks.get_mut(&name) {
                     held.fresh = false;
                 }

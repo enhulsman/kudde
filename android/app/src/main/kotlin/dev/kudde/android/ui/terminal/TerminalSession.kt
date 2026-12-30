@@ -56,6 +56,10 @@ class TerminalSession(
     var state by mutableStateOf<TermState?>(null)
         private set
 
+    /** A peek keeps its last frame even if a retry reports a different state. */
+    var ended by mutableStateOf(false)
+        private set
+
     /** Ctrl and alt held for the next key (the keys row shows them latched). */
     var armed by mutableStateOf(Armed(ctrl = false, alt = false))
         private set
@@ -85,8 +89,17 @@ class TerminalSession(
 
     val listener: TerminalListener = object : TerminalListener {
         override fun onFrame(frame: ByteArray) = main.execute { applyLive(frame) }
-        override fun onState(state: TermState) = main.execute { if (!closed) this@TerminalSession.state = state }
+        override fun onState(state: TermState) = main.execute {
+            if (!closed) {
+                this@TerminalSession.state = state
+                if (state.phase is TermPhase.Ended) markEnded()
+            }
+        }
         override fun onInterrupt(report: String) = main.execute { if (!closed) this@TerminalSession.report = report }
+    }
+
+    internal fun markEnded() {
+        ended = true
     }
 
     fun attach(view: TerminalViewInterface) {
@@ -204,6 +217,7 @@ class TerminalSession(
     /** The person asked to type (the chip above the keys): ends a step's wait. */
     fun wantInput() = send { }
     fun scroll(rows: Int) = send { if (rows != 0) scroll(rows) }
+    fun scrollLocal(rows: Int) = control { if (rows != 0) scrollLocal(rows) }
 
     /** Takes over at the phone's size without typing (a tap while watching). */
     fun lead() = send { lead() }

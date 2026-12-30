@@ -10,6 +10,7 @@ import uniffi.kudde_mobile.HubSnapshot
 import uniffi.kudde_mobile.MachineState
 import uniffi.kudde_mobile.MachineView
 import uniffi.kudde_mobile.OtherTerminal
+import uniffi.kudde_mobile.SubAgent
 
 // What the Agents home shows (renders 1 and 2), worked out from a hub snapshot
 // with every text resolved. The order of the rows and what counts as needing
@@ -53,6 +54,7 @@ data class AgentRowUi(
     val label: String,
     /** Muted (mute-session): a crossed bell after the name, read "muted". */
     val muted: Boolean = false,
+    val subAgents: List<SubAgentUi> = emptyList(),
 )
 
 @Immutable
@@ -63,6 +65,7 @@ data class OtherRowUi(
     val folder: String,
     val lineTwo: String,
     val asOf: String?,
+    val subAgents: List<SubAgentUi> = emptyList(),
 )
 
 /** One line above the list for a machine that is not connected: [text] follows its name. */
@@ -212,6 +215,7 @@ private fun agentRow(r: AgentRow, asOf: String?, res: Resources) = AgentRowUi(
     request = r.request,
     label = r.label,
     muted = r.muted,
+    subAgents = subAgents(r.machine, r.subAgents),
 )
 
 private fun otherRow(o: OtherTerminal, asOf: String?, res: Resources) = OtherRowUi(
@@ -221,7 +225,11 @@ private fun otherRow(o: OtherTerminal, asOf: String?, res: Resources) = OtherRow
     folder = o.folder,
     lineTwo = res.getString(R.string.agents_line_two, o.place ?: o.folder, o.machine),
     asOf = asOf,
+    subAgents = subAgents(o.machine, o.subAgents),
 )
+
+private fun subAgents(machine: String, children: List<SubAgent>): List<SubAgentUi> =
+    children.map { SubAgentUi(AgentKey(machine, it.address), it.name, it.working) }
 
 /**
  * Only an unreachable machine gets a line (components.machineNotice); other
@@ -253,6 +261,9 @@ fun ageText(elapsedMs: Long, res: Resources): String {
 enum class SheetTone { NeedsYou, Done, Working, Idle, None }
 
 @Immutable
+data class SubAgentUi(val key: AgentKey, val name: String, val working: Boolean)
+
+@Immutable
 data class AgentSheetUi(
     val key: AgentKey,
     val name: String,
@@ -269,6 +280,7 @@ data class AgentSheetUi(
     val asOf: String?,
     /** For screen readers: the state with its request. */
     val label: String,
+    val subAgents: List<SubAgentUi> = emptyList(),
 )
 
 /** The sheet for [key], from the rows on screen; null once the terminal is gone. */
@@ -299,6 +311,7 @@ fun agentSheet(ui: AgentsUi, key: AgentKey, res: Resources): AgentSheetUi? {
             sinceMs = row.sinceMs,
             asOf = row.asOf,
             label = row.label,
+            subAgents = row.subAgents,
         )
     }
     val other = ui.others.find { it.key == key } ?: return null
@@ -317,5 +330,6 @@ fun agentSheet(ui: AgentsUi, key: AgentKey, res: Resources): AgentSheetUi? {
         sinceMs = null,
         asOf = other.asOf,
         label = none,
+        subAgents = other.subAgents,
     )
 }

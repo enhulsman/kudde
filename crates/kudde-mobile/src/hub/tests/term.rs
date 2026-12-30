@@ -1064,6 +1064,11 @@ async fn scrolling_a_full_screen_program_sends_it_the_wheel_from_the_phone() {
     )
     .await;
     o.screen.until_text("full screen").await;
+    // Peek's scroll stays local even when the program handles mouse wheel
+    // input. A local repaint arrives without ending the observe stream.
+    o.cmds.send(Cmd::ScrollLocal(-2)).unwrap();
+    assert!(o.screen.pump().await);
+    assert!(o.screen.text().contains("full screen"));
     o.cmds.send(Cmd::Scroll(-2)).unwrap();
     let close = core.frame().await;
     assert_eq!((close.channel, close.kind), (5, wire::CLOSE));
