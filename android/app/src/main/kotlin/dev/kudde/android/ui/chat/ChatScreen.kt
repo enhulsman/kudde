@@ -109,6 +109,7 @@ import dev.kudde.android.ui.terminal.TerminalActions
 import dev.kudde.android.ui.terminal.TerminalHeader
 import dev.kudde.android.ui.terminal.TitleBar
 import dev.kudde.android.ui.agents.AgentKey
+import dev.kudde.android.ui.agents.Spinner
 import dev.kudde.android.ui.theme.KuddeRadius
 import dev.kudde.android.ui.theme.KuddeTheme
 import dev.kudde.android.ui.theme.KuddeType
@@ -472,7 +473,7 @@ private fun Messages(
             // Claude Code's queue: each bubble dimmed, the newest with the button that takes all back (take-back-queued D3).
             val queued = takeBackable(poll.agent, pending)
             items(pending, key = { "pending ${it.id}" }) { p ->
-                val back = if (p.id == queued.lastOrNull()?.id) TakeBack(takeBackLabel(queued.size), !state.takingBack, onTakeBack) else null
+                val back = if (p.id == queued.lastOrNull()?.id) TakeBack(takeBackLabel(queued.size), !state.takingBack, animate, onTakeBack) else null
                 PendingBubble(
                     p, now, onTerminal, onDismiss = { state.drop(p.id) }, onDismissWait = { state.update(p.id) { it.dismissWait() } },
                     dimmed = queued.any { it.id == p.id }, takeBack = back,
@@ -551,8 +552,8 @@ private suspend fun LazyListState.toEnd() {
 private val BUBBLE = RoundedCornerShape(18.dp)
 private val BUBBLE_MAX: Dp = 320.dp
 
-/** The cancel button on the newest queued bubble: its TalkBack label, whether it takes a tap, and the tap. */
-private class TakeBack(val label: String, val enabled: Boolean, val onClick: () -> Unit)
+/** The cancel button on the newest queued bubble: its TalkBack label, whether it takes a tap (else a take-back runs), whether its spinner turns, and the tap. */
+private class TakeBack(val label: String, val enabled: Boolean, val animate: Boolean, val onClick: () -> Unit)
 
 /** The cancel button's slot: a 40 dp target, as the message box's buttons. */
 private val TAKE_BACK_SLOT: Dp = 40.dp
@@ -610,7 +611,7 @@ private fun PendingBubble(
     }
 }
 
-/** A small × in a circle; TalkBack reads [TakeBack.label]. */
+/** A small × in a circle, the working spinner while the take-back runs; TalkBack reads [TakeBack.label]. */
 @Composable
 private fun TakeBackButton(b: TakeBack) {
     val c = KuddeTheme.colors
@@ -620,7 +621,8 @@ private fun TakeBackButton(b: TakeBack) {
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.size(28.dp).clip(CircleShape).background(c.raised), contentAlignment = Alignment.Center) {
-            LineIconImage(LineIcon.Close, c.fg, 16.dp)
+            // The tap shows at once: the desk takes about half a second.
+            if (b.enabled) LineIconImage(LineIcon.Close, c.fg, 16.dp) else Spinner(b.animate)
         }
     }
 }
